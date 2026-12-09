@@ -1,0 +1,1705 @@
+//! @file eastronsdmmonitor_service.rs
+//! @brief HDT integration suite (Generator mode) covering TST-046 to TST-054 for the `service` mode of the `eastronsdmmonitor` binary, its systemd unit template, and its unit scripts.
+//! @details HDT static-analysis artifact (Generator mode, section 7.1):
+//!          - UUTs and levels: L0 = `service::lifecycle::is_service_invocation`,
+//!            `service::lifecycle::{EXIT_OK, EXIT_ALREADY_RUNNING, EXIT_HARD_RESTART, SHUTDOWN_GRACE, SERVICE_SUBCOMMAND}`,
+//!            `service::supervisor::SlotId::ALL`, `service::web_app::HTTP_LISTEN_ENDPOINT`,
+//!            `service::rest_api::{REST_LISTEN_ENDPOINT, STATUS_PATH, rest_port}`,
+//!            `service::http::parse_request`; L3 = the deployed binary
+//!            `eastronsdmmonitor` in `service` mode (`run_service`,
+//!            `supervise`, `run_until_signal`, `event_loop`, `SignalHub`,
+//!            `PidFile`, `Supervisor`, `http::serve`, `WebApp`, `RestApi`,
+//!            `SystemSampler`), the tracked unit template
+//!            `scripts/eastronsdmmonitor.service`, and the scripts
+//!            `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh`.
+//!          - Call graph: `main` -> `core::run` -> `core::dispatch` ->
+//!            `service::is_service_invocation` -> `service::run_service` ->
+//!            `supervise` -> `PidFile::acquire` / `run_until_signal` ->
+//!            `event_loop` -> `SignalHub::wait`; runner threads ->
+//!            `http::serve` -> `RestHandler::handle` / `WebHandler::handle`.
+//!          - External dependencies isolated: network (loopback only; the
+//!            isolated `$HOME` holds `disable-version-check: yes`, so the
+//!            gated HTTPS check issues no request), filesystem (isolated
+//!            `$HOME` and `$XDG_RUNTIME_DIR` inside a disposable sandbox),
+//!            processes (every scenario spawns its own binary and stops it;
+//!            a panicking scenario gets its binary killed on drop), the
+//!            systemd user manager (script scenarios run against a
+//!            `systemctl` shim that logs its argv and emulates the unit
+//!            state; the real-session variant is `#[ignore]`d opt-in), the
+//!            loopback endpoints 18080 and 18081 (probed before every
+//!            start; the scenarios serialize on a process-wide guard and an
+//!            occupied endpoint skips the scenario, like the ShellCheck
+//!            phase of the existing suite).
+//!          - Test matrix (per UUT: happy / boundary / error):
+//!            TST-046: PID file equals the child PID in `$XDG_RUNTIME_DIR` /
+//!            fallback to `$HOME/.cache` without `$XDG_RUNTIME_DIR` /
+//!            predicate rejects every other argv; TST-047: `SIGTERM` exit
+//!            status `0` plus PID file removal / `SIGINT` identical / exit
+//!            within the grace period; TST-048: valid reload / invalid
+//!            reload keeps the previous value / soft restart changes the
+//!            thread `since` timestamps; TST-049: `SIGUSR2` exit status `3`;
+//!            TST-050: assets, status document, metrics refresh / `HEAD`,
+//!            `OPTIONS` / `404`, `405`; TST-051: second instance exit
+//!            status `2` / lock released after the first instance exits;
+//!            TST-052: directives of the unit template /
+//!            `systemd-analyze --user verify`; TST-053: install twice /
+//!            uninstall twice (second run as a no-op); TST-054:
+//!            `systemctl`-less `PATH` names the missing tool.
+//!          - Execution plan: CI gates L0 -> L3 fail-fast outside test
+//!            bodies; dev runs use `cargo test` for signal-rich output; the
+//!            L3 service scenarios serialize through `SERVICE_GUARD`.
+//!          - Quality checklist: deterministic (deadline-bounded polling,
+//!            inequality-based timestamp assertions), isolated, explicit
+//!            expected outcomes, level-ordered, happy + boundary + error per
+//!            UUT, behavioral assertions, descriptive names.
+//! @satisfies TST-046 TST-047 TST-048 TST-049 TST-050 TST-051 TST-052 TST-053 TST-054
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(target_os = "linux")]
+use std::io::{self, Read, Write};
+#[cfg(target_os = "linux")]
+use std::net::{TcpListener, TcpStream};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::process::{Child, ExitStatus, Output, Stdio};
+
+use serde_json::Value;
+
+use eastronsdmmonitor::config;
+use eastronsdmmonitor::core::VERSION;
+use eastronsdmmonitor::service::http::parse_request;
+use eastronsdmmonitor::service::lifecycle::{
+    is_service_invocation, EXIT_ALREADY_RUNNING, EXIT_HARD_RESTART, EXIT_OK, SERVICE_SUBCOMMAND,
+    SHUTDOWN_GRACE,
+};
+use eastronsdmmonitor::service::rest_api::{rest_port, REST_LISTEN_ENDPOINT, STATUS_PATH};
+use eastronsdmmonitor::service::supervisor::SlotId;
+use eastronsdmmonitor::service::web_app::HTTP_LISTEN_ENDPOINT;
+
+#[cfg(target_os = "linux")]
+use libc::{c_int, kill, SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2};
+
+/// @brief Repository root holding the tracked fixtures (unit template and scripts).
+const REPO_ROOT: &str = env!("CARGO_MANIFEST_DIR");
+
+/// @brief Deployed long-name binary under test (L3).
+const SERVICE_BINARY: &str = env!("CARGO_BIN_EXE_eastronsdmmonitor");
+
+/// @brief Loopback endpoint of the HTTP server probed by the scenarios (CTN-015).
+const HTTP_ENDPOINT: &str = "127.0.0.1:18080";
+
+/// @brief Loopback endpoint of the REST service probed by the scenarios (CTN-015).
+const REST_ENDPOINT: &str = "127.0.0.1:18081";
+
+/// @brief Path of the embedded HTML document on the HTTP server (REQ-068).
+const INDEX_PATH: &str = "/";
+
+/// @brief Path of the embedded HTML document under its file name (REQ-068).
+const INDEX_FILE_PATH: &str = "/index.html";
+
+/// @brief Path of the embedded JavaScript module on the HTTP server (REQ-069).
+const APP_JS_PATH: &str = "/app.js";
+
+/// @brief File name of the PID file (REQ-064).
+const PID_FILE_NAME: &str = "eastronsdmmonitor.pid";
+
+/// @brief Isolated configuration suppressing the gated HTTPS version check (no network traffic).
+const VERSION_CHECK_DISABLED: &str = r#"{"version_check": {"disable-version-check": "yes"}}"#;
+
+/// @brief Valid reloaded configuration switching the check back on (REQ-058).
+const VERSION_CHECK_ENABLED: &str = r#"{"version_check": {"disable-version-check": "no"}}"#;
+
+/// @brief Invalid configuration rejected by the schema validation (REQ-059).
+const INVALID_VALUE_CONFIG: &str = r#"{"version_check": {"disable-version-check": "bogus"}}"#;
+
+/// @brief Invalid configuration holding an unknown section (REQ-059).
+const UNKNOWN_SECTION_CONFIG: &str = r#"{"legacy_section": {}}"#;
+
+/// @brief Maximum time waiting for the REST endpoint of a started service.
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// @brief Maximum time waiting for a signalled service to exit.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// @brief Delay between two polling attempts.
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// @brief Read and write timeout of the test HTTP client.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// @brief Delay guaranteeing that a one-second-resolution timestamp changes (REQ-060, REQ-075).
+const TIMESTAMP_STEP: Duration = Duration::from_millis(1300);
+
+/// @brief Tracked installer script (PRJ-011).
+const INSTALL_SCRIPT: &str = "scripts/systemctl_install.sh";
+
+/// @brief Tracked removal script (PRJ-012).
+const UNINSTALL_SCRIPT: &str = "scripts/systemctl_uninstall.sh";
+
+/// @brief Tracked unit template (DES-120).
+const UNIT_TEMPLATE: &str = "scripts/eastronsdmmonitor.service";
+
+/// @brief Binary path placeholder of the unit template (DES-120).
+const BINARY_PLACEHOLDER: &str = "__EASTRONSDMMONITOR_BIN__";
+
+/// @brief User unit file installed relative to `$HOME` (DES-121).
+const UNIT_RELATIVE_PATH: &str = ".config/systemd/user/eastronsdmmonitor.service";
+
+/// @brief Unit name used by every script invocation.
+const UNIT_NAME: &str = "eastronsdmmonitor.service";
+
+/// @brief Environment variable receiving the argv log of the `systemctl` shim.
+const SHIM_LOG_VARIABLE: &str = "SYSTEMCTL_LOG";
+
+/// @brief External tools required by the unit scripts besides `systemctl`.
+const SCRIPT_TOOLS: [&str; 10] = [
+    "readlink",
+    "dirname",
+    "basename",
+    "mktemp",
+    "id",
+    "install",
+    "mkdir",
+    "grep",
+    "rm",
+    "cat",
+];
+
+/// @brief Counter minting unique sandbox directory names.
+static SANDBOX_COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// @brief Process-wide guard serializing every scenario using the loopback endpoints.
+/// @details `false` = free, `true` = held; a panicking scenario releases it
+///          through the drop of `PortGuard`.
+static SERVICE_GUARD: AtomicBool = AtomicBool::new(false);
+
+// ---------------------------------------------------------------------------
+// Sandboxing helpers
+// ---------------------------------------------------------------------------
+
+/// @brief Disposable directory under the system temporary area.
+/// @details Removed recursively on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    /// @brief Allocate one unique sandbox directory.
+    /// @param tag Scenario label embedded in the directory name.
+    /// @return Sandbox rooted at a fresh directory.
+    fn new(tag: &str) -> Self {
+        let unique = format!(
+            "eastronsdmmonitor-service-{tag}-{}-{}",
+            std::process::id(),
+            SANDBOX_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&path).expect("create sandbox directory");
+        Self(path)
+    }
+
+    /// @brief Access the sandbox root.
+    /// @return Root path of the sandbox.
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    /// @brief Remove the sandbox tree on a best-effort basis.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// @brief Read one tracked repository fixture.
+/// @param relative_path Path relative to the repository root.
+/// @return Fixture text.
+fn fixture(relative_path: &str) -> String {
+    fs::read_to_string(Path::new(REPO_ROOT).join(relative_path))
+        .unwrap_or_else(|error| panic!("read fixture {relative_path}: {error}"))
+}
+
+/// @brief Resolve the absolute path of one tracked script.
+/// @param relative_path Path relative to the repository root.
+/// @return Absolute path of the script.
+fn script_path(relative_path: &str) -> PathBuf {
+    Path::new(REPO_ROOT).join(relative_path)
+}
+
+/// @brief Locate one executable on the current `PATH`.
+/// @param tool Executable name.
+/// @return Absolute path of the first match.
+#[cfg(target_os = "linux")]
+fn locate(tool: &str) -> PathBuf {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .map(|directory| directory.join(tool))
+                .collect::<Vec<PathBuf>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("locate {tool} on PATH"))
+}
+
+/// @brief Locate one executable on `PATH` without failing when absent.
+/// @param tool Executable file name to search for.
+/// @return First matching path, or `None` when the tool is not installed.
+fn optional_tool(tool: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .map(|directory| directory.join(tool))
+                .collect::<Vec<PathBuf>>()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+}
+
+/// @brief Isolated `$HOME` and `$XDG_RUNTIME_DIR` of one service scenario.
+/// @details The isolated `$HOME` holds `disable-version-check: yes`, so the
+///          deployed binary issues no HTTPS request before its dispatch.
+struct ServiceSandbox {
+    /// @brief Disposable sandbox root.
+    _dir: TempDir,
+    /// @brief Isolated `$HOME`.
+    home: PathBuf,
+    /// @brief Isolated `$XDG_RUNTIME_DIR`.
+    runtime_dir: PathBuf,
+}
+
+impl ServiceSandbox {
+    /// @brief Build the sandbox with the version check disabled.
+    /// @param tag Scenario label of the sandbox directory.
+    /// @return Sandbox with created directories and configuration.
+    fn new(tag: &str) -> Self {
+        let dir = TempDir::new(tag);
+        let home = dir.path().join("home");
+        let runtime_dir = dir.path().join("runtime");
+        fs::create_dir_all(&home).expect("create isolated home");
+        fs::create_dir_all(&runtime_dir).expect("create isolated runtime dir");
+        write_config(&home, VERSION_CHECK_DISABLED);
+        Self {
+            _dir: dir,
+            home,
+            runtime_dir,
+        }
+    }
+
+    /// @brief Isolated `$HOME`.
+    /// @return Home directory path.
+    fn home(&self) -> &Path {
+        &self.home
+    }
+
+    /// @brief Isolated `$XDG_RUNTIME_DIR`.
+    /// @return Runtime directory path.
+    fn runtime_dir(&self) -> &Path {
+        &self.runtime_dir
+    }
+
+    /// @brief Expected PID file path for one location.
+    /// @param location Location selected by the scenario.
+    /// @return PID file path derived from the sandbox paths.
+    fn pid_file(&self, location: PidFileLocation) -> PathBuf {
+        match location {
+            PidFileLocation::RuntimeDir => self.runtime_dir.join(PID_FILE_NAME),
+            PidFileLocation::HomeCache => self
+                .home
+                .join(".cache")
+                .join("eastronsdmmonitor")
+                .join(PID_FILE_NAME),
+        }
+    }
+}
+
+/// @brief PID file location selected by a scenario (REQ-064).
+/// @details `RuntimeDir` exports the isolated `$XDG_RUNTIME_DIR`;
+///          `HomeCache` leaves it unset so the service falls back to the
+///          cache directory of the isolated `$HOME`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PidFileLocation {
+    /// @brief `$XDG_RUNTIME_DIR/eastronsdmmonitor.pid`.
+    RuntimeDir,
+    /// @brief `$HOME/.cache/eastronsdmmonitor/eastronsdmmonitor.pid`.
+    HomeCache,
+}
+
+/// @brief Write the global configuration file inside an isolated home.
+/// @param home Isolated home directory.
+/// @param payload_text Configuration JSON text.
+fn write_config(home: &Path, payload_text: &str) {
+    let path = config::config_path(home);
+    fs::create_dir_all(path.parent().expect("configuration parent directory"))
+        .expect("create configuration directory");
+    fs::write(&path, payload_text).expect("write configuration file");
+}
+
+// ---------------------------------------------------------------------------
+// Loopback guard and HTTP client
+// ---------------------------------------------------------------------------
+
+/// @brief RAII guard holding `SERVICE_GUARD` for one scenario.
+/// @details Acquired before the loopback endpoints are probed; released on drop.
+struct PortGuard;
+
+impl PortGuard {
+    /// @brief Acquire the process-wide guard, waiting for competing scenarios.
+    /// @return Guard releasing the exclusion on drop.
+    fn acquire() -> Self {
+        while SERVICE_GUARD
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            thread::sleep(POLL_INTERVAL);
+        }
+        PortGuard
+    }
+}
+
+impl Drop for PortGuard {
+    /// @brief Release the process-wide guard.
+    fn drop(&mut self) {
+        SERVICE_GUARD.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// @brief Report whether both loopback endpoints are free to bind.
+/// @details Binds and immediately releases each endpoint; a bind failure means
+///          an external process occupies the endpoint.
+/// @return `true` when both endpoints can be bound.
+#[must_use]
+fn loopback_endpoints_free() -> bool {
+    TcpListener::bind(HTTP_ENDPOINT).is_ok() && TcpListener::bind(REST_ENDPOINT).is_ok()
+}
+
+#[cfg(target_os = "linux")]
+/// @brief Skip the calling scenario when a loopback endpoint is occupied.
+/// @details Mirrors the installed-only condition of the ShellCheck phase of
+///          the existing suite: prints `SKIP:` on stderr and returns `false`.
+/// @return `true` when the scenario may run.
+fn require_loopback_endpoints() -> bool {
+    if loopback_endpoints_free() {
+        return true;
+    }
+    eprintln!(
+        "SKIP: loopback endpoint {HTTP_ENDPOINT} or {REST_ENDPOINT} is in use; the service scenario cannot run."
+    );
+    false
+}
+
+/// @brief Parsed HTTP/1.1 response of the test client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HttpResponse {
+    /// @brief Status code.
+    status: u16,
+    /// @brief Reason phrase.
+    reason: String,
+    /// @brief Header fields in reception order.
+    headers: Vec<(String, String)>,
+    /// @brief Response body bytes.
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    /// @brief Return the first header value whose name matches case-insensitively.
+    /// @param name Header field name.
+    /// @return Trimmed header value, or `None` when absent.
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// @brief Decode the body as UTF-8 text.
+    /// @return Body text.
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// @brief Parse the body as one JSON document.
+    /// @return Parsed JSON value.
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).expect("response body is one JSON document")
+    }
+}
+
+/// @brief Issue one HTTP/1.1 request over a fresh loopback connection.
+/// @details Writes `METHOD TARGET HTTP/1.1` with `Host` and `Connection: close`,
+///          reads the response until the peer closes, and parses it.
+///          Complexity: O(response size).
+/// @param endpoint `host:port` of the server.
+/// @param method Request method.
+/// @param target Request target.
+/// @return Parsed response.
+/// @exception io::Error On connection, write, read, or parse failure.
+fn http_request(endpoint: &str, method: &str, target: &str) -> io::Result<HttpResponse> {
+    let mut stream = TcpStream::connect(endpoint)?;
+    stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
+    stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
+    write!(
+        stream,
+        "{method} {target} HTTP/1.1\r\nHost: {endpoint}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes)?;
+    parse_http_response(&bytes)
+}
+
+/// @brief Parse one HTTP/1.1 response into status, headers, and body.
+/// @details Splits the head at the blank line, requires an `HTTP/1.0` or
+///          `HTTP/1.1` status line, and keeps every `Name: value` field.
+///          Complexity: O(response size).
+/// @param bytes Raw response bytes.
+/// @return Parsed response.
+/// @exception io::Error When the response is malformed.
+fn parse_http_response(bytes: &[u8]) -> io::Result<HttpResponse> {
+    let split = bytes
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "blank line absent"))?;
+    let head = std::str::from_utf8(&bytes[..split])
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let body = bytes[split + 4..].to_vec();
+    let mut lines = head.split("\r\n");
+    let mut fields = lines
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "status line absent"))?
+        .splitn(3, ' ');
+    let version = fields
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "HTTP version absent"))?;
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unsupported HTTP version {version}"),
+        ));
+    }
+    let status = fields
+        .next()
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "status code absent"))?;
+    let reason = fields.next().unwrap_or_default().to_owned();
+    let headers = lines
+        .map(|line| {
+            line.split_once(':')
+                .map(|(name, value)| (name.to_owned(), value.trim().to_owned()))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed header field"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok(HttpResponse {
+        status,
+        reason,
+        headers,
+        body,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Service process harness
+// ---------------------------------------------------------------------------
+
+/// @brief Deployed binary running in `service` mode under one sandbox.
+/// @details Spawns the binary with an empty environment holding only `$HOME`
+///          and, when selected, `$XDG_RUNTIME_DIR`; drains the piped output
+///          after the exit; kills a still-running binary on drop so a
+///          panicking scenario never leaves a service behind.
+#[cfg(target_os = "linux")]
+struct ServiceProcess {
+    /// @brief Child process handle.
+    child: Child,
+    /// @brief PID file path expected for the selected location.
+    pid_file: PathBuf,
+    /// @brief Standard output drained after the exit.
+    stdout: String,
+    /// @brief Standard error drained after the exit.
+    stderr: String,
+}
+
+#[cfg(target_os = "linux")]
+impl ServiceProcess {
+    /// @brief Spawn the service binary under the sandbox.
+    /// @details `env_clear` removes every inherited variable, so the process
+    ///          sees exactly the isolated `$HOME` and the selected runtime
+    ///          directory. Complexity: O(1).
+    /// @param sandbox Isolated directories and configuration.
+    /// @param location PID file location selected for the scenario.
+    /// @return Running service process.
+    fn spawn(sandbox: &ServiceSandbox, location: PidFileLocation) -> Self {
+        let mut command = Command::new(SERVICE_BINARY);
+        command
+            .arg(SERVICE_SUBCOMMAND)
+            .env_clear()
+            .env("HOME", sandbox.home())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if location == PidFileLocation::RuntimeDir {
+            command.env("XDG_RUNTIME_DIR", sandbox.runtime_dir());
+        }
+        let child = command.spawn().expect("spawn the service binary");
+        Self {
+            child,
+            pid_file: sandbox.pid_file(location),
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+
+    /// @brief Process identifier of the service.
+    /// @return PID of the child process.
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// @brief Deliver one signal to the service process.
+    /// @details `kill(2)` on the child PID; the call must succeed.
+    /// @param signal Signal number.
+    fn send_signal(&self, signal: c_int) {
+        // SAFETY: `kill` sends a signal to the owned child process and has no
+        // memory-safety preconditions.
+        let result = unsafe { kill(self.child.id() as libc::pid_t, signal) };
+        assert_eq!(result, 0, "kill({signal}) must reach the service process");
+    }
+
+    /// @brief Block until the REST endpoint answers the status document.
+    /// @details Polls `GET /api/status` every `POLL_INTERVAL` until the status
+    ///          is `200` or `READY_TIMEOUT` elapses; an early exit or a
+    ///          timeout fails with the collected standard error.
+    /// @return First status document.
+    fn wait_ready(&mut self) -> Value {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        loop {
+            if let Ok(response) = http_request(REST_ENDPOINT, "GET", STATUS_PATH) {
+                if response.status == 200 {
+                    return response.json();
+                }
+            }
+            if let Ok(Some(status)) = self.child.try_wait() {
+                self.collect_output();
+                panic!(
+                    "service exited early with {status}; stderr:\n{}",
+                    self.stderr
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "service not ready within {READY_TIMEOUT:?}; stderr:\n{}",
+                self.terminate_and_collect().1
+            );
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// @brief Fetch the current status document.
+    /// @details One request; a non-`200` answer fails the scenario.
+    /// @return Status document.
+    fn status(&self) -> Value {
+        let response = http_request(REST_ENDPOINT, "GET", STATUS_PATH).expect("status request");
+        assert_eq!(response.status, 200, "status document must answer 200");
+        response.json()
+    }
+
+    /// @brief Poll the status document until a predicate holds.
+    /// @details Retries connection failures (the REST slot may be restarting)
+    ///          until the predicate holds or `READY_TIMEOUT` elapses.
+    /// @param predicate Acceptance predicate over the document.
+    /// @return First accepted status document.
+    fn wait_status(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        loop {
+            if let Ok(response) = http_request(REST_ENDPOINT, "GET", STATUS_PATH) {
+                if response.status == 200 {
+                    let status = response.json();
+                    if predicate(&status) {
+                        return status;
+                    }
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "status document did not reach the expected state within {READY_TIMEOUT:?}"
+            );
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// @brief Block until the service exits after a signal.
+    /// @details Polls `try_wait` every `POLL_INTERVAL`; a process still alive
+    ///          at the deadline is killed and the scenario fails with the
+    ///          collected standard error. Complexity: O(timeout / poll).
+    /// @param timeout Maximum wait.
+    /// @return Exit status of the terminated process.
+    fn wait_exit(&mut self, timeout: Duration) -> ExitStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.child.try_wait().expect("poll the service process") {
+                self.collect_output();
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "service process {} did not exit within {timeout:?}; stderr:\n{}",
+                self.child.id(),
+                self.terminate_and_collect().1
+            );
+            thread::sleep(POLL_INTERVAL);
+        }
+    }
+
+    /// @brief Read the piped output after the process exited.
+    /// @details Both pipes reach EOF once the child exited.
+    fn collect_output(&mut self) {
+        if let Some(mut stdout) = self.child.stdout.take() {
+            let _ = stdout.read_to_string(&mut self.stdout);
+        }
+        if let Some(mut stderr) = self.child.stderr.take() {
+            let _ = stderr.read_to_string(&mut self.stderr);
+        }
+    }
+
+    /// @brief Kill a hung process and collect its output.
+    /// @details Diagnostic path of the deadline assertions; returns the
+    ///          collected standard error.
+    /// @return `(exit status, standard error)` after the kill.
+    fn terminate_and_collect(&mut self) -> (ExitStatus, String) {
+        let _ = self.child.kill();
+        let status = self.child.wait().expect("reap the killed service");
+        self.collect_output();
+        (status, self.stderr.clone())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ServiceProcess {
+    /// @brief Kill a service still running when a scenario ends.
+    /// @details Runs after a panic too, so no scenario leaves a process behind.
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// @brief Assert the exact exit code of a terminated service process.
+/// @details A process terminated by a signal has no code and fails the
+///          assertion, which proves a graceful exit.
+/// @param status Exit status of the process.
+/// @param expected Expected exit code.
+fn assert_exit_code(status: ExitStatus, expected: i32) {
+    assert_eq!(
+        status.code(),
+        Some(expected),
+        "exit status {status} must carry code {expected}"
+    );
+}
+
+/// @brief Assert the common response policy of both servers (REQ-076).
+/// @param response Response to inspect.
+/// @param status Expected status code.
+/// @param content_type Expected `Content-Type` value, or `None` to skip the check.
+fn assert_response_policy(
+    response: &HttpResponse,
+    status: u16,
+    content_type: Option<&str>,
+) {
+    assert_eq!(response.status, status, "unexpected status: {response:?}");
+    assert_eq!(
+        response.header("Cache-Control"),
+        Some("no-store"),
+        "Cache-Control: no-store is mandatory: {response:?}"
+    );
+    if let Some(content_type) = content_type {
+        assert_eq!(
+            response.header("Content-Type"),
+            Some(content_type),
+            "unexpected content type: {response:?}"
+        );
+    }
+}
+
+/// @brief Assert the shape of a status document served by a ready service.
+/// @details Member order `application`, `threads`, `time`, `system`
+///          (REQ-071, DES-124); the nine `application` members (REQ-073);
+///          four thread entries in registry order with the six thread members
+///          (REQ-072); the CPU and memory members (REQ-074).
+/// @param status Status document.
+/// @param pid PID of the serving process.
+/// @param http_state Expected state of the `http-server` and `rest-api` slots.
+fn assert_status_document_shape(status: &Value, pid: u32, http_state: &str) {
+    let members: Vec<&str> = status
+        .as_object()
+        .expect("status document is a JSON object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(members, ["application", "threads", "time", "system"]);
+    let application = &status["application"];
+    for member in [
+        "name",
+        "version",
+        "pid",
+        "state",
+        "started_at",
+        "uptime_seconds",
+        "reloads",
+        "soft_restarts",
+        "configuration",
+    ] {
+        assert!(application.get(member).is_some(), "application.{member} absent");
+    }
+    assert_eq!(application["name"], "eastronsdmmonitor");
+    assert_eq!(application["version"], VERSION);
+    assert_eq!(application["pid"], pid);
+    let threads = status["threads"].as_array().expect("threads is an array");
+    let ids: Vec<&str> = threads
+        .iter()
+        .map(|thread| thread["id"].as_str().expect("thread id"))
+        .collect();
+    let states: Vec<&str> = threads
+        .iter()
+        .map(|thread| thread["state"].as_str().expect("thread state"))
+        .collect();
+    assert_eq!(
+        ids,
+        ["http-server", "rest-api", "data-capture-monitoring", "alerting"]
+    );
+    assert_eq!(states, [http_state, http_state, "reserved", "reserved"]);
+    for thread in threads {
+        for member in ["id", "name", "state", "since", "requests", "detail"] {
+            assert!(thread.get(member).is_some(), "thread.{member} absent");
+        }
+    }
+    assert!(
+        status["time"]["utc"].as_str().is_some_and(|utc| utc.ends_with('Z')),
+        "time.utc must be an ISO-8601 UTC timestamp"
+    );
+    let epoch = status["time"]["epoch"].as_i64().expect("time.epoch integer");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock after the epoch")
+        .as_secs() as i64;
+    assert!(epoch.abs_diff(now) < 120, "time.epoch {epoch} must track the clock");
+    let system = &status["system"];
+    let usage = system["cpu"]["usage_percent"].as_f64().expect("cpu usage");
+    assert!((0.0..=100.0).contains(&usage), "cpu usage {usage} out of range");
+    assert!(system["cpu"]["count"].as_u64().is_some_and(|count| count >= 1));
+    let load = system["cpu"]["load_average"].as_array().expect("load average array");
+    assert_eq!(load.len(), 3);
+    let total = system["memory"]["total_bytes"].as_u64().expect("memory total");
+    let used = system["memory"]["used_bytes"].as_u64().expect("memory used");
+    let available = system["memory"]["available_bytes"].as_u64().expect("memory available");
+    assert!(total > 0 && used <= total && available <= total);
+}
+
+/// @brief Return the `since` timestamps of the two implemented slots.
+/// @param status Status document.
+/// @return `(http-server since, rest-api since)`.
+fn implemented_slot_since(status: &Value) -> (String, String) {
+    let threads = status["threads"].as_array().expect("threads is an array");
+    (
+        threads[0]["since"].as_str().expect("http-server since").to_owned(),
+        threads[1]["since"].as_str().expect("rest-api since").to_owned(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// L0: atomic helpers
+// ---------------------------------------------------------------------------
+
+/// @brief TST-046 (REQ-054): the `service` subcommand predicate accepts only
+///        the single word.
+/// @details expected_output = `true` for `["service"]`; `false` for an empty
+///          vector, a flag-like word, extra operands, and the help flag;
+///          expected_exception = none.
+#[test]
+fn test_service_subcommand_predicate_selects_only_the_single_word() {
+    let word = || SERVICE_SUBCOMMAND.to_owned();
+    assert!(is_service_invocation(&[word()]));
+    assert!(!is_service_invocation(&[]));
+    assert!(!is_service_invocation(&["--service".to_owned()]));
+    assert!(!is_service_invocation(&[word(), "--help".to_owned()]));
+    assert!(!is_service_invocation(&["--help".to_owned(), word()]));
+    assert!(!is_service_invocation(&["Service".to_owned()]));
+    assert_eq!(SERVICE_SUBCOMMAND, "service");
+}
+
+/// @brief TST-046, TST-047, TST-049, TST-051 (supporting contract): the
+///        service constants equal the SRS literals.
+/// @details expected_output = exit statuses `0`, `2`, `3`; grace period of
+///          10 s; four slots in registry order; endpoints and REST port of
+///          CTN-015; expected_exception = none.
+#[test]
+fn test_service_constants_match_srs_literals() {
+    assert_eq!(EXIT_OK, 0);
+    assert_eq!(EXIT_ALREADY_RUNNING, 2);
+    assert_eq!(EXIT_HARD_RESTART, 3);
+    assert_eq!(SHUTDOWN_GRACE, Duration::from_secs(10));
+    let ids: Vec<&str> = SlotId::ALL.iter().map(|slot| slot.id()).collect();
+    assert_eq!(
+        ids,
+        ["http-server", "rest-api", "data-capture-monitoring", "alerting"]
+    );
+    assert_eq!(HTTP_LISTEN_ENDPOINT, HTTP_ENDPOINT);
+    assert_eq!(REST_LISTEN_ENDPOINT, REST_ENDPOINT);
+    assert_eq!(rest_port(), "18081");
+    assert_eq!(STATUS_PATH, "/api/status");
+}
+
+/// @brief TST-050 (REQ-070, supporting contract): the in-tree request parser
+///        accepts a strict head and rejects malformed ones.
+/// @details expected_output = method, target, query-less path, and headers of
+///          a well-formed head; `Err` for an empty head, a three-field
+///          violation, an unsupported version, and a header without a colon;
+///          expected_exception = `Err(reason)`.
+#[test]
+fn test_parse_request_accepts_strict_head_and_rejects_malformed() {
+    let head = b"GET /index.html?v=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: *\r\n\r\n";
+    let request = parse_request(head).expect("well-formed head parses");
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.target, "/index.html?v=1");
+    assert_eq!(request.path(), "/index.html");
+    assert_eq!(request.header("accept"), Some("*"));
+    assert_eq!(request.header("host"), Some("127.0.0.1"));
+    assert_eq!(request.header("missing"), None);
+    assert!(parse_request(b"\r\n\r\n").is_err(), "empty request line");
+    assert!(parse_request(b"GET /\r\n\r\n").is_err(), "missing HTTP version");
+    assert!(parse_request(b"GET / HTTP/2.0\r\n\r\n").is_err(), "unsupported version");
+    assert!(parse_request(b"POST /api/status HTTP/1.1\r\nbroken\r\n\r\n").is_err());
+    assert!(parse_request(b"GET / HTTP/1.1\r\nHost: x\nAccept: *\n\n").is_ok(), "LF endings");
+}
+
+// ---------------------------------------------------------------------------
+// L3: deployed binary in service mode (loopback endpoints serialized)
+// ---------------------------------------------------------------------------
+
+/// @brief TST-046 (REQ-054, REQ-063, REQ-064): the PID file of a service
+///        started with the `service` subcommand holds the process identifier.
+/// @details AAA arrange: sandbox with the version check disabled, guard
+///          acquired, endpoints probed; act: spawn `service` with the isolated
+///          `$XDG_RUNTIME_DIR`, wait for `/api/status`; assert: the PID file
+///          equals `<child pid>\n`, the status document names the child PID,
+///          and `SIGTERM` yields exit `0` with the PID file removed.
+///          expected_output = PID file content and status document;
+///          expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_pid_file_records_process_pid_in_runtime_dir() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("pid-runtime");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    let status = service.wait_ready();
+    let recorded = fs::read_to_string(&service.pid_file).expect("PID file exists while running");
+    assert_eq!(recorded, format!("{}\n", service.pid()));
+    assert_status_document_shape(&status, service.pid(), "running");
+    assert_eq!(status["application"]["reloads"], 0);
+    assert_eq!(status["application"]["soft_restarts"], 0);
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+    assert!(!service.pid_file.exists(), "PID file removed at exit");
+}
+
+/// @brief TST-046 (REQ-064 boundary): without `$XDG_RUNTIME_DIR` the PID file
+///        moves to the cache directory of the home directory.
+/// @details expected_output = `$HOME/.cache/eastronsdmmonitor/eastronsdmmonitor.pid`
+///          holding the child PID and no file under the runtime directory;
+///          exit `0` after `SIGTERM`; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_pid_file_falls_back_to_home_cache_without_runtime_dir() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("pid-home");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::HomeCache);
+    service.wait_ready();
+    let recorded = fs::read_to_string(&service.pid_file).expect("fallback PID file exists");
+    assert_eq!(recorded, format!("{}\n", service.pid()));
+    assert!(
+        !sandbox.pid_file(PidFileLocation::RuntimeDir).exists(),
+        "no PID file under the runtime directory"
+    );
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+    assert!(!service.pid_file.exists(), "fallback PID file removed at exit");
+}
+
+/// @brief TST-047 (REQ-056): `SIGTERM` stops every runner thread softly.
+/// @details expected_output = exit status `0` (a code, not a signal
+///          termination) within `EXIT_TIMEOUT`, PID file removed, empty
+///          standard error; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_sigterm_stops_softly_with_exit_zero_and_removes_pid_file() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("sigterm");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+    assert!(service.pid_file.exists());
+    service.send_signal(SIGTERM);
+    let started = Instant::now();
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+    assert!(
+        started.elapsed() < SHUTDOWN_GRACE,
+        "the soft stop must complete within the grace period"
+    );
+    assert!(!service.pid_file.exists());
+    assert!(service.stderr.is_empty(), "stderr:\n{}", service.stderr);
+}
+
+/// @brief TST-047 (REQ-057): `SIGINT` behaves like `SIGTERM`.
+/// @details expected_output = exit status `0`, PID file removed; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_sigint_behaves_like_sigterm() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("sigint");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+    service.send_signal(SIGINT);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+    assert!(!service.pid_file.exists());
+    assert!(service.stderr.is_empty(), "stderr:\n{}", service.stderr);
+}
+
+/// @brief TST-048 (REQ-058, REQ-059): `SIGHUP` reloads the configuration and
+///        keeps the previous value when the file is invalid.
+/// @details expected_output = reloads `0` with the check disabled; after a
+///          valid rewrite and `SIGHUP`, reloads `1` with the check enabled;
+///          after an invalid value and after an unknown section, reloads `3`
+///          with the check still enabled; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_sighup_reloads_configuration_and_keeps_previous_on_invalid_file() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("sighup");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    let status = service.wait_ready();
+    let value = |status: &Value| {
+        status["application"]["configuration"]["version_check"]["disable-version-check"]
+            .as_str()
+            .expect("disable-version-check value")
+            .to_owned()
+    };
+    assert_eq!(value(&status), "yes");
+    assert_eq!(status["application"]["reloads"], 0);
+
+    write_config(sandbox.home(), VERSION_CHECK_ENABLED);
+    service.send_signal(SIGHUP);
+    let status = service.wait_status(|status| status["application"]["reloads"] == 1);
+    assert_eq!(value(&status), "no");
+
+    write_config(sandbox.home(), INVALID_VALUE_CONFIG);
+    service.send_signal(SIGHUP);
+    let status = service.wait_status(|status| status["application"]["reloads"] == 2);
+    assert_eq!(value(&status), "no", "an invalid value keeps the previous configuration");
+
+    write_config(sandbox.home(), UNKNOWN_SECTION_CONFIG);
+    service.send_signal(SIGHUP);
+    let status = service.wait_status(|status| status["application"]["reloads"] == 3);
+    assert_eq!(value(&status), "no", "an unknown section keeps the previous configuration");
+    assert_eq!(service.status()["application"]["state"], "running");
+
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
+/// @brief TST-048 (REQ-060): `SIGUSR1` restarts every runner thread inside
+///        the same process.
+/// @details expected_output = `soft_restarts` `1`, `http-server` and
+///          `rest-api` `running` with new `since` timestamps, same PID, PID
+///          file unchanged, reserved slots untouched; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_sigusr1_restarts_threads_in_process() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("sigusr1");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    let status = service.wait_ready();
+    let pid = service.pid();
+    let (http_since, rest_since) = implemented_slot_since(&status);
+    thread::sleep(TIMESTAMP_STEP);
+
+    service.send_signal(SIGUSR1);
+    let status = service.wait_status(|status| {
+        status["application"]["soft_restarts"] == 1
+            && status["threads"][0]["state"] == "running"
+            && status["threads"][1]["state"] == "running"
+    });
+    assert_status_document_shape(&status, pid, "running");
+    let (http_after, rest_after) = implemented_slot_since(&status);
+    assert_ne!(http_after, http_since, "http-server restarted with a new start time");
+    assert_ne!(rest_after, rest_since, "rest-api restarted with a new start time");
+    assert_eq!(
+        fs::read_to_string(&service.pid_file).expect("PID file still present"),
+        format!("{pid}\n")
+    );
+    let after_restart = http_request(REST_ENDPOINT, "GET", STATUS_PATH)
+        .expect("REST service answers after the soft restart");
+    assert_eq!(after_restart.status, 200);
+
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
+/// @brief TST-049 (REQ-061): `SIGUSR2` performs the hard restart through exit
+///        status `3`.
+/// @details expected_output = exit status `3` within `EXIT_TIMEOUT` and PID
+///          file removed; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_sigusr2_exits_with_hard_restart_status() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("sigusr2");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+    service.send_signal(SIGUSR2);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 3);
+    assert!(!service.pid_file.exists(), "PID file removed before the hard restart exit");
+}
+
+/// @brief TST-050 (REQ-068 to REQ-070, REQ-076): both servers route the
+///        mandated paths, content types, methods, and headers.
+/// @details expected_output = `/` and `/index.html` `200 text/html`,
+///          `/app.js` `200 application/javascript` with the REST port
+///          substituted and no placeholder, `/api/status` `200
+///          application/json` with CORS, `404` elsewhere, `405` with `Allow`
+///          for `POST` and `DELETE`, `HEAD` without body, `OPTIONS` `204`,
+///          `Cache-Control: no-store` everywhere; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_http_and_rest_routes_content_types_and_headers() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("routes");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+
+    let index = http_request(HTTP_ENDPOINT, "GET", INDEX_PATH).expect("GET /");
+    assert_response_policy(&index, 200, Some("text/html; charset=utf-8"));
+    assert!(index.text().contains("<script src=\"/app.js\"></script>"));
+    let index_file = http_request(HTTP_ENDPOINT, "GET", INDEX_FILE_PATH).expect("GET /index.html");
+    assert_response_policy(&index_file, 200, Some("text/html; charset=utf-8"));
+    assert_eq!(index_file.body, index.body, "both paths serve the same document");
+    let app_js = http_request(HTTP_ENDPOINT, "GET", APP_JS_PATH).expect("GET /app.js");
+    assert_response_policy(&app_js, 200, Some("application/javascript; charset=utf-8"));
+    let script = app_js.text();
+    assert!(script.contains("const REST_PORT = \"18081\";"), "REST port substituted");
+    assert!(!script.contains("__REST_PORT__"), "placeholder fully substituted");
+    assert!(script.contains("POLL_INTERVAL_MS = 2000"), "application polls every two seconds");
+
+    let status = http_request(REST_ENDPOINT, "GET", STATUS_PATH).expect("GET /api/status");
+    assert_response_policy(&status, 200, Some("application/json; charset=utf-8"));
+    assert_eq!(status.header("Access-Control-Allow-Origin"), Some("*"));
+
+    let http_not_found = http_request(HTTP_ENDPOINT, "GET", "/nope").expect("GET /nope");
+    assert_response_policy(&http_not_found, 404, None);
+    let rest_not_found = http_request(REST_ENDPOINT, "GET", "/api/other").expect("GET /api/other");
+    assert_response_policy(&rest_not_found, 404, None);
+    assert_eq!(rest_not_found.header("Access-Control-Allow-Origin"), Some("*"));
+
+    let post = http_request(HTTP_ENDPOINT, "POST", INDEX_PATH).expect("POST /");
+    assert_response_policy(&post, 405, None);
+    assert_eq!(post.header("Allow"), Some("GET, HEAD, OPTIONS"));
+    let delete = http_request(REST_ENDPOINT, "DELETE", STATUS_PATH).expect("DELETE /api/status");
+    assert_response_policy(&delete, 405, None);
+    assert_eq!(delete.header("Allow"), Some("GET, HEAD, OPTIONS"));
+    assert_eq!(delete.header("Access-Control-Allow-Origin"), Some("*"));
+
+    let head = http_request(HTTP_ENDPOINT, "HEAD", INDEX_PATH).expect("HEAD /");
+    assert_response_policy(&head, 200, Some("text/html; charset=utf-8"));
+    assert!(head.body.is_empty(), "HEAD carries no body");
+    assert_eq!(
+        head.header("Content-Length"),
+        Some(index.body.len().to_string()).as_deref()
+    );
+    let options = http_request(REST_ENDPOINT, "OPTIONS", STATUS_PATH).expect("OPTIONS /api/status");
+    assert_response_policy(&options, 204, None);
+    assert_eq!(options.header("Access-Control-Allow-Origin"), Some("*"));
+    assert!(options.body.is_empty());
+
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
+/// @brief TST-050 (REQ-071 to REQ-075): the status document exposes the
+///        application, thread, time, and system members and refreshes the
+///        metrics at most one second apart.
+/// @details expected_output = document shape per `assert_status_document_shape`,
+///          a `sampled_at` that changes after `TIMESTAMP_STEP`, and a
+///          `requests` counter that grows with every served connection;
+///          expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_status_document_members_and_metrics_refresh() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("status-document");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    let first = service.wait_ready();
+    let pid = service.pid();
+    assert_status_document_shape(&first, pid, "running");
+    let sampled_at = first["system"]["sampled_at"].as_str().expect("sampled_at").to_owned();
+    let requests = first["threads"][1]["requests"].as_u64().expect("rest-api requests");
+
+    thread::sleep(TIMESTAMP_STEP);
+    let second = service.status();
+    assert_status_document_shape(&second, pid, "running");
+    assert_ne!(
+        second["system"]["sampled_at"].as_str().expect("sampled_at"),
+        sampled_at.as_str(),
+        "metrics refresh at least once per second"
+    );
+    assert!(
+        second["threads"][1]["requests"].as_u64().expect("requests") > requests,
+        "every served connection is counted"
+    );
+    assert_eq!(second["application"]["pid"], pid);
+
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
+/// @brief TST-051 (REQ-062): a second instance on one `$XDG_RUNTIME_DIR`
+///        exits with status `2` and the lock is released after the first exits.
+/// @details expected_output = second instance exit `2` without touching the
+///          PID file, first instance still serving, then a third instance
+///          acquires the released lock after the first stopped with exit `0`;
+///          expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_second_instance_on_same_runtime_dir_exits_two() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("double-instance");
+    let mut first = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    first.wait_ready();
+    let first_pid = first.pid();
+
+    let mut second = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    assert_exit_code(second.wait_exit(EXIT_TIMEOUT), EXIT_ALREADY_RUNNING);
+    assert_eq!(
+        fs::read_to_string(&first.pid_file).expect("PID file preserved"),
+        format!("{first_pid}\n"),
+        "the competing instance leaves the PID file untouched"
+    );
+    let still_serving = http_request(REST_ENDPOINT, "GET", STATUS_PATH).expect("first instance serves");
+    assert_eq!(still_serving.status, 200);
+
+    first.send_signal(SIGTERM);
+    assert_exit_code(first.wait_exit(EXIT_TIMEOUT), EXIT_OK);
+    assert!(!first.pid_file.exists());
+
+    let mut third = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    third.wait_ready();
+    assert_eq!(
+        fs::read_to_string(&third.pid_file).expect("PID file re-acquired"),
+        format!("{}\n", third.pid())
+    );
+    third.send_signal(SIGTERM);
+    assert_exit_code(third.wait_exit(EXIT_TIMEOUT), EXIT_OK);
+}
+
+// ---------------------------------------------------------------------------
+// L3: unit template and unit scripts
+// ---------------------------------------------------------------------------
+
+/// @brief Parse a systemd unit text into `Section Key` to value pairs.
+/// @details Ignores blank lines and `#` comments; keys keep their section
+///          prefix. Complexity: O(lines).
+/// @param text Unit file text.
+/// @return Sorted map of `"[Section] Key"` to value.
+fn parse_unit_sections(text: &str) -> BTreeMap<String, String> {
+    let mut units = BTreeMap::new();
+    let mut section = String::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line.to_owned();
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=') {
+            units.insert(format!("{section} {}", key.trim()), value.trim().to_owned());
+        }
+    }
+    units
+}
+
+/// @brief TST-052 (REQ-078 to REQ-080): the unit template declares the
+///        mandated directives and the rendered unit passes `systemd-analyze --user verify`.
+/// @details expected_output = `ExecStart` placeholder followed by `service`,
+///          `ExecReload=/bin/kill -s HUP $MAINPID`, `Restart=on-failure`,
+///          `RestartSec=2`, `KillSignal=SIGTERM`, `TimeoutStopSec=20`,
+///          `PIDFile=%t/eastronsdmmonitor.pid`, `WantedBy=default.target`;
+///          the rendered unit with the deployed binary passes the verifier
+///          when installed (`SKIP:` otherwise); expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_unit_template_directives_match_srs_and_pass_systemd_verify() {
+    let template = fixture(UNIT_TEMPLATE);
+    let units = parse_unit_sections(&template);
+    let directive = |key: &str| {
+        units
+            .get(key)
+            .map(String::as_str)
+            .unwrap_or_else(|| panic!("directive {key} absent"))
+    };
+    assert_eq!(
+        directive("[Service] ExecStart"),
+        format!("{BINARY_PLACEHOLDER} service")
+    );
+    assert_eq!(directive("[Service] ExecReload"), "/bin/kill -s HUP $MAINPID");
+    assert_eq!(directive("[Service] Restart"), "on-failure");
+    assert_eq!(directive("[Service] RestartSec"), "2");
+    assert_eq!(directive("[Service] KillSignal"), "SIGTERM");
+    assert_eq!(directive("[Service] TimeoutStopSec"), "20");
+    assert_eq!(directive("[Service] PIDFile"), "%t/eastronsdmmonitor.pid");
+    assert_eq!(directive("[Install] WantedBy"), "default.target");
+
+    let sandbox = TempDir::new("unit-verify");
+    let rendered_dir = sandbox.path().join("rendered");
+    fs::create_dir_all(&rendered_dir).expect("create rendered unit directory");
+    let rendered = rendered_dir.join(UNIT_NAME);
+    fs::write(&rendered, template.replace(BINARY_PLACEHOLDER, SERVICE_BINARY))
+        .expect("write rendered unit");
+    let Some(analyze) = optional_tool("systemd-analyze") else {
+        eprintln!("SKIP: systemd-analyze not installed; the verify phase is skipped.");
+        return;
+    };
+    let output = Command::new(analyze)
+        .args(["--user", "verify"])
+        .arg(&rendered)
+        .output()
+        .expect("run systemd-analyze");
+    assert!(
+        output.status.success(),
+        "systemd-analyze rejected the rendered unit:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// @brief Text of the `systemctl` shim logging its argv and emulating the unit state.
+/// @details `SHIM_MANAGER_REACHABLE` drives `show-environment`; `SHIM_ACTIVE`,
+///          `SHIM_ENABLED`, and `SHIM_FAILED` drive the state queries through
+///          their exit status; `status` prints a marker; every other call
+///          succeeds. `SYSTEMCTL_LOG` receives one line per invocation.
+const SYSTEMCTL_SHIM: &str = r#"#!/bin/sh
+echo "systemctl $*" >> "${SYSTEMCTL_LOG}"
+sub="$2"
+case "${sub}" in
+  show-environment) exit "${SHIM_MANAGER_REACHABLE:-0}" ;;
+  is-active) exit "${SHIM_ACTIVE:-1}" ;;
+  is-enabled) exit "${SHIM_ENABLED:-1}" ;;
+  is-failed) exit "${SHIM_FAILED:-1}" ;;
+  status) echo "FAKE-STATUS ${sub}"; exit 0 ;;
+esac
+exit 0
+"#;
+
+/// @brief Build a restricted `PATH` directory for the unit scripts.
+/// @details Symlinks every tool of `SCRIPT_TOOLS` from the current `PATH` and,
+///          when requested, writes the `systemctl` shim with mode `0755`.
+/// @param sandbox Disposable directory receiving the `bin` directory.
+/// @param with_shim Whether the `systemctl` shim is installed.
+/// @return Directory to use as the `PATH` of the script runs.
+#[cfg(target_os = "linux")]
+fn script_bin_dir(sandbox: &TempDir, with_shim: bool) -> PathBuf {
+    let bin = sandbox.path().join("bin");
+    fs::create_dir_all(&bin).expect("create bin directory");
+    for tool in SCRIPT_TOOLS {
+        let target = locate(tool);
+        let link = bin.join(tool);
+        if link.exists() {
+            fs::remove_file(&link).expect("remove stale link");
+        }
+        std::os::unix::fs::symlink(target, &link).expect("symlink tool");
+    }
+    if with_shim {
+        let shim = bin.join("systemctl");
+        fs::write(&shim, SYSTEMCTL_SHIM).expect("write systemctl shim");
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("chmod shim");
+    }
+    bin
+}
+
+/// @brief Outcome of one unit script execution.
+#[cfg(target_os = "linux")]
+struct ScriptRun {
+    /// @brief Completed process with captured streams.
+    output: Output,
+    /// @brief Ordered argv of every `systemctl` invocation, empty without the shim.
+    systemctl_calls: Vec<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl ScriptRun {
+    /// @brief Decode the standard output.
+    /// @return Output text.
+    fn stdout(&self) -> String {
+        String::from_utf8_lossy(&self.output.stdout).into_owned()
+    }
+
+    /// @brief Decode the standard error.
+    /// @return Error text.
+    fn stderr(&self) -> String {
+        String::from_utf8_lossy(&self.output.stderr).into_owned()
+    }
+
+    /// @brief Assert the script exited with the expected code.
+    /// @param code Expected exit code.
+    fn assert_exit(&self, code: i32) {
+        assert_eq!(
+            self.output.status.code(),
+            Some(code),
+            "stdout:\n{}\nstderr:\n{}",
+            self.stdout(),
+            self.stderr()
+        );
+    }
+}
+
+/// @brief Run one unit script with an empty environment, a restricted `PATH`,
+///        and the shim variables.
+/// @details `SYSTEMCTL_LOG` points to a file of the sandbox; every extra pair
+///          becomes an environment variable of the script.
+/// @param script Repository-relative script path.
+/// @param args Script operands.
+/// @param bin_dir Restricted `PATH` directory.
+/// @param home Isolated `$HOME` of the run.
+/// @param log Path receiving the shim log.
+/// @param variables Extra environment variables.
+/// @return Completed run with the decoded shim calls.
+#[cfg(target_os = "linux")]
+fn run_unit_script(
+    script: &str,
+    args: &[&str],
+    bin_dir: &Path,
+    home: &Path,
+    log: &Path,
+    variables: &[(&str, &str)],
+) -> ScriptRun {
+    let output = Command::new(locate("bash"))
+        .arg(script_path(script))
+        .args(args)
+        .env_clear()
+        .env("PATH", bin_dir)
+        .env("HOME", home)
+        .env(SHIM_LOG_VARIABLE, log)
+        .envs(variables.iter().copied())
+        .output()
+        .expect("run the unit script");
+    let systemctl_calls = fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    ScriptRun {
+        output,
+        systemctl_calls,
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// @brief Create the isolated `$HOME` of a script scenario.
+/// @param sandbox Disposable sandbox.
+/// @return Home directory path.
+fn script_home(sandbox: &TempDir) -> PathBuf {
+    let home = sandbox.path().join("home");
+    fs::create_dir_all(&home).expect("create isolated home");
+    home
+}
+
+#[cfg(target_os = "linux")]
+/// @brief Assert the `ExecStart` line of an installed unit names an executable
+///        binary followed by the `service` subcommand.
+/// @details The path must exist, be a regular file, and carry an executable bit.
+/// @param unit_text Installed unit text.
+fn assert_exec_start_names_executable(unit_text: &str) {
+    let line = unit_text
+        .lines()
+        .find(|line| line.starts_with("ExecStart="))
+        .unwrap_or_else(|| panic!("ExecStart absent:\n{unit_text}"));
+    let binary = line
+        .strip_prefix("ExecStart=")
+        .and_then(|rest| rest.strip_suffix(" service"))
+        .unwrap_or_else(|| panic!("ExecStart must end with the service subcommand: {line}"));
+    let metadata = fs::metadata(binary).unwrap_or_else(|error| panic!("metadata of {binary}: {error}"));
+    assert!(metadata.is_file(), "{binary} must be a regular file");
+    assert!(metadata.permissions().mode() & 0o111 != 0, "{binary} must be executable");
+}
+
+/// @brief TST-053 (REQ-081, REQ-082): the installer activates the unit through
+///        the mandated `systemctl --user` sequence and is idempotent.
+/// @details expected_output = two exit-`0` runs with the ordered calls
+///          `show-environment`, `daemon-reload`, `enable`, `restart`,
+///          `is-active --quiet`, `status`; the unit file installed at
+///          `$HOME/.config/systemd/user/eastronsdmmonitor.service` with
+///          `ExecStart=<deployed binary> service`; `installed unit file`,
+///          `unit active`, and `lifecycle commands` printed; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_systemctl_install_script_activates_unit_idempotently_with_shim() {
+    let sandbox = TempDir::new("install-shim");
+    let bin_dir = script_bin_dir(&sandbox, true);
+    let home = script_home(&sandbox);
+    let unit_file = home.join(UNIT_RELATIVE_PATH);
+    let active = [("SHIM_ACTIVE", "0"), ("SHIM_MANAGER_REACHABLE", "0")];
+    let expected_calls: Vec<String> = [
+        "systemctl --user show-environment",
+        "systemctl --user daemon-reload",
+        "systemctl --user enable eastronsdmmonitor.service",
+        "systemctl --user restart eastronsdmmonitor.service",
+        "systemctl --user is-active --quiet eastronsdmmonitor.service",
+        "systemctl --user status --no-pager --lines=0 eastronsdmmonitor.service",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    for run_index in 1..=2 {
+        let log_path = sandbox.path().join(format!("install-{run_index}.log"));
+        let run = run_unit_script(
+            INSTALL_SCRIPT,
+            &[SERVICE_BINARY],
+            &bin_dir,
+            &home,
+            &log_path,
+            &active,
+        );
+        run.assert_exit(0);
+        assert_eq!(run.systemctl_calls, expected_calls, "run {run_index}");
+        assert!(run.stdout().contains("installed unit file:"), "run {run_index}");
+        assert!(run.stdout().contains("unit active: eastronsdmmonitor.service"), "run {run_index}");
+        assert!(run.stdout().contains("lifecycle commands:"), "run {run_index}");
+        assert!(run.stdout().contains("installation completed successfully."));
+        let unit_text = fs::read_to_string(&unit_file).expect("installed unit file");
+        assert_exec_start_names_executable(&unit_text);
+    }
+}
+
+/// @brief TST-053 (REQ-083, REQ-084): the removal script stops, disables, and
+///        removes an installed unit, and treats an absent unit as a no-op.
+/// @details expected_output = first run exit `0` with the ordered calls
+///          `show-environment`, `is-active --quiet`, `stop`, `is-enabled --quiet`,
+///          `disable`, `daemon-reload`, `is-failed --quiet`, `reset-failed`
+///          and the unit file removed; second run exit `0` with only
+///          `show-environment`, `is-active --quiet`, `is-enabled --quiet`,
+///          `daemon-reload`, `is-failed --quiet` and the three `nothing to`
+///          messages; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_systemctl_uninstall_script_removes_unit_and_is_noop_when_absent() {
+    let sandbox = TempDir::new("uninstall-shim");
+    let bin_dir = script_bin_dir(&sandbox, true);
+    let home = script_home(&sandbox);
+    let unit_file = home.join(UNIT_RELATIVE_PATH);
+    fs::create_dir_all(unit_file.parent().expect("unit directory")).expect("create unit directory");
+    fs::write(&unit_file, "[Service]\nExecStart=/bin/true service\n").expect("seed unit file");
+
+    let installed = [
+        ("SHIM_ACTIVE", "0"),
+        ("SHIM_ENABLED", "0"),
+        ("SHIM_FAILED", "0"),
+        ("SHIM_MANAGER_REACHABLE", "0"),
+    ];
+    let first = run_unit_script(
+        UNINSTALL_SCRIPT,
+        &[],
+        &bin_dir,
+        &home,
+        &sandbox.path().join("uninstall-1.log"),
+        &installed,
+    );
+    first.assert_exit(0);
+    assert_eq!(
+        first.systemctl_calls,
+        [
+            "systemctl --user show-environment",
+            "systemctl --user is-active --quiet eastronsdmmonitor.service",
+            "systemctl --user stop eastronsdmmonitor.service",
+            "systemctl --user is-enabled --quiet eastronsdmmonitor.service",
+            "systemctl --user disable eastronsdmmonitor.service",
+            "systemctl --user daemon-reload",
+            "systemctl --user is-failed --quiet eastronsdmmonitor.service",
+            "systemctl --user reset-failed eastronsdmmonitor.service",
+        ]
+    );
+    assert!(first.stdout().contains("removed unit file:"), "{}", first.stdout());
+    assert!(!unit_file.exists(), "unit file removed");
+
+    let absent = [
+        ("SHIM_ACTIVE", "1"),
+        ("SHIM_ENABLED", "1"),
+        ("SHIM_MANAGER_REACHABLE", "0"),
+    ];
+    let second = run_unit_script(
+        UNINSTALL_SCRIPT,
+        &[],
+        &bin_dir,
+        &home,
+        &sandbox.path().join("uninstall-2.log"),
+        &absent,
+    );
+    second.assert_exit(0);
+    assert_eq!(
+        second.systemctl_calls,
+        [
+            "systemctl --user show-environment",
+            "systemctl --user is-active --quiet eastronsdmmonitor.service",
+            "systemctl --user is-enabled --quiet eastronsdmmonitor.service",
+            "systemctl --user daemon-reload",
+            "systemctl --user is-failed --quiet eastronsdmmonitor.service",
+        ]
+    );
+    for message in [
+        "nothing to stop: eastronsdmmonitor.service",
+        "nothing to disable: eastronsdmmonitor.service",
+        "nothing to remove:",
+    ] {
+        assert!(second.stdout().contains(message), "{}", second.stdout());
+    }
+    assert!(!unit_file.exists());
+}
+
+/// @brief TST-054 (DES-123): without `systemctl` on `PATH` both scripts exit
+///        non-zero naming the tool before any unit action.
+/// @details expected_output = exit `1`, stderr containing
+///          `ERROR: Required tool not found: systemctl`, no unit file and no
+///          shim log; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_systemctl_scripts_without_systemctl_exit_nonzero_naming_it() {
+    let sandbox = TempDir::new("no-systemctl");
+    let bin_dir = script_bin_dir(&sandbox, false);
+    let home = script_home(&sandbox);
+    let log = sandbox.path().join("systemctl.log");
+    let diagnostic = "ERROR: Required tool not found: systemctl";
+
+    let install = run_unit_script(INSTALL_SCRIPT, &[SERVICE_BINARY], &bin_dir, &home, &log, &[]);
+    install.assert_exit(1);
+    assert!(install.stderr().contains(diagnostic), "{}", install.stderr());
+    assert!(!home.join(UNIT_RELATIVE_PATH).exists(), "no unit action before the tool check");
+
+    let uninstall = run_unit_script(UNINSTALL_SCRIPT, &[], &bin_dir, &home, &log, &[]);
+    uninstall.assert_exit(1);
+    assert!(uninstall.stderr().contains(diagnostic), "{}", uninstall.stderr());
+    assert!(!log.exists(), "the shim log stays absent without any systemctl call");
+}
+
+/// @brief TST-053 (REQ-081 to REQ-084, real user session): the scripts manage
+///        the real `eastronsdmmonitor.service` of the invoking user.
+/// @details Opt-in heavy test: installs the unit with the deployed binary,
+///          asserts `is-active` equals `active` and `/api/status` answers,
+///          uninstalls the unit, and asserts the unit is inactive and its file
+///          absent. expected_output = both scripts exit `0`; expected_exception = none.
+#[test]
+#[ignore = "heavy user-session test installing the real user unit eastronsdmmonitor.service; opt in with cargo test -- --ignored"]
+#[cfg(target_os = "linux")]
+fn test_systemctl_scripts_manage_real_user_unit() {
+    let probe = Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .output()
+        .expect("run systemctl");
+    assert!(
+        probe.status.success(),
+        "the systemd user manager must be reachable: {}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let home = std::env::var_os("HOME").expect("HOME in the environment");
+    let unit_file = PathBuf::from(&home).join(UNIT_RELATIVE_PATH);
+    let _guard = PortGuard::acquire();
+    assert!(
+        loopback_endpoints_free(),
+        "the loopback endpoints {HTTP_ENDPOINT} and {REST_ENDPOINT} must be free"
+    );
+
+    let install = Command::new(locate("bash"))
+        .arg(script_path(INSTALL_SCRIPT))
+        .arg(SERVICE_BINARY)
+        .output()
+        .expect("run the installer");
+    assert!(
+        install.status.success(),
+        "installer failed:\n{}{}",
+        String::from_utf8_lossy(&install.stdout),
+        String::from_utf8_lossy(&install.stderr)
+    );
+    assert!(unit_file.is_file(), "unit file installed");
+    let active = Command::new("systemctl")
+        .args(["--user", "is-active", UNIT_NAME])
+        .output()
+        .expect("query is-active");
+    assert_eq!(String::from_utf8_lossy(&active.stdout).trim(), "active");
+
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        if let Ok(response) = http_request(REST_ENDPOINT, "GET", STATUS_PATH) {
+            if response.status == 200 {
+                break;
+            }
+        }
+        assert!(Instant::now() < deadline, "the real unit did not start the REST service");
+        thread::sleep(POLL_INTERVAL);
+    }
+
+    let uninstall = Command::new(locate("bash"))
+        .arg(script_path(UNINSTALL_SCRIPT))
+        .output()
+        .expect("run the removal");
+    assert!(
+        uninstall.status.success(),
+        "removal failed:\n{}{}",
+        String::from_utf8_lossy(&uninstall.stdout),
+        String::from_utf8_lossy(&uninstall.stderr)
+    );
+    assert!(!unit_file.exists(), "unit file removed");
+    let inactive = Command::new("systemctl")
+        .args(["--user", "is-active", UNIT_NAME])
+        .output()
+        .expect("query is-active after the removal");
+    assert!(
+        !inactive.status.success(),
+        "unit inactive after the removal: {}",
+        String::from_utf8_lossy(&inactive.stdout)
+    );
+}
