@@ -1,0 +1,187 @@
+name: Release (crates.io)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+' # canonical version tag push (e.g. v1.2.3), no pre-release
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  # 1. Check whether the tag is on the master branch
+  check-branch:
+    runs-on: ubuntu-24.04
+    outputs:
+      is_master: ${{ steps.check.outputs.is_master }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check if tag is on master
+        id: check
+        run: |
+          git fetch origin master
+          if git merge-base --is-ancestor "${GITHUB_SHA}" origin/master; then
+            echo "✅ Tag ${{ github.ref }} is on master branch. Proceeding with release."
+            echo "is_master=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "❌ Tag ${{ github.ref }} is not on master branch. Skipping release."
+            echo "is_master=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # 2. Builds the pre-built distribution artifacts from the repository tree
+  #    at the tagged release commit through `scripts/build.sh`, the only
+  #    build step of the workflow (DES-042, DES-043, DES-083, DES-084),
+  #    verifies that `dist/` holds at least one artifact (DES-085), and
+  #    publishes `dist/` as one GitHub Actions artifact (DES-086). Runs for
+  #    every canonical tag.
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the pre-built distribution artifacts
+        run: bash scripts/build.sh
+
+      - name: Verify the distribution artifacts
+        run: |
+          set -euo pipefail
+          dist_count=$(find dist -maxdepth 1 -type f | wc -l)
+          if [ "${dist_count}" -lt 1 ]; then
+            echo "ERROR: no distribution artifact found in dist/." >&2
+            exit 1
+          fi
+
+      - name: Upload the distribution artifacts
+        uses: actions/upload-artifact@v5
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # 3. Restores the `dist` artifact built by the `build` job (DES-087),
+  #    creates the GitHub release, and attaches every `dist/` file as a
+  #    release asset for the direct GitHub distribution (DES-088). Runs for
+  #    every canonical tag.
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Download the distribution artifacts
+        uses: actions/download-artifact@v6
+        with:
+          name: dist
+          path: dist
+
+      - name: Build Changelog
+        id: build_changelog
+        uses: mikepenz/release-changelog-builder-action@v6
+        with:
+          mode: "COMMIT"
+          configurationJson: |
+            {
+              "categories": [
+               { "title": "## ⛰️ Features", "labels": ["new"] },
+               { "title": "## 🏗️ Implementations", "labels": ["implement"] },
+               { "title": "## 🐛 Bug Fixes", "labels": ["fix"] },
+               { "title": "## 🚜 Changes", "labels": ["change"] },
+               { "title": "## 🎯 Cover Requirements", "labels": ["cover"] },
+               { "title": "## ✨ Refactor", "labels": ["refactor"] },
+               { "title": "## 📚 Documentation", "labels": ["docs"] },
+               { "title": "## 🎨 Styling", "labels": ["style"] },
+               { "title": "## ◀️ Revert", "labels": ["revert"] },
+               { "title": "## ⚙️ Miscellaneous Tasks", "labels": ["misc"] },
+               { "title": "## 💬 Other", "labels": ["other"] },
+               { "title": "## ❓ Unknown", "labels": ["unknown"] },
+               { "title": "## 🚀 Release", "labels": ["release"] }
+             ],
+             "ignore_labels": [
+                "release",
+                "ignore"
+             ],
+             "transformers": [
+              {
+                "pattern": "^[^\\(:\\s]+(\\([^\\)]+\\))?!?:\\s+([\\S]+[\\s\\S]*)",
+                "target": "$2 $1"
+              }
+             ],
+             "sort": {
+               "order": "ASC",
+               "on_property": "mergedAt"
+             },
+             "template": "#{{CHANGELOG}}\n\n<details>\n<summary>Uncategorized</summary>\n\n#{{UNCATEGORIZED}}\n</details>\n\n**Full Changelog**: [#{{FROM_TAG}}...#{{TO_TAG}}](https://github.com/#{{OWNER}}/#{{REPO}}/compare/#{{FROM_TAG}}...#{{TO_TAG}})",
+             "label_extractor": [
+               {
+                 "pattern": "^([^\\(:\\s]+)(\\([^\\)]+\\))?!?:\\s+([\\S]+[\\s\\S]*)",
+                 "on_property": "title",
+                 "target": "$1"
+               }
+             ]
+            }
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create GitHub Release with the distribution artifacts
+        uses: softprops/action-gh-release@v3
+        with:
+          draft: false
+          prerelease: false
+          generate_release_notes: false
+          tag_name: ${{ github.ref_name }}
+          name: ${{github.event.repository.name}} ${{ github.ref_name }}
+          body: ${{ steps.build_changelog.outputs.changelog }}
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # 4. Publishes the crate source tree at the tagged release commit to
+  #    crates.io via `cargo publish` through OIDC Trusted Publishing
+  #    (the crates.io trusted publisher of this repository is bound to
+  #    this workflow file name). The `rust-lang/crates-io-auth-action`
+  #    step exchanges the GitHub OIDC token granted by `id-token: write`
+  #    for the short-lived crates.io token that `cargo publish` consumes
+  #    through the `CARGO_REGISTRY_TOKEN` environment variable; without
+  #    that exchange `cargo publish` fails with `error: no token found`.
+  #    The job runs only when the tag belongs to the master branch
+  #    (DES-017, DES-018); the only toolchain step selects the cargo that
+  #    performs the packaging inherent to `cargo publish`, and no other
+  #    build step exists (DES-043, DES-083).
+  publish-crates-io:
+    needs: [check-branch, release]
+    if: needs.check-branch.outputs.is_master == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Authenticate with crates.io Trusted Publishing
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish to crates.io
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
