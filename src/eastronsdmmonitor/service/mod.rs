@@ -1,0 +1,37 @@
+//! @file mod.rs
+//! @brief Root of the service-mode module tree of `eastronsdmmonitor`.
+//! @details Declares the leaf modules held under
+//!          `src/eastronsdmmonitor/service/` (DES-111) and re-exports the
+//!          composition-root surface of `lifecycle`: the `service`
+//!          subcommand predicate (REQ-054), the process entry `run_service`
+//!          (PRJ-010), the exit statuses (A-24), the listen endpoints
+//!          (CTN-015), and the soft-shutdown grace period (REQ-056).
+//!          Module map:
+//!          - `lifecycle`: composition root; PID file, signal hub, configuration
+//!            reload pipeline, event loop, exit statuses, listen endpoints.
+//!          - `supervisor`: slot registry, stop tokens, status board, `Service`
+//!            trait, thread launch and software stop.
+//!          - `signal_hub`: self-pipe delivery of the lifecycle signals.
+//!          - `pid_file`: exclusive PID file guard.
+//!          - `syslog`: `syslog(3)` logger.
+//!          - `http`: blocking HTTP/1.1 server used by both servers.
+//!          - `web_app`: `http-server` slot serving the status application.
+//!          - `rest_api`: `rest-api` slot serving `/api/status`.
+//!          - `system_metrics`: `/proc` sampler of CPU, load, and memory.
+//! @satisfies DES-111 PRJ-010
+
+pub mod http;
+pub mod lifecycle;
+pub mod pid_file;
+pub mod rest_api;
+#[cfg(unix)]
+pub mod signal_hub;
+pub mod supervisor;
+pub mod syslog;
+pub mod system_metrics;
+pub mod web_app;
+
+pub use lifecycle::{
+    is_service_invocation, run_service, EXIT_ALREADY_RUNNING, EXIT_HARD_RESTART, EXIT_INIT_FAILURE,
+    EXIT_OK, SERVICE_SUBCOMMAND, SHUTDOWN_GRACE,
+};

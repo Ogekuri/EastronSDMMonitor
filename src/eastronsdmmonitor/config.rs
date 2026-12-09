@@ -631,7 +631,7 @@ pub fn ensure_bootstrapped(path: &Path) -> Result<(), ConfigError> {
 /// @param path Global configuration file path.
 /// @return Parsed JSON payload.
 /// @exception ConfigError When the file is absent, unreadable, or malformed JSON.
-fn read_payload(path: &Path) -> Result<Value, ConfigError> {
+pub fn read_payload(path: &Path) -> Result<Value, ConfigError> {
     if !path.exists() {
         return Err(ConfigError::new(format!(
             "configuration file not found: {}",
@@ -714,7 +714,7 @@ pub fn load_display(path: &Path) -> Result<Value, ConfigError> {
 /// @param payload Validated sparse configuration payload.
 /// @return Full-schema payload holding the effective values.
 /// @satisfies REQ-016 REQ-049 REQ-053
-fn effective_config(payload: &Value) -> Value {
+pub fn effective_config(payload: &Value) -> Value {
     let mut effective = default_config();
     let Some(source) = payload.as_object() else {
         return effective;

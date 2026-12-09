@@ -11,6 +11,19 @@
     │   ├── core.rs
     │   ├── management.rs
     │   ├── mod.rs
+    │   ├── service
+    │   │   ├── http.rs
+    │   │   ├── lifecycle.rs
+    │   │   ├── mod.rs
+    │   │   ├── pid_file.rs
+    │   │   ├── rest_api.rs
+    │   │   ├── signal_hub.rs
+    │   │   ├── supervisor.rs
+    │   │   ├── syslog.rs
+    │   │   ├── system_metrics.rs
+    │   │   ├── web
+    │   │   │   └── app.js
+    │   │   └── web_app.rs
     │   └── version_check.rs
     ├── lib.rs
     ├── main.rs
@@ -351,7 +364,7 @@ surface invalid files as errors. Complexity: O(1).
 bootstrap file cannot be written.
 - @satisfies REQ-049 REQ-051 REQ-052
 
-### fn `fn read_payload(path: &Path) -> Result<Value, ConfigError>` `priv` (L634-645)
+### fn `pub fn read_payload(path: &Path) -> Result<Value, ConfigError>` (L634-645)
 - @brief Read and parse the persisted configuration JSON document.
 - @details Requires an existing file, reads it as UTF-8 text, and parses
 the JSON document; every failure raises without returning a
@@ -393,7 +406,7 @@ current value (schema default when absent from the file).
 JSON, or its root is not a JSON object.
 - @satisfies DES-010 TST-008 REQ-019 REQ-023
 
-### fn `fn effective_config(payload: &Value) -> Value` `priv` (L717-742)
+### fn `pub fn effective_config(payload: &Value) -> Value` (L717-742)
 - @brief Materialize the effective configuration from a sparse payload.
 - @details Starts from the schema defaults (`default_config`) and overlays
 every schema member present in the sparse payload (REQ-049),
@@ -652,10 +665,10 @@ Complexity: O(file length).
 |`TEMPORARY_COUNTER`|const|priv|541||
 |`atomic_write_json`|fn|pub|561-596|pub fn atomic_write_json(path: &Path, payload: &Value) ->...|
 |`ensure_bootstrapped`|fn|pub|610-625|pub fn ensure_bootstrapped(path: &Path) -> Result<(), Con...|
-|`read_payload`|fn|priv|634-645|fn read_payload(path: &Path) -> Result<Value, ConfigError>|
+|`read_payload`|fn|pub|634-645|pub fn read_payload(path: &Path) -> Result<Value, ConfigE...|
 |`load_strict`|fn|pub|659-663|pub fn load_strict(path: &Path) -> Result<Value, ConfigEr...|
 |`load_display`|fn|pub|682-704|pub fn load_display(path: &Path) -> Result<Value, ConfigE...|
-|`effective_config`|fn|priv|717-742|fn effective_config(payload: &Value) -> Value|
+|`effective_config`|fn|pub|717-742|pub fn effective_config(payload: &Value) -> Value|
 |`version_check_disabled`|fn|pub|756-763|pub fn version_check_disabled(path: &Path) -> bool|
 |`ConfigPath`|enum|pub|769-779|pub enum ConfigPath|
 |`ConfigPath`|impl|priv|781-801|impl ConfigPath|
@@ -983,7 +996,7 @@ and report one diagnostic with exit 1 (REQ-023).
 
 ---
 
-# core.rs | Rust | 333L | 27 symbols | 6 imports | 132 comments
+# core.rs | Rust | 339L | 27 symbols | 7 imports | 134 comments
 > Path: `src/eastronsdmmonitor/core.rs`
 
 ## Imports
@@ -992,38 +1005,39 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::Command;
 use super::management::PROGRAM_NAME;
+use super::service;
 use super::version_check::{CheckEnv, FetchError, FetchTarget, HttpTransport, Transport};
 use super::{config, config_render, management, version_check};
 ```
 
 ## Definitions
 
-- const `pub const VERSION: &str = env!("CARGO_PKG_VERSION");` (L27)
-- const `const CONFIG_FLAGS: [&str; 6] = [` `priv` (L30)
+- const `pub const VERSION: &str = env!("CARGO_PKG_VERSION");` (L28)
+- const `const CONFIG_FLAGS: [&str; 6] = [` `priv` (L31)
 - @brief Configuration CLI flags routed to the configuration subsystem (PRJ-006).
-### trait `pub trait Runtime` (L45-69)
+### trait `pub trait Runtime` (L46-70)
 - @brief Read the current epoch seconds.
 - @return Epoch seconds of the check attempt.
 
-### fn `fn now_epoch(&self) -> i64` `priv` (L48-79)
+### fn `fn now_epoch(&self) -> i64` `priv` (L49-80)
 - @brief Read the current epoch seconds.
 - @brief Resolve the home directory deriving the cache and configuration paths (CTN-008).
 - @return Epoch seconds of the check attempt.
 - @return Home directory, or `None` when no home directory is resolvable.
 
-### fn `fn home_dir(&self) -> Option<PathBuf>` `priv` (L52-79)
+### fn `fn home_dir(&self) -> Option<PathBuf>` `priv` (L53-80)
 - @brief Resolve the home directory deriving the cache and configuration paths (CTN-008).
 - @brief Report whether the current platform is Linux (CTN-009, A-09).
 - @return Home directory, or `None` when no home directory is resolvable.
 - @return `true` on Linux, `false` otherwise.
 
-### fn `fn is_linux(&self) -> bool` `priv` (L56-79)
+### fn `fn is_linux(&self) -> bool` `priv` (L57-80)
 - @brief Report whether the current platform is Linux (CTN-009, A-09).
 - @brief Spawn one management command with inherited standard streams.
 - @param argv Exact argv of the management command.
 - @return `true` on Linux, `false` otherwise.
 
-### fn `fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>` `priv` (L62-79)
+### fn `fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>` `priv` (L63-80)
 - @brief Spawn one management command with inherited standard streams.
 - @brief GET the JSON body of one version source over HTTPS.
 - @param argv Exact argv of the management command.
@@ -1031,46 +1045,46 @@ use super::{config, config_render, management, version_check};
 - @return Exit code of the terminated child process.
 - @exception io::Error When the child cannot spawn.
 
-### fn `fn fetch(&mut self, target: FetchTarget) -> Result<String, FetchError>` `priv` (L68-79)
+### fn `fn fetch(&mut self, target: FetchTarget) -> Result<String, FetchError>` `priv` (L69-80)
 - @brief GET the JSON body of one version source over HTTPS.
 - @brief Production runtime binding the process environment and the `ureq` transport.
 - @param target Version source to query.
 - @return Response body text.
 - @exception FetchError On HTTP status, timeout, transport, or payload failure.
 
-### struct `pub struct SystemRuntime` `#[derive(Debug)]` (L79-82)
+### struct `pub struct SystemRuntime` `#[derive(Debug)]` (L80-83)
 - @brief Blocking HTTPS transport of the version queries.
 
-### impl `impl SystemRuntime` `priv` (L84-95)
+### impl `impl SystemRuntime` `priv` (L85-96)
 - @brief Build the production runtime with the application identity.
 - @details The transport carries the hardcoded 2-second timeout and the
-- fn `pub fn new() -> Self` (L90-94)
+- fn `pub fn new() -> Self` (L91-95)
   - @brief Build the production runtime with the application identity.
   - @details The transport carries the hardcoded 2-second timeout and the
 `User-Agent` value `eastronsdmmonitor/<version>` (A-18).
   - @return Runtime instance.
   - @satisfies A-08 A-18 CTN-006
 
-### impl `impl Default for SystemRuntime` `priv` (L97-103)
+### impl `impl Default for SystemRuntime` `priv` (L98-104)
 - @brief Build the default production runtime.
 - @return Result of `SystemRuntime::new`.
-- fn `fn default() -> Self` `priv` (L100-102)
+- fn `fn default() -> Self` `priv` (L101-103)
   - @brief Build the default production runtime.
   - @return Result of `SystemRuntime::new`.
 
-### impl `impl Runtime for SystemRuntime` `priv` (L105-146)
+### impl `impl Runtime for SystemRuntime` `priv` (L106-147)
 - @brief Read the current epoch seconds from the system clock.
 - @return Epoch seconds.
-- fn `fn now_epoch(&self) -> i64` `priv` (L108-110)
+- fn `fn now_epoch(&self) -> i64` `priv` (L109-111)
   - @brief Read the current epoch seconds from the system clock.
   - @return Epoch seconds.
-- fn `fn home_dir(&self) -> Option<PathBuf>` `priv` (L114-119)
+- fn `fn home_dir(&self) -> Option<PathBuf>` `priv` (L115-120)
   - @brief Resolve the home directory from `$HOME`, then from the account database.
   - @return Home directory, or `None` when neither source is available.
-- fn `fn is_linux(&self) -> bool` `priv` (L123-125)
+- fn `fn is_linux(&self) -> bool` `priv` (L124-126)
   - @brief Report whether the compile-time target platform is Linux.
   - @return Result of `management::is_linux`.
-- fn `fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>` `priv` (L134-137)
+- fn `fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>` `priv` (L135-138)
   - @brief Spawn one management command with inherited standard streams.
   - @details Runs `argv` through `std::process::Command::status` and
 returns the child exit code; a child terminated by a
@@ -1078,37 +1092,37 @@ signal yields `1`. Complexity: O(child lifetime).
   - @param argv Exact argv of the management command.
   - @return Exit code of the child, or `1` after a signal termination.
   - @exception io::Error When the child cannot spawn.
-- fn `fn fetch(&mut self, target: FetchTarget) -> Result<String, FetchError>` `priv` (L143-145)
+- fn `fn fetch(&mut self, target: FetchTarget) -> Result<String, FetchError>` `priv` (L144-146)
   - @brief GET the JSON body of one version source over HTTPS.
   - @param target Version source to query.
   - @return Response body text.
   - @exception FetchError On HTTP status, timeout, transport, or payload failure.
 
-### struct `struct RuntimeTransport<'a>` `priv` (L152-159)
+### struct `struct RuntimeTransport<'a>` `priv` (L153-160)
 - @brief Runtime providing the HTTPS transport.
 - @brief Cache file path derived from the runtime home directory (DES-007).
 
-### impl `impl RuntimeTransport<'_>` `priv` (L161-179)
+### impl `impl RuntimeTransport<'_>` `priv` (L162-180)
 - @brief Bind one runtime and capture its clock and cache path.
 - @details An unresolvable home directory yields an empty cache path
-- fn `fn new(runtime: &mut dyn Runtime) -> RuntimeTransport<'_>` `priv` (L167-178)
+- fn `fn new(runtime: &mut dyn Runtime) -> RuntimeTransport<'_>` `priv` (L168-179)
   - @brief Bind one runtime and capture its clock and cache path.
   - @details An unresolvable home directory yields an empty cache path
 whose best-effort writes are ignored (REQ-046). Complexity: O(1).
   - @param runtime Runtime providing the clock, the home directory, and the transport.
   - @return Adapter holding the runtime and the captured values.
 
-### impl `impl Transport for RuntimeTransport<'_>` `priv` (L181-189)
+### impl `impl Transport for RuntimeTransport<'_>` `priv` (L182-190)
 - @brief GET the JSON body of one version source over HTTPS.
 - @param target Version source to query.
 - @return Response body text.
-- fn `fn fetch(&mut self, target: FetchTarget) -> Result<String, FetchError>` `priv` (L186-188)
+- fn `fn fetch(&mut self, target: FetchTarget) -> Result<String, FetchError>` `priv` (L187-189)
   - @brief GET the JSON body of one version source over HTTPS.
   - @param target Version source to query.
   - @return Response body text.
   - @exception FetchError On HTTP status, timeout, transport, or payload failure.
 
-### fn `fn check_environment<'a>(transport: &'a mut RuntimeTransport<'a>) -> CheckEnv<'a>` `priv` (L197-205)
+### fn `fn check_environment<'a>(transport: &'a mut RuntimeTransport<'a>) -> CheckEnv<'a>` `priv` (L198-206)
 - @brief Assemble the side-effect environment of one version-check execution.
 - @details Reads the captured cache path and epoch from the adapter and
 reborrows the adapter as the `Transport` of the environment.
@@ -1116,7 +1130,7 @@ Complexity: O(1).
 - @param transport Adapter owned by the caller frame.
 - @return Environment bound to `transport`.
 
-### fn `pub fn dispatch(` (L239-305)
+### fn `pub fn dispatch(` (L242-311)
 - @brief Execute the gated version check, then dispatch commands.
 - @details Dispatch order: `--help` or no arguments yield the help
 screen; `--ver` or `--version` yield the aligned three-row
@@ -1135,7 +1149,9 @@ invocations execute the gated crates.io check before dispatch
 `version_check:disable-version-check` is enabled (REQ-043) and
 always restored when the configuration is unreadable or missing
 (REQ-044); `--ver` and `--version` bypass both the gate and the
-switch (REQ-045, A-06). Existing management dispatch and
+switch (REQ-045, A-06). After the check, the single subcommand
+word `service` enters the long-running service mode (REQ-054)
+before any other routing. Existing management dispatch and
 observable behavior are unchanged by the configuration branches
 (REQ-016 to REQ-021). Complexity: O(argument count) plus the
 cost of the selected handler.
@@ -1148,9 +1164,9 @@ the return code of the spawned `cargo` subprocess for
 `--upgrade` or `--uninstall`, or `1` for configuration CLI
 failures (REQ-023).
 - @exception io::Error When a writer fails.
-- @satisfies REQ-001 REQ-002 REQ-007 REQ-016 REQ-017 REQ-018 REQ-019 REQ-020 REQ-021 REQ-027 REQ-028 REQ-029 REQ-030 REQ-031 REQ-032 REQ-033 REQ-034 REQ-035 REQ-036 REQ-037 REQ-038 REQ-042 REQ-043 REQ-044 REQ-045 A-06 PRJ-006
+- @satisfies REQ-001 REQ-002 REQ-007 REQ-016 REQ-017 REQ-018 REQ-019 REQ-020 REQ-021 REQ-027 REQ-028 REQ-029 REQ-030 REQ-031 REQ-032 REQ-033 REQ-034 REQ-035 REQ-036 REQ-037 REQ-038 REQ-042 REQ-043 REQ-044 REQ-045 REQ-054 A-06 PRJ-006 PRJ-010
 
-### fn `pub fn run() -> i32` (L315-333)
+### fn `pub fn run() -> i32` (L321-339)
 - @brief Execute the CLI with the process arguments and the real I/O boundary.
 - @details Collects the process arguments (non-UTF-8 arguments are
 converted lossily), binds `SystemRuntime`, locks the process
@@ -1163,33 +1179,33 @@ exit code `1`. Complexity: O(argument count) plus dispatch cost.
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`VERSION`|const|pub|27||
-|`CONFIG_FLAGS`|const|priv|30||
-|`Runtime`|trait|pub|45-69|pub trait Runtime|
-|`now_epoch`|fn|priv|48-79|fn now_epoch(&self) -> i64|
-|`home_dir`|fn|priv|52-79|fn home_dir(&self) -> Option<PathBuf>|
-|`is_linux`|fn|priv|56-79|fn is_linux(&self) -> bool|
-|`run_command`|fn|priv|62-79|fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>|
-|`fetch`|fn|priv|68-79|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
-|`SystemRuntime`|struct|pub|79-82|pub struct SystemRuntime|
-|`SystemRuntime`|impl|priv|84-95|impl SystemRuntime|
-|`SystemRuntime.new`|fn|pub|90-94|pub fn new() -> Self|
-|`SystemRuntime`|impl|priv|97-103|impl Default for SystemRuntime|
-|`SystemRuntime.default`|fn|priv|100-102|fn default() -> Self|
-|`SystemRuntime`|impl|priv|105-146|impl Runtime for SystemRuntime|
-|`SystemRuntime.now_epoch`|fn|priv|108-110|fn now_epoch(&self) -> i64|
-|`SystemRuntime.home_dir`|fn|priv|114-119|fn home_dir(&self) -> Option<PathBuf>|
-|`SystemRuntime.is_linux`|fn|priv|123-125|fn is_linux(&self) -> bool|
-|`SystemRuntime.run_command`|fn|priv|134-137|fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>|
-|`SystemRuntime.fetch`|fn|priv|143-145|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
-|`RuntimeTransport`|struct|priv|152-159|struct RuntimeTransport<'a>|
-|`RuntimeTransport`|impl|priv|161-179|impl RuntimeTransport<'_>|
-|`RuntimeTransport.new`|fn|priv|167-178|fn new(runtime: &mut dyn Runtime) -> RuntimeTransport<'_>|
-|`RuntimeTransport`|impl|priv|181-189|impl Transport for RuntimeTransport<'_>|
-|`RuntimeTransport.fetch`|fn|priv|186-188|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
-|`check_environment`|fn|priv|197-205|fn check_environment<'a>(transport: &'a mut RuntimeTransp...|
-|`dispatch`|fn|pub|239-305|pub fn dispatch(|
-|`run`|fn|pub|315-333|pub fn run() -> i32|
+|`VERSION`|const|pub|28||
+|`CONFIG_FLAGS`|const|priv|31||
+|`Runtime`|trait|pub|46-70|pub trait Runtime|
+|`now_epoch`|fn|priv|49-80|fn now_epoch(&self) -> i64|
+|`home_dir`|fn|priv|53-80|fn home_dir(&self) -> Option<PathBuf>|
+|`is_linux`|fn|priv|57-80|fn is_linux(&self) -> bool|
+|`run_command`|fn|priv|63-80|fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>|
+|`fetch`|fn|priv|69-80|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
+|`SystemRuntime`|struct|pub|80-83|pub struct SystemRuntime|
+|`SystemRuntime`|impl|priv|85-96|impl SystemRuntime|
+|`SystemRuntime.new`|fn|pub|91-95|pub fn new() -> Self|
+|`SystemRuntime`|impl|priv|98-104|impl Default for SystemRuntime|
+|`SystemRuntime.default`|fn|priv|101-103|fn default() -> Self|
+|`SystemRuntime`|impl|priv|106-147|impl Runtime for SystemRuntime|
+|`SystemRuntime.now_epoch`|fn|priv|109-111|fn now_epoch(&self) -> i64|
+|`SystemRuntime.home_dir`|fn|priv|115-120|fn home_dir(&self) -> Option<PathBuf>|
+|`SystemRuntime.is_linux`|fn|priv|124-126|fn is_linux(&self) -> bool|
+|`SystemRuntime.run_command`|fn|priv|135-138|fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>|
+|`SystemRuntime.fetch`|fn|priv|144-146|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
+|`RuntimeTransport`|struct|priv|153-160|struct RuntimeTransport<'a>|
+|`RuntimeTransport`|impl|priv|162-180|impl RuntimeTransport<'_>|
+|`RuntimeTransport.new`|fn|priv|168-179|fn new(runtime: &mut dyn Runtime) -> RuntimeTransport<'_>|
+|`RuntimeTransport`|impl|priv|182-190|impl Transport for RuntimeTransport<'_>|
+|`RuntimeTransport.fetch`|fn|priv|187-189|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
+|`check_environment`|fn|priv|198-206|fn check_environment<'a>(transport: &'a mut RuntimeTransp...|
+|`dispatch`|fn|pub|242-311|pub fn dispatch(|
+|`run`|fn|pub|321-339|pub fn run() -> i32|
 
 
 ---
@@ -1352,45 +1368,1368 @@ the child exit code, or `1` when the child cannot spawn.
 
 ---
 
-# mod.rs | Rust | 25L | 6 symbols | 0 imports | 18 comments
+# mod.rs | Rust | 27L | 7 symbols | 0 imports | 19 comments
 > Path: `src/eastronsdmmonitor/mod.rs`
 
 ## Definitions
 
-- mod `pub mod colors;` (L20)
+- mod `pub mod colors;` (L21)
 - @brief Root of the `eastronsdmmonitor` application module tree.
 !
-- @details Declares the six distributed modules held under
+- @details Declares the seven distributed modules held under
 ! `src/eastronsdmmonitor/` (DES-004, DES-009). `core` owns the
 ! CLI dispatch and the injected side-effect boundary; the other
 ! modules are independent leaves reached only from `core`
 ! (`colors` additionally serves `version_check` and
 ! `config_render`), so management commands, the version check,
-! and the configuration subsystem stay isolated from one another
-! (DES-005, DES-006, DES-011).
+! the configuration subsystem, and the service mode stay isolated
+! from one another (DES-005, DES-006, DES-011, DES-111).
 ! Module map:
-! - `core`: gated pre-dispatch, command routing, exit codes.
+! - `core`: gated pre-dispatch, command routing, exit codes, `service` subcommand routing.
 ! - `management`: help screen, `--upgrade`, `--uninstall`.
 ! - `version_check`: HTTPS queries, idle-time cache, notifications, `--ver` report.
 ! - `colors`: embedded internal color JSON document.
 ! - `config`: canonical schema, validation, atomic persistence, configuration CLI handlers.
 ! - `config_render`: shared data-driven tree and table renderer of `--print` and `--info`.
+! - `service`: long-running service mode: thread supervisor, lifecycle signals, PID file, syslog, HTTP and REST servers (PRJ-010).
 !
-- @satisfies DES-004 DES-005 DES-006 DES-011
-- mod `pub mod config;` (L21)
-- mod `pub mod config_render;` (L22)
-- mod `pub mod core;` (L23)
-- mod `pub mod management;` (L24)
-- mod `pub mod version_check;` (L25)
+- @satisfies DES-004 DES-005 DES-006 DES-011 DES-111
+- mod `pub mod config;` (L22)
+- mod `pub mod config_render;` (L23)
+- mod `pub mod core;` (L24)
+- mod `pub mod management;` (L25)
+- mod `pub mod service;` (L26)
+- mod `pub mod version_check;` (L27)
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`colors`|mod|pub|20||
-|`config`|mod|pub|21||
-|`config_render`|mod|pub|22||
-|`core`|mod|pub|23||
-|`management`|mod|pub|24||
-|`version_check`|mod|pub|25||
+|`colors`|mod|pub|21||
+|`config`|mod|pub|22||
+|`config_render`|mod|pub|23||
+|`core`|mod|pub|24||
+|`management`|mod|pub|25||
+|`service`|mod|pub|26||
+|`version_check`|mod|pub|27||
+
+
+---
+
+# http.rs | Rust | 426L | 28 symbols | 8 imports | 146 comments
+> Path: `src/eastronsdmmonitor/service/http.rs`
+
+## Imports
+```
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use serde_json::Value;
+use crate::eastronsdmmonitor::config;
+use crate::eastronsdmmonitor::service::supervisor::StopToken;
+```
+
+## Definitions
+
+- const `pub const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;` (L36)
+- @brief Maximum accepted size of one request head in bytes.
+- const `pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);` (L39)
+- @brief Read and write timeout of one connection.
+- const `pub const POLL_INTERVAL: Duration = Duration::from_millis(100);` (L42)
+- @brief Sleep between two non-blocking accept attempts while idle.
+- const `pub const MAX_ACCEPT_FAILURES: u32 = 100;` (L45)
+- @brief Consecutive accept failures tolerated before the server reports a failure.
+- const `pub const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";` (L48)
+- @brief Methods accepted by both servers, listed in the `Allow` header.
+### struct `pub struct Request` `#[derive(Debug, Clone, PartialEq, Eq)]` (L54-61)
+- @brief Request method, for example `GET`.
+- @brief Request target as received, including an optional query string.
+
+### impl `impl Request` `priv` (L63-81)
+- @brief Return the request target without its query string.
+- @return Path portion of the target.
+- fn `pub fn path(&self) -> &str` (L67-69)
+- fn `pub fn header(&self, name: &str) -> Option<&str>` (L75-80)
+
+### struct `pub struct Response` `#[derive(Debug, Clone, PartialEq, Eq)]` (L85-98)
+- @brief Status code.
+- @brief Reason phrase matching the status code.
+
+### impl `impl Response` `priv` (L100-176)
+- @brief Build a `200 OK` response.
+- @details Complexity: O(body size).
+- @param content_type `Content-Type` header value.
+- fn `pub fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self` (L106-115)
+  - @brief Build a `200 OK` response.
+  - @details Complexity: O(body size).
+  - @param content_type `Content-Type` header value.
+  - @param body Response body bytes.
+  - @return Response without cross-origin and `Allow` headers.
+- fn `pub fn json(value: &Value) -> Self` (L122-127)
+  - @brief Build a `200 OK` JSON response from one JSON value.
+  - @details Serializes `value` with the compact serializer of the
+configuration subsystem. Complexity: O(value size).
+  - @param value JSON value to serialize.
+  - @return Response with `application/json; charset=utf-8`.
+- fn `pub fn options() -> Self` (L133-142)
+  - @brief Build a `204 No Content` response for `OPTIONS` preflights.
+  - @details The response emits neither `Content-Type` nor
+`Content-Length`.
+  - @return Empty response.
+- fn `pub fn not_found() -> Self` (L146-148)
+  - @brief Build a `404 Not Found` response.
+  - @return Empty response with a plain-text diagnostic body.
+- fn `pub fn method_not_allowed() -> Self` (L152-157)
+  - @brief Build a `405 Method Not Allowed` response carrying `Allow`.
+  - @return Empty response with a plain-text diagnostic body and `Allow`.
+- fn `pub fn bad_request() -> Self` (L161-163)
+  - @brief Build a `400 Bad Request` response.
+  - @return Empty response with a plain-text diagnostic body.
+- fn `pub fn with_status(mut self, status: u16, reason: &'static str) -> Self` (L171-175)
+
+### trait `pub trait Handler: Send + Sync` (L181-186)
+- @brief Answer one request.
+- @param request Parsed request head.
+- @return Response to render.
+
+### fn `fn handle(&self, request: &Request) -> Response` `priv` (L185-190)
+- @brief Answer one request.
+- @brief Runtime parameters of one `serve` loop.
+- @param request Parsed request head.
+- @return Response to render.
+
+### struct `pub struct ServeHooks<'a>` (L190-201)
+- @brief Runtime parameters of one `serve` loop.
+- @brief Stop token polled between two accept attempts.
+- @brief Callback invoked once per accepted connection.
+- @details Groups the borrowed callbacks so the loop signature stays fixed.
+
+### enum `pub enum ServeError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L205-210)
+- @brief The listener is unusable; the slot must stop and the process restart (REQ-067).
+- @brief The accept loop cannot continue; the slot stops without a process restart.
+
+### fn `pub fn serve(` (L227-266)
+- @brief Accept connections until the stop token is set.
+- @details Switches the listener to non-blocking mode, then loops:
+returns when the stop token is set; calls `on_tick` when the tick
+interval elapsed; accepts one connection, counts it through
+`on_request`, and serves it synchronously; sleeps
+`POLL_INTERVAL` when no connection is pending or when `accept`
+fails; reports `ServeError::Failure` after
+`MAX_ACCEPT_FAILURES` consecutive accept failures. Complexity:
+O(1) per poll plus O(request head size) per request.
+- @param listener Bound listener owned by the loop; closed when the loop returns.
+- @param handler Handler invoked for `GET` and `HEAD` requests.
+- @param hooks Stop token, counters, tick callback, and cross-origin policy.
+- @return `Ok(())` when the stop token ended the loop.
+- @exception ServeError::Fatal When the non-blocking mode cannot be set.
+- @exception ServeError::Failure When the accept failure streak exceeds `MAX_ACCEPT_FAILURES`.
+
+### fn `fn handle_connection(` `priv` (L277-300)
+- @brief Serve one accepted connection.
+- @details Applies the connection timeouts, reads the request head, parses
+and routes it, writes the response, and closes the connection;
+every I/O failure is client-side and discarded. Complexity:
+O(request head size).
+- @param stream Accepted connection.
+- @param handler Handler invoked for `GET` and `HEAD`.
+- @param cross_origin Whether responses carry the cross-origin header.
+- @return `Ok(())` when the response was written; `Err` on a local setup failure.
+
+### fn `fn read_request_head(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>>` `priv` (L309-323)
+- @brief Read one request head up to the blank line.
+- @details Reads line by line until a blank line ends the head; `None`
+results when the peer closes first, when the head exceeds
+`MAX_REQUEST_HEAD_BYTES`, or when the read fails or times out.
+Complexity: O(head size).
+- @param reader Buffered reader over the connection.
+- @return `Ok(Some(bytes))` with the head including the blank line, or `Ok(None)`.
+
+### fn `pub fn parse_request(head: &[u8]) -> Result<Request, &'static str>` (L333-363)
+- @brief Parse one request head into a `Request`.
+- @details Strict grammar: `METHOD SP TARGET SP HTTP/1.0|1.1` request line
+with exactly two spaces, header fields shaped `Name: value`
+with a non-empty name free of spaces, LF or CRLF line endings.
+Complexity: O(head size).
+- @param head Request head bytes including the terminating blank line.
+- @return Parsed request.
+- @exception `Err(reason)` When the head violates the grammar.
+
+### fn `fn route(request: &Request, handler: &dyn Handler, cross_origin: bool) -> Response` `priv` (L374-382)
+- @brief Route one parsed request by method.
+- @details `GET` and `HEAD` reach the handler; `OPTIONS` yields `204`;
+every other method yields `405` with `Allow`. The cross-origin
+flag is applied to every produced response (REQ-076).
+Complexity: O(handler cost).
+- @param request Parsed request.
+- @param handler Handler of the server.
+- @param cross_origin Whether the response carries the cross-origin header.
+- @return Response of the selected branch.
+
+### fn `fn write_response(` `priv` (L396-426)
+- @brief Write one response and close the connection.
+- @details Renders the status line, `Content-Type`, `Content-Length`,
+`Cache-Control`, `Connection: close`, the optional
+`Access-Control-Allow-Origin` and `Allow` headers, the blank
+line, and the body unless `include_body` is `false` (`HEAD`).
+A `204` response omits the entity headers. Complexity: O(response
+size).
+- @param stream Connection to write.
+- @param response Response to render.
+- @param include_body Whether the body bytes are written.
+- @return `Ok(())` when every byte was written.
+- @exception io::Error When the peer closed the connection or the write timed out.
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`MAX_REQUEST_HEAD_BYTES`|const|pub|36||
+|`CONNECTION_TIMEOUT`|const|pub|39||
+|`POLL_INTERVAL`|const|pub|42||
+|`MAX_ACCEPT_FAILURES`|const|pub|45||
+|`ALLOWED_METHODS`|const|pub|48||
+|`Request`|struct|pub|54-61|pub struct Request|
+|`Request`|impl|priv|63-81|impl Request|
+|`Request.path`|fn|pub|67-69|pub fn path(&self) -> &str|
+|`Request.header`|fn|pub|75-80|pub fn header(&self, name: &str) -> Option<&str>|
+|`Response`|struct|pub|85-98|pub struct Response|
+|`Response`|impl|priv|100-176|impl Response|
+|`Response.ok`|fn|pub|106-115|pub fn ok(content_type: &'static str, body: impl Into<Vec...|
+|`Response.json`|fn|pub|122-127|pub fn json(value: &Value) -> Self|
+|`Response.options`|fn|pub|133-142|pub fn options() -> Self|
+|`Response.not_found`|fn|pub|146-148|pub fn not_found() -> Self|
+|`Response.method_not_allowed`|fn|pub|152-157|pub fn method_not_allowed() -> Self|
+|`Response.bad_request`|fn|pub|161-163|pub fn bad_request() -> Self|
+|`Response.with_status`|fn|pub|171-175|pub fn with_status(mut self, status: u16, reason: &'stati...|
+|`Handler`|trait|pub|181-186|pub trait Handler: Send + Sync|
+|`handle`|fn|priv|185-190|fn handle(&self, request: &Request) -> Response|
+|`ServeHooks`|struct|pub|190-201|pub struct ServeHooks<'a>|
+|`ServeError`|enum|pub|205-210|pub enum ServeError|
+|`serve`|fn|pub|227-266|pub fn serve(|
+|`handle_connection`|fn|priv|277-300|fn handle_connection(|
+|`read_request_head`|fn|priv|309-323|fn read_request_head(reader: &mut impl BufRead) -> io::Re...|
+|`parse_request`|fn|pub|333-363|pub fn parse_request(head: &[u8]) -> Result<Request, &'st...|
+|`route`|fn|priv|374-382|fn route(request: &Request, handler: &dyn Handler, cross_...|
+|`write_response`|fn|priv|396-426|fn write_response(|
+
+
+---
+
+# lifecycle.rs | Rust | 363L | 16 symbols | 13 imports | 100 comments
+> Path: `src/eastronsdmmonitor/service/lifecycle.rs`
+
+## Imports
+```
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use crate::eastronsdmmonitor::config;
+use crate::eastronsdmmonitor::core::VERSION;
+use crate::eastronsdmmonitor::management::PROGRAM_NAME;
+use crate::eastronsdmmonitor::service::pid_file::{self, PidFileError};
+use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
+use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
+use crate::eastronsdmmonitor::version_check;
+use crate::eastronsdmmonitor::service::rest_api::{RestApi, REST_LISTEN_ENDPOINT};
+use crate::eastronsdmmonitor::service::signal_hub::{SignalEvent, SignalHub};
+use crate::eastronsdmmonitor::service::web_app::{WebApp, HTTP_LISTEN_ENDPOINT};
+```
+
+## Definitions
+
+- const `pub const SERVICE_SUBCOMMAND: &str = "service";` (L49)
+- @brief Subcommand word selecting the service mode (REQ-054).
+- const `pub const EXIT_OK: i32 = 0;` (L52)
+- @brief Exit status of a clean stop (A-24).
+- const `pub const EXIT_INIT_FAILURE: i32 = 1;` (L55)
+- @brief Exit status of an initialization failure (A-24).
+- const `pub const EXIT_ALREADY_RUNNING: i32 = 2;` (L58)
+- @brief Exit status when another process holds the PID file lock (REQ-062).
+- const `pub const EXIT_HARD_RESTART: i32 = 3;` (L61)
+- @brief Exit status requesting the systemd restart (REQ-061).
+- const `pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);` (L64)
+- @brief Grace period joining the runner threads at shutdown (REQ-056).
+### fn `pub fn is_service_invocation(args: &[String]) -> bool` `#[must_use]` (L72-74)
+
+### fn `pub fn run_service() -> i32` (L81-89)
+- @brief Execute the service mode with the process environment.
+- @details Opens the logger, runs `supervise`, logs the resulting exit
+status, and returns it; the logger closes when it drops.
+Complexity: O(process lifetime).
+- @return Process exit status (A-24).
+
+### fn `fn supervise(logger: &Arc<SyslogLogger>) -> i32` `priv` `#[cfg(target_os = "linux")]` (L99-139)
+
+### fn `fn supervise(logger: &Arc<SyslogLogger>) -> i32` `priv` `#[cfg(not(target_os = "linux"))]` (L147-150)
+
+### fn `fn run_until_signal(` `priv` `#[cfg(target_os = "linux")]` (L166-220)
+
+### fn `fn event_loop(` `priv` `#[cfg(target_os = "linux")]` (L235-274)
+
+### fn `fn reload_configuration(configuration: &Arc<RwLock<EffectiveConfig>>, logger: &Arc<SyslogLogger>)` `priv` `#[cfg(target_os = "linux")]` (L284-302)
+
+### fn `fn load_effective_configuration(logger: &Arc<SyslogLogger>) -> Result<EffectiveConfig, String>` `priv` `#[cfg(target_os = "linux")]` (L312-333)
+
+### fn `fn runners() -> [Option<Arc<dyn Service>>; 4]` `priv` `#[cfg(target_os = "linux")]` (L341-348)
+
+### fn `fn exit_label(exit: i32) -> &'static str` `priv` `#[must_use]` (L355-363)
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`SERVICE_SUBCOMMAND`|const|pub|49||
+|`EXIT_OK`|const|pub|52||
+|`EXIT_INIT_FAILURE`|const|pub|55||
+|`EXIT_ALREADY_RUNNING`|const|pub|58||
+|`EXIT_HARD_RESTART`|const|pub|61||
+|`SHUTDOWN_GRACE`|const|pub|64||
+|`is_service_invocation`|fn|pub|72-74|pub fn is_service_invocation(args: &[String]) -> bool|
+|`run_service`|fn|pub|81-89|pub fn run_service() -> i32|
+|`supervise`|fn|priv|99-139|fn supervise(logger: &Arc<SyslogLogger>) -> i32|
+|`supervise`|fn|priv|147-150|fn supervise(logger: &Arc<SyslogLogger>) -> i32|
+|`run_until_signal`|fn|priv|166-220|fn run_until_signal(|
+|`event_loop`|fn|priv|235-274|fn event_loop(|
+|`reload_configuration`|fn|priv|284-302|fn reload_configuration(configuration: &Arc<RwLock<Effect...|
+|`load_effective_configuration`|fn|priv|312-333|fn load_effective_configuration(logger: &Arc<SyslogLogger...|
+|`runners`|fn|priv|341-348|fn runners() -> [Option<Arc<dyn Service>>; 4]|
+|`exit_label`|fn|priv|355-363|fn exit_label(exit: i32) -> &'static str|
+
+
+---
+
+# mod.rs | Rust | 37L | 9 symbols | 0 imports | 21 comments
+> Path: `src/eastronsdmmonitor/service/mod.rs`
+
+## Definitions
+
+### mod `pub mod http` (L23-37)
+- @brief Root of the service-mode module tree of `eastronsdmmonitor`.
+!
+- @details Declares the leaf modules held under
+! `src/eastronsdmmonitor/service/` (DES-111) and re-exports the
+! composition-root surface of `lifecycle`: the `service`
+! subcommand predicate (REQ-054), the process entry `run_service`
+! (PRJ-010), the exit statuses (A-24), the listen endpoints
+! (CTN-015), and the soft-shutdown grace period (REQ-056).
+! Module map:
+! - `lifecycle`: composition root; PID file, signal hub, configuration
+! reload pipeline, event loop, exit statuses, listen endpoints.
+! - `supervisor`: slot registry, stop tokens, status board, `Service`
+! trait, thread launch and software stop.
+! - `signal_hub`: self-pipe delivery of the lifecycle signals.
+! - `pid_file`: exclusive PID file guard.
+! - `syslog`: `syslog(3)` logger.
+! - `http`: blocking HTTP/1.1 server used by both servers.
+! - `web_app`: `http-server` slot serving the status application.
+! - `rest_api`: `rest-api` slot serving `/api/status`.
+! - `system_metrics`: `/proc` sampler of CPU, load, and memory.
+!
+- @satisfies DES-111 PRJ-010
+
+### mod `pub mod lifecycle` (L24-37)
+
+### mod `pub mod pid_file` (L25-37)
+
+### mod `pub mod rest_api` (L26-37)
+
+### mod `pub mod signal_hub` `#[cfg(unix)]` (L28-37)
+
+### mod `pub mod supervisor` (L29-37)
+
+### mod `pub mod syslog` (L30-37)
+
+### mod `pub mod system_metrics` (L31-37)
+
+### mod `pub mod web_app` (L32-37)
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`http`|mod|pub|23-37||
+|`lifecycle`|mod|pub|24-37||
+|`pid_file`|mod|pub|25-37||
+|`rest_api`|mod|pub|26-37||
+|`signal_hub`|mod|pub|28-37||
+|`supervisor`|mod|pub|29-37||
+|`syslog`|mod|pub|30-37||
+|`system_metrics`|mod|pub|31-37||
+|`web_app`|mod|pub|32-37||
+
+
+---
+
+# pid_file.rs | Rust | 221L | 18 symbols | 6 imports | 85 comments
+> Path: `src/eastronsdmmonitor/service/pid_file.rs`
+
+## Imports
+```
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::os::unix::io::AsRawFd;
+use crate::eastronsdmmonitor::version_check;
+```
+
+## Definitions
+
+- const `pub const PID_FILE_NAME: &str = "eastronsdmmonitor.pid";` (L29)
+- @brief File name of the PID file.
+- const `pub const RUNTIME_DIR_VARIABLE: &str = "XDG_RUNTIME_DIR";` (L32)
+- @brief Environment variable holding the per-user runtime directory (REQ-064).
+### enum `pub enum PidFileError` `#[derive(Debug)]` (L36-41)
+- @brief Another process holds the lock; carries its recorded PID when readable.
+- @brief Filesystem or locking failure with diagnostic text.
+
+### impl `impl PidFileError` `priv` (L43-53)
+- @brief Build a filesystem failure from an I/O error and a path.
+- @details Renders `<operation text>: <path>: <error>`.
+- @param action Description of the failing operation.
+- fn `fn from_io(action: &str, path: &Path, error: &io::Error) -> Self` `priv` (L50-52)
+  - @brief Build a filesystem failure from an I/O error and a path.
+  - @details Renders `<operation text>: <path>: <error>`.
+  - @param action Description of the failing operation.
+  - @param path File involved in the failure.
+  - @param error Underlying I/O error.
+  - @return Error value carrying the diagnostic.
+
+### impl `impl fmt::Display for PidFileError` `priv` (L55-70)
+- @brief Render the user-facing diagnostic.
+- @param f Output formatter.
+- @return `fmt::Result` of the formatter.
+- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L59-69)
+  - @brief Render the user-facing diagnostic.
+  - @param f Output formatter.
+  - @return `fmt::Result` of the formatter.
+
+### struct `pub struct PidFile` `#[derive(Debug)]` (L77-82)
+- @brief Path of the guarded PID file.
+- @brief Open descriptor holding the lock.
+
+### impl `impl PidFile` `priv` (L84-140)
+- @brief Acquire the exclusive PID file lock and record the current PID.
+- @details Creates missing parent directories, opens the file with
+- fn `pub fn acquire(path: &Path) -> Result<Self, PidFileError>` (L95-122)
+  - @brief Acquire the exclusive PID file lock and record the current PID.
+  - @details Creates missing parent directories, opens the file with
+read, write, and create permissions without truncation,
+locks the descriptor, truncates, writes `<pid>\n`, and
+fsyncs. The caller keeps the returned guard alive until
+process exit. Complexity: O(1).
+  - @param path Absolute path of the PID file.
+  - @return Guard owning the locked descriptor.
+  - @exception PidFileError::AlreadyRunning When another process holds the lock.
+  - @exception PidFileError::Io On any directory, open, lock, write, or sync failure.
+- fn `pub fn path(&self) -> &Path` (L127-129)
+- fn `pub fn recorded_pid(&self) -> Option<u32>` (L137-139)
+
+### impl `impl Drop for PidFile` `priv` (L142-149)
+- @brief Remove the PID file; the lock is released when the descriptor closes.
+- @details Removal is best effort: the descriptor closes right after
+- fn `fn drop(&mut self)` `priv` (L146-148)
+
+### fn `fn lock_exclusive(file: &File, path: &Path) -> Result<(), PidFileError>` `priv` `#[cfg(unix)]` (L161-177)
+
+### fn `fn lock_exclusive(file: &File, path: &Path) -> Result<(), PidFileError>` `priv` `#[cfg(not(unix))]` (L186-189)
+
+### fn `fn read_pid(mut file: &File) -> Option<u32>` `priv` (L196-201)
+- @brief Read the PID recorded in a PID file.
+- @details Rewinds the descriptor, reads its whole content, and parses the
+leading decimal integer. Complexity: O(file size).
+- @param file Descriptor positioned anywhere; consumed to end.
+- @return Recorded PID, or `None` when unreadable or non-numeric.
+
+### fn `pub fn default_pid_file_path() -> Option<PathBuf>` `#[must_use]` (L211-221)
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`PID_FILE_NAME`|const|pub|29||
+|`RUNTIME_DIR_VARIABLE`|const|pub|32||
+|`PidFileError`|enum|pub|36-41|pub enum PidFileError|
+|`PidFileError`|impl|priv|43-53|impl PidFileError|
+|`PidFileError.from_io`|fn|priv|50-52|fn from_io(action: &str, path: &Path, error: &io::Error) ...|
+|`fmt`|impl|priv|55-70|impl fmt::Display for PidFileError|
+|`fmt.fmt`|fn|priv|59-69|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`PidFile`|struct|pub|77-82|pub struct PidFile|
+|`PidFile`|impl|priv|84-140|impl PidFile|
+|`PidFile.acquire`|fn|pub|95-122|pub fn acquire(path: &Path) -> Result<Self, PidFileError>|
+|`PidFile.path`|fn|pub|127-129|pub fn path(&self) -> &Path|
+|`PidFile.recorded_pid`|fn|pub|137-139|pub fn recorded_pid(&self) -> Option<u32>|
+|`PidFile`|impl|priv|142-149|impl Drop for PidFile|
+|`PidFile.drop`|fn|priv|146-148|fn drop(&mut self)|
+|`lock_exclusive`|fn|priv|161-177|fn lock_exclusive(file: &File, path: &Path) -> Result<(),...|
+|`lock_exclusive`|fn|priv|186-189|fn lock_exclusive(file: &File, path: &Path) -> Result<(),...|
+|`read_pid`|fn|priv|196-201|fn read_pid(mut file: &File) -> Option<u32>|
+|`default_pid_file_path`|fn|pub|211-221|pub fn default_pid_file_path() -> Option<PathBuf>|
+
+
+---
+
+# rest_api.rs | Rust | 243L | 18 symbols | 9 imports | 68 comments
+> Path: `src/eastronsdmmonitor/service/rest_api.rs`
+
+## Imports
+```
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use serde_json::{json, Value};
+use crate::eastronsdmmonitor::core::VERSION;
+use crate::eastronsdmmonitor::management::PROGRAM_NAME;
+use crate::eastronsdmmonitor::service::http::{self, Request, Response, ServeHooks};
+use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
+use crate::eastronsdmmonitor::version_check;
+```
+
+## Definitions
+
+- const `pub const REST_LISTEN_ENDPOINT: &str = "127.0.0.1:18081";` (L37)
+- @brief Loopback listen endpoint of the REST service (CTN-015).
+- const `pub const STATUS_PATH: &str = "/api/status";` (L40)
+- @brief Path of the status document (REQ-071).
+- const `const TICK_INTERVAL: Duration = Duration::from_secs(1);` `priv` (L43)
+- @brief Delay between two system metrics refreshes (REQ-075).
+### fn `pub fn rest_port() -> &'static str` `#[must_use]` (L49-54)
+
+### struct `pub struct RestApi` `#[derive(Debug, Clone, Copy, Default)]` (L59-68)
+- @brief Build the runner.
+- fn `pub fn new() -> Self` (L65-67)
+  - @brief Build the runner.
+  - @details Complexity: O(1).
+  - @return Runner instance.
+
+### impl `impl RestApi` `priv` (L61-68)
+- @brief Build the runner.
+- @details Complexity: O(1).
+- @return Runner instance.
+
+### impl `impl Service for RestApi` `priv` (L70-110)
+- @brief Bind the REST endpoint and serve until the stop token is set.
+- @details A bind failure is `ServiceError::Fatal` (REQ-067); the idle
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L80-109)
+  - @brief Bind the REST endpoint and serve until the stop token is set.
+  - @details A bind failure is `ServiceError::Fatal` (REQ-067); the idle
+tick refreshes the system sampler through `SystemSampler::refresh`
+and records a failure without logging it every second.
+Complexity: O(requests) plus O(file size) per tick.
+  - @param context Execution context of the current run.
+  - @return `Ok(())` after a requested stop.
+  - @exception ServiceError::Fatal When `REST_LISTEN_ENDPOINT` cannot be bound.
+  - @exception ServiceError::Failure When the accept loop cannot continue.
+
+### struct `struct RestHandler` `priv` `#[derive(Debug)]` (L114-123)
+- @brief Shared status board.
+- @brief Shared effective configuration.
+
+### impl `impl RestHandler` `priv` (L125-225)
+- @brief Build the status document (DES-124).
+- @details Member order: `application`, `threads`, `time`, `system`.
+- fn `fn status_document(&self) -> Value` `priv` (L131-138)
+- fn `fn application_document(&self) -> Value` `priv` (L143-161)
+  - @brief Build the `application` member (REQ-073).
+  - @details Complexity: O(configuration size).
+  - @return JSON value of the application record.
+- fn `fn threads_document(&self) -> Value` `priv` (L167-184)
+  - @brief Build the `threads` member (REQ-072).
+  - @details One entry per registry slot in registry order. Complexity:
+O(number of slots).
+  - @return JSON array of the slot records.
+- fn `fn time_document(&self) -> Value` `priv` (L189-195)
+  - @brief Build the `time` member.
+  - @details Complexity: O(1).
+  - @return JSON value holding the UTC timestamp and the epoch seconds.
+- fn `fn system_document(&self) -> Value` `priv` (L201-224)
+  - @brief Build the `system` member (REQ-074).
+  - @details Reads the latest published sample; a poisoned sampler
+publishes `Null` metrics. Complexity: O(1).
+  - @return JSON value of the system metrics.
+
+### impl `impl http::Handler for RestHandler` `priv` (L227-243)
+- @brief Answer `GET /api/status` with the status document.
+- @details Every other path returns `404` (REQ-070); the cross-origin
+- fn `fn handle(&self, request: &Request) -> Response` `priv` (L234-242)
+  - @brief Answer `GET /api/status` with the status document.
+  - @details Every other path returns `404` (REQ-070); the cross-origin
+flag marks every produced response (REQ-076). Complexity:
+O(number of slots).
+  - @param request Parsed request.
+  - @return JSON response or `404`.
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`REST_LISTEN_ENDPOINT`|const|pub|37||
+|`STATUS_PATH`|const|pub|40||
+|`TICK_INTERVAL`|const|priv|43||
+|`rest_port`|fn|pub|49-54|pub fn rest_port() -> &'static str|
+|`RestApi`|struct|pub|59-68|pub struct RestApi|
+|`RestApi`|impl|priv|61-68|impl RestApi|
+|`RestApi.new`|fn|pub|65-67|pub fn new() -> Self|
+|`RestApi`|impl|priv|70-110|impl Service for RestApi|
+|`RestApi.run`|fn|priv|80-109|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`RestHandler`|struct|priv|114-123|struct RestHandler|
+|`RestHandler`|impl|priv|125-225|impl RestHandler|
+|`RestHandler.status_document`|fn|priv|131-138|fn status_document(&self) -> Value|
+|`RestHandler.application_document`|fn|priv|143-161|fn application_document(&self) -> Value|
+|`RestHandler.threads_document`|fn|priv|167-184|fn threads_document(&self) -> Value|
+|`RestHandler.time_document`|fn|priv|189-195|fn time_document(&self) -> Value|
+|`RestHandler.system_document`|fn|priv|201-224|fn system_document(&self) -> Value|
+|`http`|impl|priv|227-243|impl http::Handler for RestHandler|
+|`http.handle`|fn|priv|234-242|fn handle(&self, request: &Request) -> Response|
+
+
+---
+
+# signal_hub.rs | Rust | 245L | 16 symbols | 2 imports | 95 comments
+> Path: `src/eastronsdmmonitor/service/signal_hub.rs`
+
+## Imports
+```
+use std::io;
+use std::sync::atomic::{AtomicI32, Ordering};
+```
+
+## Definitions
+
+### enum `pub enum SignalEvent` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L25-34)
+- @brief `SIGTERM` or `SIGINT`: soft stop of every runner thread (REQ-056, REQ-057).
+- @brief `SIGHUP`: configuration reload (REQ-058).
+
+- const `static WRITE_END: AtomicI32 = AtomicI32::new(-1);` `priv` (L39)
+- const `const LIFECYCLE_SIGNALS: [libc::c_int; 5] = [` `priv` (L42)
+- @brief Lifecycle signals forwarded to the main thread.
+### fn `extern "C" fn forward_signal(signal: libc::c_int)` `priv` (L55-65)
+- @brief Forward one lifecycle signal into the self-pipe.
+- @details Async-signal-safe: one `write(2)` of the signal number; the
+return value is irrelevant because the pipe cannot fill (five
+distinct one-byte signals at most per burst).
+- @param signal Received signal number.
+
+### struct `pub struct SignalHub` `#[derive(Debug)]` (L71-76)
+- @brief Read end of the self-pipe consumed by the main thread.
+- @brief Write end of the self-pipe written by the handlers.
+
+### impl `impl SignalHub` `priv` (L78-209)
+- @brief Create the self-pipe and install the lifecycle signal handlers.
+- @details Creates the pipe with `FD_CLOEXEC` on both ends, publishes
+- fn `pub fn install() -> io::Result<Self>` (L88-108)
+  - @brief Create the self-pipe and install the lifecycle signal handlers.
+  - @details Creates the pipe with `FD_CLOEXEC` on both ends, publishes
+the write end, installs `forward_signal` for every lifecycle
+signal with `SA_RESTART` and the whole lifecycle set masked
+during the handler, then sets `SIGPIPE` to `SIG_IGN`. On a
+failure the descriptors close and the default dispositions
+are restored before the error returns. Complexity: O(1).
+  - @return Hub owning the pipe.
+  - @exception io::Error When `pipe`, `fcntl`, `sigaction`, or `signal` fails.
+- fn `fn configure(&self) -> io::Result<()>` `priv` (L115-140)
+  - @brief Apply `FD_CLOEXEC` and register every lifecycle handler.
+  - @details Runs after the pipe creation; a failure triggers
+`restore_defaults`. Complexity: O(number of lifecycle signals).
+  - @return `Ok(())` when every step succeeded.
+  - @exception io::Error On `fcntl` or `sigaction` failure.
+- fn `fn restore_defaults(&self)` `priv` (L144-151)
+  - @brief Restore the default disposition of every lifecycle signal.
+  - @details Runs on drop and on a partial installation failure.
+- fn `pub fn block_lifecycle_signals() -> io::Result<()>` (L159-161)
+  - @brief Block the lifecycle signal set on the calling thread.
+  - @details Call before spawning runner threads so every thread inherits
+the blocked mask and the handlers only ever run on the main
+thread. Complexity: O(1).
+  - @return `Ok(())` when `pthread_sigmask` succeeded.
+  - @exception io::Error When `pthread_sigmask` fails.
+- fn `pub fn unblock_lifecycle_signals() -> io::Result<()>` (L169-171)
+  - @brief Unblock the lifecycle signal set on the calling thread.
+  - @details Call on the main thread after the supervisor started every
+slot; signals raised meanwhile stay pending and are delivered
+right after the unblock. Complexity: O(1).
+  - @return `Ok(())` when `pthread_sigmask` succeeded.
+  - @exception io::Error When `pthread_sigmask` fails.
+- fn `pub fn wait(&self) -> SignalEvent` (L178-195)
+  - @brief Block until the next lifecycle event arrives.
+  - @details Reads one byte from the self-pipe with `EINTR` retry; an
+end-of-file or unreadable pipe maps to `Terminate` so the
+service fails towards a safe stop. Complexity: O(1).
+  - @return The event encoded by the received signal.
+- fn `fn map(signal: libc::c_int) -> SignalEvent` `priv` (L201-208)
+  - @brief Map one forwarded signal number to its lifecycle event.
+  - @details Unknown numbers map to `Terminate`.
+  - @param signal Forwarded signal number.
+  - @return Lifecycle event.
+
+### impl `impl Drop for SignalHub` `priv` (L211-223)
+- @brief Restore the default dispositions and close the self-pipe.
+- fn `fn drop(&mut self)` `priv` (L213-222)
+  - @brief Restore the default dispositions and close the self-pipe.
+
+### fn `fn change_mask(how: libc::c_int) -> io::Result<()>` `priv` (L231-245)
+- @brief Apply one `pthread_sigmask` operation with the lifecycle signal set.
+- @details Builds the full lifecycle set and applies `how` on the calling
+thread. Complexity: O(1).
+- @param `SIG_BLOCK` or `SIG_UNBLOCK`.
+- @return `Ok(())` when the kernel applied the mask.
+- @exception io::Error When `pthread_sigmask` fails.
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`SignalEvent`|enum|pub|25-34|pub enum SignalEvent|
+|`WRITE_END`|const|priv|39||
+|`LIFECYCLE_SIGNALS`|const|priv|42||
+|`forward_signal`|fn|priv|55-65|extern "C" fn forward_signal(signal: libc::c_int)|
+|`SignalHub`|struct|pub|71-76|pub struct SignalHub|
+|`SignalHub`|impl|priv|78-209|impl SignalHub|
+|`SignalHub.install`|fn|pub|88-108|pub fn install() -> io::Result<Self>|
+|`SignalHub.configure`|fn|priv|115-140|fn configure(&self) -> io::Result<()>|
+|`SignalHub.restore_defaults`|fn|priv|144-151|fn restore_defaults(&self)|
+|`SignalHub.block_lifecycle_signals`|fn|pub|159-161|pub fn block_lifecycle_signals() -> io::Result<()>|
+|`SignalHub.unblock_lifecycle_signals`|fn|pub|169-171|pub fn unblock_lifecycle_signals() -> io::Result<()>|
+|`SignalHub.wait`|fn|pub|178-195|pub fn wait(&self) -> SignalEvent|
+|`SignalHub.map`|fn|priv|201-208|fn map(signal: libc::c_int) -> SignalEvent|
+|`SignalHub`|impl|priv|211-223|impl Drop for SignalHub|
+|`SignalHub.drop`|fn|priv|213-222|fn drop(&mut self)|
+|`change_mask`|fn|priv|231-245|fn change_mask(how: libc::c_int) -> io::Result<()>|
+
+
+---
+
+# supervisor.rs | Rust | 694L | 56 symbols | 10 imports | 229 comments
+> Path: `src/eastronsdmmonitor/service/supervisor.rs`
+
+## Imports
+```
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use serde_json::Value;
+use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
+use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
+use crate::eastronsdmmonitor::version_check;
+```
+
+## Definitions
+
+### enum `pub enum SlotId` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L41-50)
+- @brief `http-server`: serves the status application (REQ-068, REQ-069).
+- @brief `rest-api`: serves `/api/status` (REQ-071).
+
+### impl `impl SlotId` `priv` (L52-108)
+- @brief Every slot in registry order.
+- const `pub const ALL: [SlotId; 4] = [` (L54)
+  - @brief Every slot in registry order.
+- const `pub const fn id(self) -> &'static str` (L64)
+- const `pub const fn name(self) -> &'static str` (L76)
+- const `pub const fn detail(self) -> &'static str` (L88)
+- const `pub const fn index(self) -> usize` (L100)
+
+### enum `pub enum ServiceState` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L112-125)
+- @brief Slot declared without runner (DES-113).
+- @brief Thread spawned; the runner has not reported `Running` yet.
+
+### impl `impl ServiceState` `priv` (L127-141)
+- @brief Lowercase label published in the status document.
+- @return State label.
+- const `pub const fn label(self) -> &'static str` (L131)
+
+### struct `pub struct ServiceStatus` `#[derive(Debug, Clone, PartialEq, Eq)]` (L145-158)
+- @brief Slot identifier.
+- @brief Slot display name.
+
+### enum `pub enum ProcessPhase` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L162-175)
+- @brief Runner threads are being started.
+- @brief Every implemented slot started; the event loop waits.
+
+### impl `impl ProcessPhase` `priv` (L177-191)
+- @brief Lowercase label published in the status document.
+- @return Phase label.
+- const `pub const fn label(self) -> &'static str` (L181)
+
+### struct `pub struct ServiceBoard` `#[derive(Debug)]` (L198-209)
+- @brief Current process phase.
+- @brief Status record of every slot in registry order.
+
+### impl `impl ServiceBoard` `priv` (L211-325)
+- @brief Build the board in the `Starting` phase with every slot `Reserved`.
+- @details Complexity: O(number of slots).
+- @param started_epoch Epoch seconds of the process start.
+- fn `pub fn new(started_epoch: i64) -> Self` (L216-224)
+  - @brief Build the board in the `Starting` phase with every slot `Reserved`.
+  - @details Complexity: O(number of slots).
+  - @param started_epoch Epoch seconds of the process start.
+  - @return Board with the initial records.
+- fn `fn initial_states() -> Vec<ServiceStatus>` `priv` (L230-242)
+  - @brief Build the initial slot records.
+  - @details Every slot starts `Reserved` at the process start epoch with
+its default detail. Complexity: O(number of slots).
+  - @return Records in registry order.
+- fn `pub fn set_phase(&self, phase: ProcessPhase)` (L247-251)
+  - @brief Publish the process phase.
+  - @details No-op on a poisoned lock. Complexity: O(1).
+  - @param phase New phase.
+- fn `pub fn phase(&self) -> ProcessPhase` (L257-262)
+- fn `pub fn set_state(&self, slot: SlotId, state: ServiceState, detail: &str)` (L270-277)
+  - @brief Publish the state of one slot.
+  - @details Stamps the current epoch; the request counter is preserved.
+No-op on a poisoned lock. Complexity: O(1).
+  - @param slot Target slot.
+  - @param state New state.
+  - @param detail New detail text.
+- fn `pub fn record_request(&self, slot: SlotId)` (L282-286)
+  - @brief Count one served request of one slot.
+  - @details No-op on a poisoned lock. Complexity: O(1).
+  - @param slot Slot that served the request.
+- fn `pub fn record_reload(&self)` (L290-292)
+  - @brief Count one completed configuration reload.
+  - @details Complexity: O(1).
+- fn `pub fn record_soft_restart(&self)` (L296-298)
+  - @brief Count one completed soft restart.
+  - @details Complexity: O(1).
+- fn `pub fn reloads(&self) -> u64` (L303-305)
+- fn `pub fn soft_restarts(&self) -> u64` (L310-312)
+- fn `pub fn snapshot(&self) -> Vec<ServiceStatus>` (L319-324)
+
+### struct `pub struct StopToken` `#[derive(Debug, Clone, Default)]` (L331-334)
+- @brief Shared flag.
+
+### impl `impl StopToken` `priv` (L336-355)
+- @brief Build a token that is not stopped.
+- @return New token.
+- fn `pub fn new() -> Self` (L339-341)
+  - @brief Build a token that is not stopped.
+  - @return New token.
+- fn `pub fn stop(&self)` (L345-347)
+  - @brief Request the stop.
+  - @details Idempotent; visible to every clone.
+- fn `pub fn is_stopped(&self) -> bool` (L352-354)
+
+### struct `pub struct EffectiveConfig` `#[derive(Debug, Clone, PartialEq)]` (L361-368)
+- @brief Full-schema configuration projection.
+- @brief Source file of the projection.
+
+- type `pub type ConfigHandle = Arc<RwLock<EffectiveConfig>>;` (L371)
+- @brief Shared handle of the effective configuration.
+### enum `pub enum ServiceError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L375-380)
+- @brief The slot is unusable; request the REQ-061 hard restart.
+- @brief The slot failed; keep the remaining slots running (REQ-066).
+
+### impl `impl fmt::Display for ServiceError` `priv` (L382-392)
+- @brief Render the error text.
+- @param f Output formatter.
+- @return `fmt::Result` of the formatter.
+- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L386-391)
+  - @brief Render the error text.
+  - @param f Output formatter.
+  - @return `fmt::Result` of the formatter.
+
+### struct `pub struct ServiceContext` `#[derive(Debug, Clone)]` (L399-412)
+- @brief Slot executed by the runner.
+- @brief Stop token of the current run.
+
+### trait `pub trait Service: Send + Sync` (L418-427)
+- @brief Execute the runner loop.
+- @details MUST poll `context.stop` at least once per second (DES-114)
+
+### fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L426-431)
+- @brief Execute the runner loop.
+- @brief Outcome of one `Supervisor::stop_all` execution.
+- @details MUST poll `context.stop` at least once per second (DES-114)
+and MUST return promptly once it is set.
+- @param context Execution context of the current run, consumed by the runner.
+- @return `Ok(())` after a requested stop.
+- @exception ServiceError::Fatal When the slot cannot serve (REQ-067).
+- @exception ServiceError::Failure On any other failure (REQ-066).
+
+### struct `pub struct StopOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L431-436)
+- @brief Threads that exited within the grace period.
+- @brief Slots whose thread was still alive at the deadline.
+
+### struct `struct RunningService` `priv` `#[derive(Debug)]` (L440-445)
+- @brief Stop token handed to the thread.
+- @brief Join handle of the thread.
+
+### struct `pub struct Supervisor` (L451-464)
+- @brief Shared status board.
+- @brief Shared syslog logger.
+
+### impl `impl Supervisor` `priv` (L466-590)
+- @brief Build a supervisor over the four registry slots.
+- @details Complexity: O(number of slots).
+- @param board Shared status board.
+- fn `pub fn new(` (L475-490)
+  - @brief Build a supervisor over the four registry slots.
+  - @details Complexity: O(number of slots).
+  - @param board Shared status board.
+  - @param logger Shared syslog logger.
+  - @param configuration Shared effective configuration.
+  - @param metrics Shared system metrics sampler.
+  - @param runners Runner of every slot in registry order; `None` marks a reserved slot.
+  - @return Supervisor with no running thread.
+- fn `pub fn start_all(&mut self)` (L498-502)
+- fn `fn start(&mut self, slot: SlotId)` `priv` (L507-539)
+  - @brief Start one slot.
+  - @details Complexity: O(1) plus the thread spawn.
+  - @param slot Slot to start.
+- fn `pub fn stop_all(&mut self, grace: Duration) -> StopOutcome` (L548-580)
+  - @brief Stop every running slot within one shared grace period.
+  - @details Sets every stop token, marks the slots `Stopping`, then joins
+each thread until the shared deadline; a thread still alive at
+the deadline is detached and its slot is marked `Failed`.
+Complexity: O(number of slots) plus the grace period.
+  - @param grace Maximum total time spent joining.
+  - @return Number of joined threads and the slots that missed the deadline.
+- fn `pub fn is_running(&self, slot: SlotId) -> bool` (L587-589)
+
+### fn `fn supervise_runner(runner: Arc<dyn Service>, context: ServiceContext)` `priv` (L602-630)
+- @brief Thread body of one runner.
+- @details Publishes `Running`, executes `Service::run`, and maps the
+outcome onto the board: `Ok` -> `Stopped`; `Failure` -> `Failed`
+plus an error log; `Fatal` -> `Failed`, an error log, and a
+process-directed `SIGUSR2` (REQ-067). The arming guard
+`UnreportedExit` marks `Failed` when the runner panics, because
+its drop runs during the unwinding. Complexity: O(runner
+lifetime).
+- @param runner Shared runner of the slot.
+- @param context Execution context of the current run.
+
+### struct `struct UnreportedExit` `priv` `#[derive(Debug)]` (L635-644)
+- @brief Board receiving the `Failed` state.
+- @brief Logger receiving the error record.
+
+### impl `impl Drop for UnreportedExit` `priv` (L646-658)
+- @brief Publish the panic outcome when the guard is still armed.
+- fn `fn drop(&mut self)` `priv` (L648-657)
+  - @brief Publish the panic outcome when the guard is still armed.
+
+### fn `fn join_within(thread: JoinHandle<()>, timeout: Duration) -> bool` `priv` (L668-675)
+- @brief Join one thread within a timeout.
+- @details `JoinHandle` offers no timed join, so a waiter thread joins and
+signals completion through a channel; on timeout the waiter
+thread stays detached and completes on its own when the
+runner exits. Complexity: O(timeout).
+- @param thread Handle of the runner thread, consumed.
+- @param timeout Maximum wait.
+- @return `true` when the thread exited within the timeout.
+
+### fn `fn request_hard_restart()` `priv` `#[cfg(unix)]` (L682-688)
+
+- fn `fn request_hard_restart() {}` `priv` (L694)
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`SlotId`|enum|pub|41-50|pub enum SlotId|
+|`SlotId`|impl|priv|52-108|impl SlotId|
+|`SlotId.ALL`|const|pub|54||
+|`SlotId.fn`|const|pub|64||
+|`SlotId.fn`|const|pub|76||
+|`SlotId.fn`|const|pub|88||
+|`SlotId.fn`|const|pub|100||
+|`ServiceState`|enum|pub|112-125|pub enum ServiceState|
+|`ServiceState`|impl|priv|127-141|impl ServiceState|
+|`ServiceState.fn`|const|pub|131||
+|`ServiceStatus`|struct|pub|145-158|pub struct ServiceStatus|
+|`ProcessPhase`|enum|pub|162-175|pub enum ProcessPhase|
+|`ProcessPhase`|impl|priv|177-191|impl ProcessPhase|
+|`ProcessPhase.fn`|const|pub|181||
+|`ServiceBoard`|struct|pub|198-209|pub struct ServiceBoard|
+|`ServiceBoard`|impl|priv|211-325|impl ServiceBoard|
+|`ServiceBoard.new`|fn|pub|216-224|pub fn new(started_epoch: i64) -> Self|
+|`ServiceBoard.initial_states`|fn|priv|230-242|fn initial_states() -> Vec<ServiceStatus>|
+|`ServiceBoard.set_phase`|fn|pub|247-251|pub fn set_phase(&self, phase: ProcessPhase)|
+|`ServiceBoard.phase`|fn|pub|257-262|pub fn phase(&self) -> ProcessPhase|
+|`ServiceBoard.set_state`|fn|pub|270-277|pub fn set_state(&self, slot: SlotId, state: ServiceState...|
+|`ServiceBoard.record_request`|fn|pub|282-286|pub fn record_request(&self, slot: SlotId)|
+|`ServiceBoard.record_reload`|fn|pub|290-292|pub fn record_reload(&self)|
+|`ServiceBoard.record_soft_restart`|fn|pub|296-298|pub fn record_soft_restart(&self)|
+|`ServiceBoard.reloads`|fn|pub|303-305|pub fn reloads(&self) -> u64|
+|`ServiceBoard.soft_restarts`|fn|pub|310-312|pub fn soft_restarts(&self) -> u64|
+|`ServiceBoard.snapshot`|fn|pub|319-324|pub fn snapshot(&self) -> Vec<ServiceStatus>|
+|`StopToken`|struct|pub|331-334|pub struct StopToken|
+|`StopToken`|impl|priv|336-355|impl StopToken|
+|`StopToken.new`|fn|pub|339-341|pub fn new() -> Self|
+|`StopToken.stop`|fn|pub|345-347|pub fn stop(&self)|
+|`StopToken.is_stopped`|fn|pub|352-354|pub fn is_stopped(&self) -> bool|
+|`EffectiveConfig`|struct|pub|361-368|pub struct EffectiveConfig|
+|`ConfigHandle`|type|pub|371||
+|`ServiceError`|enum|pub|375-380|pub enum ServiceError|
+|`fmt`|impl|priv|382-392|impl fmt::Display for ServiceError|
+|`fmt.fmt`|fn|priv|386-391|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`ServiceContext`|struct|pub|399-412|pub struct ServiceContext|
+|`Service`|trait|pub|418-427|pub trait Service: Send + Sync|
+|`run`|fn|priv|426-431|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`StopOutcome`|struct|pub|431-436|pub struct StopOutcome|
+|`RunningService`|struct|priv|440-445|struct RunningService|
+|`Supervisor`|struct|pub|451-464|pub struct Supervisor|
+|`Supervisor`|impl|priv|466-590|impl Supervisor|
+|`Supervisor.new`|fn|pub|475-490|pub fn new(|
+|`Supervisor.start_all`|fn|pub|498-502|pub fn start_all(&mut self)|
+|`Supervisor.start`|fn|priv|507-539|fn start(&mut self, slot: SlotId)|
+|`Supervisor.stop_all`|fn|pub|548-580|pub fn stop_all(&mut self, grace: Duration) -> StopOutcome|
+|`Supervisor.is_running`|fn|pub|587-589|pub fn is_running(&self, slot: SlotId) -> bool|
+|`supervise_runner`|fn|priv|602-630|fn supervise_runner(runner: Arc<dyn Service>, context: Se...|
+|`UnreportedExit`|struct|priv|635-644|struct UnreportedExit|
+|`UnreportedExit`|impl|priv|646-658|impl Drop for UnreportedExit|
+|`UnreportedExit.drop`|fn|priv|648-657|fn drop(&mut self)|
+|`join_within`|fn|priv|668-675|fn join_within(thread: JoinHandle<()>, timeout: Duration)...|
+|`request_hard_restart`|fn|priv|682-688|fn request_hard_restart()|
+|`request_hard_restart`|fn|priv|694|fn request_hard_restart() {}|
+
+
+---
+
+# syslog.rs | Rust | 175L | 16 symbols | 2 imports | 67 comments
+> Path: `src/eastronsdmmonitor/service/syslog.rs`
+
+## Imports
+```
+use std::ffi::CString;
+use std::io::{self, Write};
+```
+
+## Definitions
+
+### enum `pub enum LogLevel` `#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]` (L25-36)
+- @brief Unrecoverable condition of one component (REQ-065, REQ-066).
+- @brief Recoverable anomaly that does not change the lifecycle.
+
+### impl `impl LogLevel` `priv` (L38-65)
+- @brief Render the uppercase label used by the stderr echo.
+- @return Static label text.
+- const `pub const fn label(self) -> &'static str` (L42)
+- const `const fn priority(self) -> libc::c_int` `priv` (L55)
+
+### struct `pub struct SyslogLogger` `#[derive(Debug)]` (L71-74)
+- @brief Whether messages additionally echo to the terminal stderr.
+
+### impl `impl SyslogLogger` `priv` (L76-146)
+- @brief Open the process-wide syslog connection with an identity.
+- @details Calls `openlog(identity, LOG_PID, LOG_DAEMON)`; the C
+- fn `pub fn open(identity: &str) -> Self` (L85-97)
+  - @brief Open the process-wide syslog connection with an identity.
+  - @details Calls `openlog(identity, LOG_PID, LOG_DAEMON)`; the C
+interface reports no failure, so an identity containing an
+interior NUL byte skips `openlog` and leaves the default
+identity. The logger records whether stderr is a terminal
+to decide the echo (A-28). Complexity: O(identity length).
+  - @param identity Syslog identity tag, for example `eastronsdmmonitor`.
+  - @return Logger bound to the opened connection.
+- fn `pub fn log(&self, level: LogLevel, message: &str)` (L106-121)
+  - @brief Submit one message to syslog and, when enabled, to stderr.
+  - @details Submits the message through `syslog(priority, "%s", text)`;
+interior NUL bytes are removed before the conversion. The
+stderr echo renders `<LEVEL> <message>` on one line.
+Complexity: O(message length).
+  - @param level Severity of the message.
+  - @param message Single-line message text.
+- fn `pub fn error(&self, message: &str)` (L125-127)
+  - @brief Log one message at `LogLevel::Error`.
+  - @param message Single-line message text.
+- fn `pub fn warning(&self, message: &str)` (L131-133)
+  - @brief Log one message at `LogLevel::Warning`.
+  - @param message Single-line message text.
+- fn `pub fn notice(&self, message: &str)` (L137-139)
+  - @brief Log one message at `LogLevel::Notice`.
+  - @param message Single-line message text.
+- fn `pub fn info(&self, message: &str)` (L143-145)
+  - @brief Log one message at `LogLevel::Info`.
+  - @param message Single-line message text.
+
+### impl `impl Drop for SyslogLogger` `priv` (L148-157)
+- @brief Close the process-wide syslog connection.
+- fn `fn drop(&mut self)` `priv` (L150-156)
+  - @brief Close the process-wide syslog connection.
+
+### fn `fn stderr_is_terminal() -> bool` `priv` `#[cfg(unix)]` (L163-167)
+
+### fn `fn stderr_is_terminal() -> bool` `priv` `#[cfg(not(unix))]` (L173-175)
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`LogLevel`|enum|pub|25-36|pub enum LogLevel|
+|`LogLevel`|impl|priv|38-65|impl LogLevel|
+|`LogLevel.fn`|const|pub|42||
+|`LogLevel.fn`|const|priv|55||
+|`SyslogLogger`|struct|pub|71-74|pub struct SyslogLogger|
+|`SyslogLogger`|impl|priv|76-146|impl SyslogLogger|
+|`SyslogLogger.open`|fn|pub|85-97|pub fn open(identity: &str) -> Self|
+|`SyslogLogger.log`|fn|pub|106-121|pub fn log(&self, level: LogLevel, message: &str)|
+|`SyslogLogger.error`|fn|pub|125-127|pub fn error(&self, message: &str)|
+|`SyslogLogger.warning`|fn|pub|131-133|pub fn warning(&self, message: &str)|
+|`SyslogLogger.notice`|fn|pub|137-139|pub fn notice(&self, message: &str)|
+|`SyslogLogger.info`|fn|pub|143-145|pub fn info(&self, message: &str)|
+|`SyslogLogger`|impl|priv|148-157|impl Drop for SyslogLogger|
+|`SyslogLogger.drop`|fn|priv|150-156|fn drop(&mut self)|
+|`stderr_is_terminal`|fn|priv|163-167|fn stderr_is_terminal() -> bool|
+|`stderr_is_terminal`|fn|priv|173-175|fn stderr_is_terminal() -> bool|
+
+
+---
+
+# system_metrics.rs | Rust | 268L | 22 symbols | 2 imports | 83 comments
+> Path: `src/eastronsdmmonitor/service/system_metrics.rs`
+
+## Imports
+```
+use std::fs;
+use crate::eastronsdmmonitor::version_check;
+```
+
+## Definitions
+
+- const `pub const PROC_STAT: &str = "/proc/stat";` (L19)
+- @brief Kernel file holding the aggregate CPU time counters.
+- const `pub const PROC_LOADAVG: &str = "/proc/loadavg";` (L22)
+- @brief Kernel file holding the load averages.
+- const `pub const PROC_MEMINFO: &str = "/proc/meminfo";` (L25)
+- @brief Kernel file holding the memory counters in kibibytes.
+- const `const KIBIBYTE: u64 = 1024;` `priv` (L28)
+- @brief Kibibyte to byte conversion factor of `/proc/meminfo` values.
+### struct `pub struct CpuMetrics` `#[derive(Debug, Clone, Copy, PartialEq)]` (L32-39)
+- @brief CPU usage percentage between the two latest samples (`0.0` before the second sample).
+- @brief Number of logical CPUs available to the process.
+
+### struct `pub struct MemoryMetrics` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L43-50)
+- @brief `MemTotal` in bytes.
+- @brief `MemTotal` minus `MemAvailable` in bytes.
+
+### struct `pub struct SystemMetrics` `#[derive(Debug, Clone, Copy, PartialEq)]` (L54-61)
+- @brief CPU usage, count, and load averages.
+- @brief Memory totals in bytes.
+
+### struct `pub struct SystemSampler` `#[derive(Debug)]` (L68-75)
+- @brief CPU time counters of the previous successful sample.
+- @brief Metrics of the latest successful sample.
+
+### impl `impl SystemSampler` `priv` (L77-152)
+- @brief Build a sampler holding the first sample.
+- @details Reads the three kernel files once; the first CPU usage value
+- fn `pub fn new() -> Self` (L83-103)
+  - @brief Build a sampler holding the first sample.
+  - @details Reads the three kernel files once; the first CPU usage value
+is `0.0` because no previous counters exist. Complexity:
+O(file size).
+  - @return Sampler with the initial sample.
+- fn `pub fn refresh(&mut self) -> Result<(), String>` (L110-130)
+  - @brief Read the kernel files and publish the new sample.
+  - @details Every file is read before any field is mutated, so a failure
+keeps the previous metrics and only records `last_error`.
+Complexity: O(file size).
+  - @return `Ok(())` when the three files were read; `Err(text)` otherwise.
+- fn `pub fn metrics(&self) -> SystemMetrics` (L135-137)
+- fn `pub fn last_error(&self) -> &str` (L142-144)
+- fn `pub fn record_failure(&mut self, error: String)` (L149-151)
+  - @brief Record a failed refresh without altering the published metrics.
+  - @details Called by the REST loop when `refresh` returned `Err`.
+  - @param error Diagnostic of the failed read.
+
+### impl `impl Default for SystemSampler` `priv` (L154-160)
+- @brief Build the default sampler.
+- @return Result of `SystemSampler::new`.
+- fn `fn default() -> Self` `priv` (L157-159)
+  - @brief Build the default sampler.
+  - @return Result of `SystemSampler::new`.
+
+### fn `fn cpu_usage_percent(previous: &[u64], current: &[u64]) -> f64` `priv` `#[must_use]` (L170-185)
+
+### fn `fn read_cpu_times() -> Result<Vec<u64>, String>` `priv` (L191-208)
+- @brief Read the aggregate CPU time counters.
+- @details Parses the first line of `/proc/stat` starting with `cpu ` into
+its first eight counters. Complexity: O(file size).
+- @return Counter vector, or `Err(text)` when the file is unreadable or malformed.
+
+### fn `fn read_load_average() -> Result<[f64; 3], String>` `priv` (L214-226)
+- @brief Read the one, five, and fifteen minute load averages.
+- @details Parses the first three fields of `/proc/loadavg`. Complexity:
+O(file size).
+- @return Load averages, or `Err(text)` when the file is unreadable or malformed.
+
+### fn `fn read_memory() -> Result<MemoryMetrics, String>` `priv` (L233-243)
+- @brief Read the memory counters.
+- @details Parses `MemTotal` and `MemAvailable` (kibibytes) from
+`/proc/meminfo`; used memory is the saturated difference.
+Complexity: O(file size).
+- @return Memory metrics, or `Err(text)` when a counter is unreadable.
+
+### fn `fn memory_field(text: &str, name: &str) -> Result<u64, String>` `priv` (L251-258)
+- @brief Extract one kibibyte counter of `/proc/meminfo`.
+- @details Matches `Name: <value> kB` line prefixes. Complexity: O(file
+size).
+- @param text Content of `/proc/meminfo`.
+- @param name Counter name.
+- @return Value in kibibytes, or `Err(text)` when absent or non-numeric.
+
+### fn `fn cpu_count() -> u32` `priv` `#[must_use]` (L264-268)
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`PROC_STAT`|const|pub|19||
+|`PROC_LOADAVG`|const|pub|22||
+|`PROC_MEMINFO`|const|pub|25||
+|`KIBIBYTE`|const|priv|28||
+|`CpuMetrics`|struct|pub|32-39|pub struct CpuMetrics|
+|`MemoryMetrics`|struct|pub|43-50|pub struct MemoryMetrics|
+|`SystemMetrics`|struct|pub|54-61|pub struct SystemMetrics|
+|`SystemSampler`|struct|pub|68-75|pub struct SystemSampler|
+|`SystemSampler`|impl|priv|77-152|impl SystemSampler|
+|`SystemSampler.new`|fn|pub|83-103|pub fn new() -> Self|
+|`SystemSampler.refresh`|fn|pub|110-130|pub fn refresh(&mut self) -> Result<(), String>|
+|`SystemSampler.metrics`|fn|pub|135-137|pub fn metrics(&self) -> SystemMetrics|
+|`SystemSampler.last_error`|fn|pub|142-144|pub fn last_error(&self) -> &str|
+|`SystemSampler.record_failure`|fn|pub|149-151|pub fn record_failure(&mut self, error: String)|
+|`SystemSampler`|impl|priv|154-160|impl Default for SystemSampler|
+|`SystemSampler.default`|fn|priv|157-159|fn default() -> Self|
+|`cpu_usage_percent`|fn|priv|170-185|fn cpu_usage_percent(previous: &[u64], current: &[u64]) -...|
+|`read_cpu_times`|fn|priv|191-208|fn read_cpu_times() -> Result<Vec<u64>, String>|
+|`read_load_average`|fn|priv|214-226|fn read_load_average() -> Result<[f64; 3], String>|
+|`read_memory`|fn|priv|233-243|fn read_memory() -> Result<MemoryMetrics, String>|
+|`memory_field`|fn|priv|251-258|fn memory_field(text: &str, name: &str) -> Result<u64, St...|
+|`cpu_count`|fn|priv|264-268|fn cpu_count() -> u32|
+
+
+---
+
+# app.js | JavaScript | 162L | 15 symbols | 0 imports | 5 comments
+> Path: `src/eastronsdmmonitor/service/web/app.js`
+
+## Definitions
+
+- const `const REST_PORT = "__REST_PORT__";` (L9)
+- const `const STATUS_URL = `http://${window.location.hostname}:${REST_PORT}/api/status`;` (L10)
+- const `const POLL_INTERVAL_MS = 2000;` (L11)
+- const `const CLOCK_INTERVAL_MS = 1000;` (L12)
+### fn `function setConnection(text, online)` (L28-31)
+
+### fn `function formatBytes(bytes)` (L33-42)
+
+### fn `function formatUptime(seconds)` (L44-51)
+
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L49-53)
+
+### fn `function renderApplication(application)` (L53-74)
+
+### fn `function renderThreads(threads)` (L76-101)
+
+### fn `function renderSystem(system)` (L103-119)
+
+### fn `function renderClock(epoch)` (L121-131)
+
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L123-135)
+
+### fn `async function fetchStatus()` (L135-144)
+
+### fn `async function poll()` (L146-158)
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`REST_PORT`|const||9||
+|`STATUS_URL`|const||10||
+|`POLL_INTERVAL_MS`|const||11||
+|`CLOCK_INTERVAL_MS`|const||12||
+|`setConnection`|fn||28-31|function setConnection(text, online)|
+|`formatBytes`|fn||33-42|function formatBytes(bytes)|
+|`formatUptime`|fn||44-51|function formatUptime(seconds)|
+|`pad`|fn||49-53|const pad = (value) => String(value).padStart(2, "0")|
+|`renderApplication`|fn||53-74|function renderApplication(application)|
+|`renderThreads`|fn||76-101|function renderThreads(threads)|
+|`renderSystem`|fn||103-119|function renderSystem(system)|
+|`renderClock`|fn||121-131|function renderClock(epoch)|
+|`pad`|fn||123-135|const pad = (value) => String(value).padStart(2, "0")|
+|`fetchStatus`|fn||135-144|async function fetchStatus()|
+|`poll`|fn||146-158|async function poll()|
+
+
+---
+
+# web_app.rs | Rust | 113L | 15 symbols | 4 imports | 43 comments
+> Path: `src/eastronsdmmonitor/service/web_app.rs`
+
+## Imports
+```
+use std::net::TcpListener;
+use std::sync::Arc;
+use crate::eastronsdmmonitor::service::http::{self, Request, Response, ServeError, ServeHooks};
+use crate::eastronsdmmonitor::service::rest_api;
+```
+
+## Definitions
+
+- const `pub const HTTP_LISTEN_ENDPOINT: &str = "127.0.0.1:18080";` (L27)
+- @brief Loopback listen endpoint of the HTTP server (CTN-015).
+- const `pub const WEB_PORT_PLACEHOLDER: &str = "__REST_PORT__";` (L30)
+- @brief Placeholder replaced by the REST listen port inside `app.js` (REQ-069).
+- const `pub const TEXT_HTML: &str = "text/html; charset=utf-8";` (L33)
+- @brief Content type of the served HTML document.
+- const `pub const TEXT_JAVASCRIPT: &str = "application/javascript; charset=utf-8";` (L36)
+- @brief Content type of the served JavaScript module.
+- const `const INDEX_HTML: &str = include_str!("web/index.html");` `priv` (L39)
+- @brief Embedded HTML document of the status application (DES-119).
+- const `const APP_JS: &str = include_str!("web/app.js");` `priv` (L42)
+- @brief Embedded JavaScript module of the status application (DES-119).
+- const `const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);` `priv` (L45)
+- @brief Minimum delay between two idle ticks of the HTTP server loop.
+### struct `pub struct WebApp` `#[derive(Debug, Clone, Copy, Default)]` (L50-59)
+- @brief Build the runner.
+- fn `pub fn new() -> Self` (L56-58)
+  - @brief Build the runner.
+  - @details Complexity: O(1).
+  - @return Runner instance.
+
+### impl `impl WebApp` `priv` (L52-59)
+- @brief Build the runner.
+- @details Complexity: O(1).
+- @return Runner instance.
+
+### impl `impl Service for WebApp` `priv` (L61-90)
+- @brief Bind the HTTP endpoint and serve until the stop token is set.
+- @details A bind failure is `ServiceError::Fatal` (REQ-067); the
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L70-89)
+  - @brief Bind the HTTP endpoint and serve until the stop token is set.
+  - @details A bind failure is `ServiceError::Fatal` (REQ-067); the
+shared `http::serve` loop handles connections and observes
+the stop token within one poll. Complexity: O(connections).
+  - @param context Execution context of the current run.
+  - @return `Ok(())` after a requested stop.
+  - @exception ServiceError::Fatal When `HTTP_LISTEN_ENDPOINT` cannot be bound.
+  - @exception ServiceError::Failure When the accept loop cannot continue.
+
+### struct `struct WebHandler` `priv` `#[derive(Debug)]` (L94-97)
+- @brief JavaScript module with the REST port already substituted.
+
+### impl `impl http::Handler for WebHandler` `priv` (L99-113)
+- @brief Map the request path to an embedded asset.
+- @details `/` and `/index.html` -> HTML document; `/app.js` ->
+- fn `fn handle(&self, request: &Request) -> Response` `priv` (L106-112)
+  - @brief Map the request path to an embedded asset.
+  - @details `/` and `/index.html` -> HTML document; `/app.js` ->
+JavaScript module; every other path -> `404 Not Found`
+(REQ-068 to REQ-070). Complexity: O(asset size).
+  - @param request Parsed request.
+  - @return Response of the matched asset.
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`HTTP_LISTEN_ENDPOINT`|const|pub|27||
+|`WEB_PORT_PLACEHOLDER`|const|pub|30||
+|`TEXT_HTML`|const|pub|33||
+|`TEXT_JAVASCRIPT`|const|pub|36||
+|`INDEX_HTML`|const|priv|39||
+|`APP_JS`|const|priv|42||
+|`TICK_INTERVAL`|const|priv|45||
+|`WebApp`|struct|pub|50-59|pub struct WebApp|
+|`WebApp`|impl|priv|52-59|impl WebApp|
+|`WebApp.new`|fn|pub|56-58|pub fn new() -> Self|
+|`WebApp`|impl|priv|61-90|impl Service for WebApp|
+|`WebApp.run`|fn|priv|70-89|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`WebHandler`|struct|priv|94-97|struct WebHandler|
+|`http`|impl|priv|99-113|impl http::Handler for WebHandler|
+|`http.handle`|fn|priv|106-112|fn handle(&self, request: &Request) -> Response|
 
 
 ---

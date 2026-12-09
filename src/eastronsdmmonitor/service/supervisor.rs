@@ -1,0 +1,694 @@
+//! @file supervisor.rs
+//! @brief Thread supervisor of the service mode: slot registry, `StopToken`, `ServiceBoard`, `EffectiveConfig`, `ServiceContext`, `Service`, `ServiceError`, `StopOutcome`, and `Supervisor`.
+//! @details Structured thread execution (REQ-055): the registry holds
+//!          exactly four slots in the order `http-server`, `rest-api`,
+//!          `data-capture-monitoring`, `alerting` (DES-112); a slot with a
+//!          runner is started as one named OS thread and stopped in software
+//!          through its `StopToken`, a slot without a runner stays
+//!          `Reserved` (DES-113). `Supervisor::start_all` spawns one thread
+//!          per runner; `Supervisor::stop_all` sets every stop token, marks
+//!          the slots `Stopping`, and joins each thread within one shared
+//!          grace period (a thread still alive at the deadline is detached
+//!          and marked `Failed`). The wrapper `supervise_runner` publishes
+//!          `Running` on entry, `Stopped` on a normal return, `Failed` with
+//!          the error text on `ServiceError` (REQ-066), and `Failed` on a
+//!          panic through the drop of an arming guard; a `ServiceError::Fatal`
+//!          additionally requests the REQ-061 hard restart by sending
+//!          `SIGUSR2` to the own process, which only the main thread
+//!          receives because runner threads block the lifecycle set
+//!          (DES-116). The `ServiceBoard` is the shared status record read by
+//!          the REST service. Mutex poison is never entered: a poisoned
+//!          board operation is a no-op and a poisoned snapshot is empty.
+//!          Complexity: O(number of slots) per operation.
+//! @satisfies DES-112 DES-113 DES-114 REQ-055 REQ-056 REQ-060 REQ-061 REQ-066 REQ-067
+
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
+use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
+use crate::eastronsdmmonitor::version_check;
+
+/// @brief Identity of one registry slot (DES-112).
+/// @details The declaration order equals the registry order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotId {
+    /// @brief `http-server`: serves the status application (REQ-068, REQ-069).
+    HttpServer,
+    /// @brief `rest-api`: serves `/api/status` (REQ-071).
+    RestApi,
+    /// @brief `data-capture-monitoring`: reserved for a future implementation.
+    DataCaptureMonitoring,
+    /// @brief `alerting`: reserved for a future implementation.
+    Alerting,
+}
+
+impl SlotId {
+    /// @brief Every slot in registry order.
+    pub const ALL: [SlotId; 4] = [
+        SlotId::HttpServer,
+        SlotId::RestApi,
+        SlotId::DataCaptureMonitoring,
+        SlotId::Alerting,
+    ];
+
+    /// @brief Stable identifier string published in the status document.
+    /// @return Identifier of the slot.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            SlotId::HttpServer => "http-server",
+            SlotId::RestApi => "rest-api",
+            SlotId::DataCaptureMonitoring => "data-capture-monitoring",
+            SlotId::Alerting => "alerting",
+        }
+    }
+
+    /// @brief English display name published in the status document.
+    /// @return Name of the slot.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            SlotId::HttpServer => "HTTP server",
+            SlotId::RestApi => "REST API",
+            SlotId::DataCaptureMonitoring => "Data capture and monitoring",
+            SlotId::Alerting => "Alerting",
+        }
+    }
+
+    /// @brief Default detail published for a slot without runtime information.
+    /// @return Detail text of the slot.
+    #[must_use]
+    pub const fn detail(self) -> &'static str {
+        match self {
+            SlotId::HttpServer => "serves the status application",
+            SlotId::RestApi => "serves /api/status",
+            SlotId::DataCaptureMonitoring => "reserved slot; no runner implemented",
+            SlotId::Alerting => "reserved slot; no runner implemented",
+        }
+    }
+
+    /// @brief Zero-based registry index of the slot.
+    /// @return Index into the registry arrays.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            SlotId::HttpServer => 0,
+            SlotId::RestApi => 1,
+            SlotId::DataCaptureMonitoring => 2,
+            SlotId::Alerting => 3,
+        }
+    }
+}
+
+/// @brief Lifecycle state of one slot as published in the status document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceState {
+    /// @brief Slot declared without runner (DES-113).
+    Reserved,
+    /// @brief Thread spawned; the runner has not reported `Running` yet.
+    Starting,
+    /// @brief Runner loop executing.
+    Running,
+    /// @brief Stop token set; the thread has not exited yet.
+    Stopping,
+    /// @brief Runner returned normally after a stop request.
+    Stopped,
+    /// @brief Runner returned an error, panicked, or missed the stop deadline.
+    Failed,
+}
+
+impl ServiceState {
+    /// @brief Lowercase label published in the status document.
+    /// @return State label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            ServiceState::Reserved => "reserved",
+            ServiceState::Starting => "starting",
+            ServiceState::Running => "running",
+            ServiceState::Stopping => "stopping",
+            ServiceState::Stopped => "stopped",
+            ServiceState::Failed => "failed",
+        }
+    }
+}
+
+/// @brief Status record of one slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceStatus {
+    /// @brief Slot identifier.
+    pub id: &'static str,
+    /// @brief Slot display name.
+    pub name: &'static str,
+    /// @brief Current lifecycle state.
+    pub state: ServiceState,
+    /// @brief Epoch seconds of the latest state change.
+    pub since_epoch: i64,
+    /// @brief Requests served by the slot since the latest start.
+    pub requests: u64,
+    /// @brief Runtime detail or error text.
+    pub detail: String,
+}
+
+/// @brief Lifecycle phase of the whole service process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessPhase {
+    /// @brief Runner threads are being started.
+    Starting,
+    /// @brief Every implemented slot started; the event loop waits.
+    Running,
+    /// @brief A `SIGHUP` reload is in progress.
+    Reloading,
+    /// @brief A `SIGUSR1` soft restart is in progress.
+    SoftRestart,
+    /// @brief A `SIGUSR2` hard restart is in progress.
+    HardRestart,
+    /// @brief A `SIGTERM`/`SIGINT` stop is in progress.
+    Stopping,
+}
+
+impl ProcessPhase {
+    /// @brief Lowercase label published in the status document.
+    /// @return Phase label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            ProcessPhase::Starting => "starting",
+            ProcessPhase::Running => "running",
+            ProcessPhase::Reloading => "reloading",
+            ProcessPhase::SoftRestart => "soft-restart",
+            ProcessPhase::HardRestart => "hard-restart",
+            ProcessPhase::Stopping => "stopping",
+        }
+    }
+}
+
+/// @brief Shared status record of the service process.
+/// @details Written by the supervisor and by the lifecycle event loop, read
+///          by the REST service; the mutexes guard short panic-free critical
+///          sections and poisoned operations degrade to no-ops.
+#[derive(Debug)]
+pub struct ServiceBoard {
+    /// @brief Current process phase.
+    phase: Mutex<ProcessPhase>,
+    /// @brief Status record of every slot in registry order.
+    states: Mutex<Vec<ServiceStatus>>,
+    /// @brief Number of completed `SIGHUP` reloads.
+    pub reloads: AtomicU64,
+    /// @brief Number of completed `SIGUSR1` soft restarts.
+    pub soft_restarts: AtomicU64,
+    /// @brief Epoch seconds of the process start.
+    pub started_epoch: i64,
+}
+
+impl ServiceBoard {
+    /// @brief Build the board in the `Starting` phase with every slot `Reserved`.
+    /// @details Complexity: O(number of slots).
+    /// @param started_epoch Epoch seconds of the process start.
+    /// @return Board with the initial records.
+    pub fn new(started_epoch: i64) -> Self {
+        Self {
+            phase: Mutex::new(ProcessPhase::Starting),
+            states: Mutex::new(Self::initial_states()),
+            reloads: AtomicU64::new(0),
+            soft_restarts: AtomicU64::new(0),
+            started_epoch,
+        }
+    }
+
+    /// @brief Build the initial slot records.
+    /// @details Every slot starts `Reserved` at the process start epoch with
+    ///          its default detail. Complexity: O(number of slots).
+    /// @return Records in registry order.
+    fn initial_states() -> Vec<ServiceStatus> {
+        SlotId::ALL
+            .iter()
+            .map(|slot| ServiceStatus {
+                id: slot.id(),
+                name: slot.name(),
+                state: ServiceState::Reserved,
+                since_epoch: 0,
+                requests: 0,
+                detail: slot.detail().to_owned(),
+            })
+            .collect()
+    }
+
+    /// @brief Publish the process phase.
+    /// @details No-op on a poisoned lock. Complexity: O(1).
+    /// @param phase New phase.
+    pub fn set_phase(&self, phase: ProcessPhase) {
+        if let Ok(mut current) = self.phase.lock() {
+            *current = phase;
+        }
+    }
+
+    /// @brief Read the process phase.
+    /// @details Returns `Stopping` on a poisoned lock. Complexity: O(1).
+    /// @return Current phase.
+    #[must_use]
+    pub fn phase(&self) -> ProcessPhase {
+        self.phase
+            .lock()
+            .map(|phase| *phase)
+            .unwrap_or(ProcessPhase::Stopping)
+    }
+
+    /// @brief Publish the state of one slot.
+    /// @details Stamps the current epoch; the request counter is preserved.
+    ///          No-op on a poisoned lock. Complexity: O(1).
+    /// @param slot Target slot.
+    /// @param state New state.
+    /// @param detail New detail text.
+    pub fn set_state(&self, slot: SlotId, state: ServiceState, detail: &str) {
+        if let Ok(mut states) = self.states.lock() {
+            let record = &mut states[slot.index()];
+            record.state = state;
+            record.since_epoch = version_check::now_epoch();
+            record.detail = detail.to_owned();
+        }
+    }
+
+    /// @brief Count one served request of one slot.
+    /// @details No-op on a poisoned lock. Complexity: O(1).
+    /// @param slot Slot that served the request.
+    pub fn record_request(&self, slot: SlotId) {
+        if let Ok(mut states) = self.states.lock() {
+            states[slot.index()].requests += 1;
+        }
+    }
+
+    /// @brief Count one completed configuration reload.
+    /// @details Complexity: O(1).
+    pub fn record_reload(&self) {
+        self.reloads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// @brief Count one completed soft restart.
+    /// @details Complexity: O(1).
+    pub fn record_soft_restart(&self) {
+        self.soft_restarts.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// @brief Completed configuration reloads.
+    /// @return Reload count.
+    #[must_use]
+    pub fn reloads(&self) -> u64 {
+        self.reloads.load(Ordering::Relaxed)
+    }
+
+    /// @brief Completed soft restarts.
+    /// @return Soft-restart count.
+    #[must_use]
+    pub fn soft_restarts(&self) -> u64 {
+        self.soft_restarts.load(Ordering::Relaxed)
+    }
+
+    /// @brief Copy the status record of every slot.
+    /// @details Returns an empty vector on a poisoned lock. Complexity:
+    ///          O(number of slots).
+    /// @return Records in registry order.
+    #[must_use]
+    pub fn snapshot(&self) -> Vec<ServiceStatus> {
+        self.states
+            .lock()
+            .map(|states| states.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// @brief Cooperative stop flag shared between the supervisor and one runner thread.
+/// @details Clonable; the runner polls `is_stopped` at least once per
+///          second (DES-114). Complexity: O(1) per operation.
+#[derive(Debug, Clone, Default)]
+pub struct StopToken {
+    /// @brief Shared flag.
+    flag: Arc<AtomicBool>,
+}
+
+impl StopToken {
+    /// @brief Build a token that is not stopped.
+    /// @return New token.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// @brief Request the stop.
+    /// @details Idempotent; visible to every clone.
+    pub fn stop(&self) {
+        self.flag.store(true, Ordering::SeqCst);
+    }
+
+    /// @brief Report whether the stop was requested.
+    /// @return `true` after `stop`.
+    #[must_use]
+    pub fn is_stopped(&self) -> bool {
+        self.flag.load(Ordering::SeqCst)
+    }
+}
+
+/// @brief Effective configuration published to every service.
+/// @details Produced by the lifecycle reload pipeline (REQ-058) and read by
+///          the REST service through a `RwLock` handle.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectiveConfig {
+    /// @brief Full-schema configuration projection.
+    pub schema: Value,
+    /// @brief Source file of the projection.
+    pub source_path: PathBuf,
+    /// @brief Epoch seconds of the load.
+    pub loaded_at_epoch: i64,
+}
+
+/// @brief Shared handle of the effective configuration.
+pub type ConfigHandle = Arc<RwLock<EffectiveConfig>>;
+
+/// @brief Error reported by one runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceError {
+    /// @brief The slot is unusable; request the REQ-061 hard restart.
+    Fatal(String),
+    /// @brief The slot failed; keep the remaining slots running (REQ-066).
+    Failure(String),
+}
+
+impl fmt::Display for ServiceError {
+    /// @brief Render the error text.
+    /// @param f Output formatter.
+    /// @return `fmt::Result` of the formatter.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ServiceError::Fatal(text) => write!(f, "fatal: {text}"),
+            ServiceError::Failure(text) => write!(f, "{text}"),
+        }
+    }
+}
+
+/// @brief Per-thread execution context handed to one runner.
+/// @details Carries the slot identity, the stop token polled by the runner,
+///          and the shared records (status board, logger, configuration
+///          handle, system sampler).
+#[derive(Debug, Clone)]
+pub struct ServiceContext {
+    /// @brief Slot executed by the runner.
+    pub slot: SlotId,
+    /// @brief Stop token of the current run.
+    pub stop: StopToken,
+    /// @brief Shared status board.
+    pub board: Arc<ServiceBoard>,
+    /// @brief Shared syslog logger.
+    pub logger: Arc<SyslogLogger>,
+    /// @brief Shared effective configuration.
+    pub configuration: ConfigHandle,
+    /// @brief Shared system metrics sampler.
+    pub metrics: Arc<Mutex<SystemSampler>>,
+}
+
+/// @brief Runner of one registry slot.
+/// @details `run` executes until the stop token is set and returns `Ok(())`;
+///          the same instance is reused by every start, so a soft restart
+///          re-enters `run` with a fresh `ServiceContext`.
+pub trait Service: Send + Sync {
+    /// @brief Execute the runner loop.
+    /// @details MUST poll `context.stop` at least once per second (DES-114)
+    ///          and MUST return promptly once it is set.
+    /// @param context Execution context of the current run, consumed by the runner.
+    /// @return `Ok(())` after a requested stop.
+    /// @exception ServiceError::Fatal When the slot cannot serve (REQ-067).
+    /// @exception ServiceError::Failure On any other failure (REQ-066).
+    fn run(&self, context: ServiceContext) -> Result<(), ServiceError>;
+}
+
+/// @brief Outcome of one `Supervisor::stop_all` execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopOutcome {
+    /// @brief Threads that exited within the grace period.
+    pub joined: usize,
+    /// @brief Slots whose thread was still alive at the deadline.
+    pub timed_out: Vec<SlotId>,
+}
+
+/// @brief Thread of one running slot.
+#[derive(Debug)]
+struct RunningService {
+    /// @brief Stop token handed to the thread.
+    stop: StopToken,
+    /// @brief Join handle of the thread.
+    thread: JoinHandle<()>,
+}
+
+/// @brief Supervisor launching and stopping the registry slots.
+/// @details Owns the runners and the join handles of the current run; the
+///          lifecycle event loop drives `start_all`, `stop_all`, and the
+///          soft restart sequence.
+pub struct Supervisor {
+    /// @brief Shared status board.
+    board: Arc<ServiceBoard>,
+    /// @brief Shared syslog logger.
+    logger: Arc<SyslogLogger>,
+    /// @brief Shared effective configuration.
+    configuration: ConfigHandle,
+    /// @brief Shared system metrics sampler.
+    metrics: Arc<Mutex<SystemSampler>>,
+    /// @brief Runner of every slot in registry order; `None` marks a reserved slot.
+    runners: [Option<Arc<dyn Service>>; 4],
+    /// @brief Running thread of every slot in registry order; `None` when not running.
+    handles: [Option<RunningService>; 4],
+}
+
+impl Supervisor {
+    /// @brief Build a supervisor over the four registry slots.
+    /// @details Complexity: O(number of slots).
+    /// @param board Shared status board.
+    /// @param logger Shared syslog logger.
+    /// @param configuration Shared effective configuration.
+    /// @param metrics Shared system metrics sampler.
+    /// @param runners Runner of every slot in registry order; `None` marks a reserved slot.
+    /// @return Supervisor with no running thread.
+    pub fn new(
+        board: Arc<ServiceBoard>,
+        logger: Arc<SyslogLogger>,
+        configuration: ConfigHandle,
+        metrics: Arc<Mutex<SystemSampler>>,
+        runners: [Option<Arc<dyn Service>>; 4],
+    ) -> Self {
+        Self {
+            board,
+            logger,
+            configuration,
+            metrics,
+            runners,
+            handles: [None, None, None, None],
+        }
+    }
+
+    /// @brief Start every implemented slot.
+    /// @details Reserved slots receive the `Reserved` state; a slot with a
+    ///          runner that is not running spawns one named thread
+    ///          (`eastronsdmmonitor/<id>`) executing `supervise_runner`; a
+    ///          slot already running stays untouched; a spawn failure marks
+    ///          the slot `Failed`. Complexity: O(number of slots).
+    pub fn start_all(&mut self) {
+        for slot in SlotId::ALL {
+            self.start(slot);
+        }
+    }
+
+    /// @brief Start one slot.
+    /// @details Complexity: O(1) plus the thread spawn.
+    /// @param slot Slot to start.
+    fn start(&mut self, slot: SlotId) {
+        let index = slot.index();
+        let Some(runner) = self.runners[index].clone() else {
+            self.board
+                .set_state(slot, ServiceState::Reserved, slot.detail());
+            return;
+        };
+        if self.handles[index].is_some() {
+            return;
+        }
+        let stop = StopToken::new();
+        let context = ServiceContext {
+            slot,
+            stop: stop.clone(),
+            board: Arc::clone(&self.board),
+            logger: Arc::clone(&self.logger),
+            configuration: Arc::clone(&self.configuration),
+            metrics: Arc::clone(&self.metrics),
+        };
+        self.board.set_state(slot, ServiceState::Starting, "");
+        let thread = thread::Builder::new()
+            .name(format!("eastronsdmmonitor/{}", slot.id()))
+            .spawn(move || supervise_runner(runner, context));
+        match thread {
+            Ok(thread) => self.handles[index] = Some(RunningService { stop, thread }),
+            Err(error) => {
+                let detail = format!("cannot spawn the runner thread: {error}");
+                self.board.set_state(slot, ServiceState::Failed, &detail);
+                self.logger
+                    .error(&format!("service {} {detail}", slot.id()));
+            }
+        }
+    }
+
+    /// @brief Stop every running slot within one shared grace period.
+    /// @details Sets every stop token, marks the slots `Stopping`, then joins
+    ///          each thread until the shared deadline; a thread still alive at
+    ///          the deadline is detached and its slot is marked `Failed`.
+    ///          Complexity: O(number of slots) plus the grace period.
+    /// @param grace Maximum total time spent joining.
+    /// @return Number of joined threads and the slots that missed the deadline.
+    pub fn stop_all(&mut self, grace: Duration) -> StopOutcome {
+        let deadline = Instant::now() + grace;
+        for slot in SlotId::ALL {
+            if let Some(running) = &self.handles[slot.index()] {
+                running.stop.stop();
+                self.board
+                    .set_state(slot, ServiceState::Stopping, "stop requested");
+            }
+        }
+        let mut outcome = StopOutcome {
+            joined: 0,
+            timed_out: Vec::new(),
+        };
+        for slot in SlotId::ALL {
+            let Some(running) = self.handles[slot.index()].take() else {
+                continue;
+            };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || !join_within(running.thread, remaining) {
+                outcome.timed_out.push(slot);
+                let detail = format!(
+                    "runner thread did not stop within the {} second grace period",
+                    grace.as_secs()
+                );
+                self.board.set_state(slot, ServiceState::Failed, &detail);
+                self.logger
+                    .error(&format!("service {} {detail}", slot.id()));
+            } else {
+                outcome.joined += 1;
+            }
+        }
+        outcome
+    }
+
+    /// @brief Report whether one slot holds a running thread.
+    /// @details Complexity: O(1).
+    /// @param slot Slot to inspect.
+    /// @return `true` when the slot holds a join handle.
+    #[must_use]
+    pub fn is_running(&self, slot: SlotId) -> bool {
+        self.handles[slot.index()].is_some()
+    }
+}
+
+/// @brief Thread body of one runner.
+/// @details Publishes `Running`, executes `Service::run`, and maps the
+///          outcome onto the board: `Ok` -> `Stopped`; `Failure` -> `Failed`
+///          plus an error log; `Fatal` -> `Failed`, an error log, and a
+///          process-directed `SIGUSR2` (REQ-067). The arming guard
+///          `UnreportedExit` marks `Failed` when the runner panics, because
+///          its drop runs during the unwinding. Complexity: O(runner
+///          lifetime).
+/// @param runner Shared runner of the slot.
+/// @param context Execution context of the current run.
+fn supervise_runner(runner: Arc<dyn Service>, context: ServiceContext) {
+    let slot = context.slot;
+    let board = Arc::clone(&context.board);
+    let logger = Arc::clone(&context.logger);
+    let mut guard = UnreportedExit {
+        board: Arc::clone(&board),
+        logger: Arc::clone(&logger),
+        slot,
+        armed: true,
+    };
+    board.set_state(slot, ServiceState::Running, "");
+    let outcome = runner.run(context);
+    guard.armed = false;
+    match outcome {
+        Ok(()) => board.set_state(slot, ServiceState::Stopped, ""),
+        Err(ServiceError::Failure(text)) => {
+            board.set_state(slot, ServiceState::Failed, &text);
+            logger.error(&format!("service {} failed: {text}", slot.id()));
+        }
+        Err(ServiceError::Fatal(text)) => {
+            board.set_state(slot, ServiceState::Failed, &text);
+            logger.error(&format!(
+                "service {} failed fatally: {text}; requesting a hard restart",
+                slot.id()
+            ));
+            request_hard_restart();
+        }
+    }
+}
+
+/// @brief Arming guard marking a slot `Failed` when its runner never reports.
+/// @details Dropped while `armed` during a panic unwinding.
+#[derive(Debug)]
+struct UnreportedExit {
+    /// @brief Board receiving the `Failed` state.
+    board: Arc<ServiceBoard>,
+    /// @brief Logger receiving the error record.
+    logger: Arc<SyslogLogger>,
+    /// @brief Slot of the runner.
+    slot: SlotId,
+    /// @brief `true` until the runner reported its outcome.
+    armed: bool,
+}
+
+impl Drop for UnreportedExit {
+    /// @brief Publish the panic outcome when the guard is still armed.
+    fn drop(&mut self) {
+        if self.armed {
+            self.board
+                .set_state(self.slot, ServiceState::Failed, "runner panicked");
+            self.logger.error(&format!(
+                "service {} failed: runner panicked",
+                self.slot.id()
+            ));
+        }
+    }
+}
+
+/// @brief Join one thread within a timeout.
+/// @details `JoinHandle` offers no timed join, so a waiter thread joins and
+///          signals completion through a channel; on timeout the waiter
+///          thread stays detached and completes on its own when the
+///          runner exits. Complexity: O(timeout).
+/// @param thread Handle of the runner thread, consumed.
+/// @param timeout Maximum wait.
+/// @return `true` when the thread exited within the timeout.
+fn join_within(thread: JoinHandle<()>, timeout: Duration) -> bool {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = thread.join();
+        let _ = sender.send(());
+    });
+    matches!(receiver.recv_timeout(timeout), Ok(()))
+}
+
+/// @brief Request the hard restart by sending `SIGUSR2` to the own process.
+/// @details The signal is process-directed; only the main thread receives it
+///          because every runner thread blocks the lifecycle set (DES-116),
+///          and it stays pending while the main thread still blocks it.
+#[cfg(unix)]
+fn request_hard_restart() {
+    // SAFETY: `kill` with a positive process identifier sends a signal and has
+    // no memory-safety preconditions.
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGUSR2);
+    }
+}
+
+/// @brief Request the hard restart.
+/// @details Non-UNIX fallback without signal delivery; the failure log
+///          remains the only record.
+#[cfg(not(unix))]
+fn request_hard_restart() {}

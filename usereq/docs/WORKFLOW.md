@@ -1,17 +1,29 @@
 # eastronsdmmonitor Runtime Workflow
 
-Runtime model derived from static analysis of `src/` only. Declaration file
-paths only; no line numbers. Process IDs are stable.
+Runtime model derived from static analysis of `src/` and of the systemd
+unit scripts under `scripts/`. Declaration file paths only; no line
+numbers. Process IDs are stable.
 
 ## Execution Units Index
 
 | ID | Type | Parent process | Role | Entrypoint symbol(s) | Defining file(s) |
 | --- | --- | --- | --- | --- | --- |
-| `PROC:main` | process | none (user shell or `scripts/eastronsdmmonitor.sh`) | CLI application process: gated version check followed by management-command and configuration-CLI dispatch | `main` (binary `eastronsdmmonitor`), `main` (binary `sdm`), both calling `run` | `src/main.rs`, `src/bin/sdm.rs`, `src/lib.rs`, `src/eastronsdmmonitor/core.rs`, `src/eastronsdmmonitor/management.rs`, `src/eastronsdmmonitor/version_check.rs`, `src/eastronsdmmonitor/colors.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/config_render.rs` |
+| `PROC:main` | process | none (user shell, `scripts/eastronsdmmonitor.sh`, or the systemd user manager through `eastronsdmmonitor.service`) | CLI application process: gated version check followed by management-command and configuration-CLI dispatch; with the `service` subcommand word, the long-running service process supervising the runner threads | `main` (binary `eastronsdmmonitor`), `main` (binary `sdm`), both calling `run`; service mode: `run_service` | `src/main.rs`, `src/bin/sdm.rs`, `src/lib.rs`, `src/eastronsdmmonitor/core.rs`, `src/eastronsdmmonitor/management.rs`, `src/eastronsdmmonitor/version_check.rs`, `src/eastronsdmmonitor/colors.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/config_render.rs`, `src/eastronsdmmonitor/service/mod.rs`, `src/eastronsdmmonitor/service/lifecycle.rs`, `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/signal_hub.rs`, `src/eastronsdmmonitor/service/pid_file.rs`, `src/eastronsdmmonitor/service/syslog.rs`, `src/eastronsdmmonitor/service/system_metrics.rs` |
+| `THR:PROC:main#http-server` | thread | `PROC:main` | `http-server` registry slot: HTTP server distributing the embedded status application on `127.0.0.1:18080` until its stop token is set | thread body spawned by `Supervisor::start`, calling `supervise_runner` then `WebApp::run` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/web_app.rs`, `src/eastronsdmmonitor/service/http.rs` |
+| `THR:PROC:main#rest-api` | thread | `PROC:main` | `rest-api` registry slot: REST service serving `/api/status` on `127.0.0.1:18081` and refreshing the `/proc` metrics every second until its stop token is set | thread body spawned by `Supervisor::start`, calling `supervise_runner` then `RestApi::run` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/service/http.rs`, `src/eastronsdmmonitor/service/system_metrics.rs` |
+| `THR:PROC:main#join-waiter` | thread | `PROC:main` | Transient waiter spawned at every soft stop to join one runner thread within the grace period | closure spawned by `join_within` | `src/eastronsdmmonitor/service/supervisor.rs` |
 | `PROC:cargo-manage` | process | `PROC:main` | Transient external `cargo` child process executing the crates.io upgrade, the develop upgrade, or the uninstall (Linux only) | cargo CLI argv from `UPGRADE_COMMAND`, `UPGRADE_FORCE_COMMAND`, `UPGRADE_DEVELOP_COMMAND`, `UPGRADE_DEVELOP_FORCE_COMMAND`, or `UNINSTALL_COMMAND` | `src/eastronsdmmonitor/management.rs`, `src/eastronsdmmonitor/core.rs` |
+| `PROC:systemctl-install` | process | none (user shell) | User-level systemd unit installer: renders and installs `eastronsdmmonitor.service`, then daemon-reloads, enables, restarts, and verifies the unit | `scripts/systemctl_install.sh` (no `src/` code) | `scripts/systemctl_install.sh`, `scripts/eastronsdmmonitor.service` |
+| `PROC:systemctl-uninstall` | process | none (user shell) | User-level systemd unit remover: stops, disables, and removes `eastronsdmmonitor.service`, then daemon-reloads and clears the failed state | `scripts/systemctl_uninstall.sh` (no `src/` code) | `scripts/systemctl_uninstall.sh` |
 
-Threads: `PROC:main` — no explicit threads detected. `PROC:cargo-manage` —
-external toolchain process, no threads declared under `src/`.
+Threads: `PROC:main` — CLI mode spawns no thread; `service` mode spawns
+`THR:PROC:main#http-server` and `THR:PROC:main#rest-api` through
+`Supervisor::start_all` and the transient `THR:PROC:main#join-waiter`
+threads through `join_within` at every soft stop; the registry slots
+`data-capture-monitoring` and `alerting` hold no thread (reserved slots).
+`PROC:cargo-manage` — external toolchain process, no threads declared under
+`src/`. `PROC:systemctl-install` and `PROC:systemctl-uninstall` — Bash
+scripts with no `src/` code and no threads.
 
 ## Execution Units
 
@@ -28,8 +40,12 @@ external toolchain process, no threads declared under `src/`.
   executes before argument parsing unless the configuration switch
   `version_check:disable-version-check` equals `yes` (`--ver` and
   `--version` run the dual-source report instead, independent of the
-  switch and of the gate); then the help screen, the version report,
-  `--upgrade` with the `--dev`/`--develop` and `--force` modifiers,
+  switch and of the gate); the single subcommand word `service` then
+  enters the long-running service mode (`run_service`: PID file lock,
+  signal hub, configuration load, runner-thread start, lifecycle event
+  loop over `SIGHUP`, `SIGUSR1`, `SIGUSR2`, `SIGTERM`, and `SIGINT`, soft
+  stop of every runner thread, exit status `0`, `2`, or `3`); otherwise
+  the help screen, the version report, `--upgrade` with the `--dev`/`--develop` and `--force` modifiers,
   `--uninstall`, or one of the configuration commands is handled; the
   process terminates with the dispatch exit code. An I/O failure of a
   writer prints `Error: <cause>` on stderr and yields exit code `1`.
@@ -114,6 +130,66 @@ external toolchain process, no threads declared under `src/`.
                 - `version_check::civil_from_days(days)` [`src/eastronsdmmonitor/version_check.rs`]
             - `config::json_document(value)` [`src/eastronsdmmonitor/config.rs`]
               - `config::write_json(value, text)` [`src/eastronsdmmonitor/config.rs`]
+      - `service::is_service_invocation(args)`: `true` when the argument vector is exactly `[`service`]`; the branch runs only after the gated check [`src/eastronsdmmonitor/service/lifecycle.rs`]
+      - `service::run_service()`: service-mode process entry; returns the process exit status [`src/eastronsdmmonitor/service/lifecycle.rs`]
+        - `SyslogLogger::open(PROGRAM_NAME)`: `openlog` with `LOG_PID` and `LOG_DAEMON` (external boundary: `libc::openlog`) [`src/eastronsdmmonitor/service/syslog.rs`]
+          - `stderr_is_terminal()`: `isatty(STDERR_FILENO)` decides the stderr echo [`src/eastronsdmmonitor/service/syslog.rs`]
+        - `supervise(logger)`: Linux lifecycle; non-Linux platforms log and return exit status `1` [`src/eastronsdmmonitor/service/lifecycle.rs`]
+          - `version_check::now_epoch()`: process start epoch [`src/eastronsdmmonitor/version_check.rs`]
+          - `SignalHub::install()`: self-pipe plus handlers for `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGUSR1`, `SIGUSR2`; `SIGPIPE` ignored [`src/eastronsdmmonitor/service/signal_hub.rs`]
+            - `SignalHub::configure()`: `FD_CLOEXEC` on both ends and `sigaction` per lifecycle signal [`src/eastronsdmmonitor/service/signal_hub.rs`]
+              - `forward_signal(signal)`: handler writing the signal number into the pipe (runs on the main thread only) [`src/eastronsdmmonitor/service/signal_hub.rs`]
+            - `SignalHub::restore_defaults()`: only on a partial installation failure [`src/eastronsdmmonitor/service/signal_hub.rs`]
+          - `SignalHub::block_lifecycle_signals()`: blocks the lifecycle set before any thread spawns [`src/eastronsdmmonitor/service/signal_hub.rs`]
+            - `change_mask(how)`: `pthread_sigmask` with the lifecycle set [`src/eastronsdmmonitor/service/signal_hub.rs`]
+          - `pid_file::default_pid_file_path()`: `$XDG_RUNTIME_DIR/eastronsdmmonitor.pid`, else `$HOME/.cache/eastronsdmmonitor/eastronsdmmonitor.pid` [`src/eastronsdmmonitor/service/pid_file.rs`]
+            - `version_check::cache_path(home)`: cache directory of the fallback location [`src/eastronsdmmonitor/version_check.rs`]
+          - `PidFile::acquire(path)`: exclusive `flock`, truncate, `pid` line, fsync; `AlreadyRunning` yields exit status `2` [`src/eastronsdmmonitor/service/pid_file.rs`]
+            - `lock_exclusive(file, path)`: `flock(LOCK_EX | LOCK_NB)` [`src/eastronsdmmonitor/service/pid_file.rs`]
+              - `read_pid(file)`: PID of the holder, only on lock contention [`src/eastronsdmmonitor/service/pid_file.rs`]
+          - `PidFile::recorded_pid()`: read-back of the written PID for the start log [`src/eastronsdmmonitor/service/pid_file.rs`]
+            - `read_pid(file)` [`src/eastronsdmmonitor/service/pid_file.rs`]
+          - `run_until_signal(hub, logger, pid_path, recorded_pid, started_epoch)`: configuration, board, supervisor, start, event loop, stop [`src/eastronsdmmonitor/service/lifecycle.rs`]
+            - `load_effective_configuration(logger)`: absent file -> `config::default_config`; present file -> read, validate, project [`src/eastronsdmmonitor/service/lifecycle.rs`]
+              - `config::config_path(home)` [`src/eastronsdmmonitor/config.rs`]
+              - `config::read_payload(path)` [`src/eastronsdmmonitor/config.rs`]
+              - `config::validate_config(payload)` [`src/eastronsdmmonitor/config.rs`]
+              - `config::effective_config(payload)` [`src/eastronsdmmonitor/config.rs`]
+              - `version_check::now_epoch()` [`src/eastronsdmmonitor/version_check.rs`]
+            - `ServiceBoard::new(started_epoch)`: status record of the four registry slots [`src/eastronsdmmonitor/service/supervisor.rs`]
+              - `ServiceBoard::initial_states()`: every slot `Reserved` in registry order [`src/eastronsdmmonitor/service/supervisor.rs`]
+            - `SystemSampler::new()`: first `/proc` sample [`src/eastronsdmmonitor/service/system_metrics.rs`]
+              - `SystemSampler::refresh()` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+            - `runners()`: `WebApp::new()` for `http-server`, `RestApi::new()` for `rest-api`, `None` for `data-capture-monitoring` and `alerting` [`src/eastronsdmmonitor/service/lifecycle.rs`]
+              - `WebApp::new()` [`src/eastronsdmmonitor/service/web_app.rs`]
+              - `RestApi::new()` [`src/eastronsdmmonitor/service/rest_api.rs`]
+            - `Supervisor::new(board, logger, configuration, metrics, runners)` [`src/eastronsdmmonitor/service/supervisor.rs`]
+            - `Supervisor::start_all()`: one thread per implemented slot, in registry order [`src/eastronsdmmonitor/service/supervisor.rs`]
+              - `Supervisor::start(slot)`: reserved slots -> `Reserved`; implemented slots -> `Starting` then thread spawn (external boundary: `std::thread::Builder::spawn` running `supervise_runner`) [`src/eastronsdmmonitor/service/supervisor.rs`]
+                - `ServiceBoard::set_state(slot, Starting or Reserved, detail)` [`src/eastronsdmmonitor/service/supervisor.rs`]
+            - `ServiceBoard::set_phase(Running)`: process phase published before the signals are unblocked [`src/eastronsdmmonitor/service/supervisor.rs`]
+            - `SignalHub::unblock_lifecycle_signals()`: main-thread delivery of the lifecycle signals [`src/eastronsdmmonitor/service/signal_hub.rs`]
+              - `change_mask(how)` [`src/eastronsdmmonitor/service/signal_hub.rs`]
+            - `SyslogLogger::notice(message)`: start record [`src/eastronsdmmonitor/service/syslog.rs`]
+              - `SyslogLogger::log(level, message)`: `syslog(priority, "%s", message)` (external boundary: `libc::syslog`) [`src/eastronsdmmonitor/service/syslog.rs`]
+            - `event_loop(hub, logger, board, configuration, supervisor)`: blocks on `SignalHub::wait` and dispatches one event per iteration [`src/eastronsdmmonitor/service/lifecycle.rs`]
+              - `SignalHub::wait()`: blocking one-byte read of the self-pipe [`src/eastronsdmmonitor/service/signal_hub.rs`]
+                - `SignalHub::map(signal)`: `SIGHUP` -> `Reload`, `SIGUSR1` -> `SoftRestart`, `SIGUSR2` -> `HardRestart`, else `Terminate` [`src/eastronsdmmonitor/service/signal_hub.rs`]
+              - on `Terminate`: `ServiceBoard::set_phase(Stopping)`, then `SyslogLogger::notice(message)` [`src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/syslog.rs`]
+              - on `Reload`: `ServiceBoard::set_phase(Reloading)`, `reload_configuration(configuration, logger)`, `ServiceBoard::record_reload()`, `ServiceBoard::set_phase(Running)` [`src/eastronsdmmonitor/service/lifecycle.rs`, `src/eastronsdmmonitor/service/supervisor.rs`]
+                - `load_effective_configuration(logger)`: re-read of the configuration file; an invalid file keeps the previous value and logs an error [`src/eastronsdmmonitor/service/lifecycle.rs`]
+                - `SyslogLogger::notice(message)` or `SyslogLogger::error(message)` [`src/eastronsdmmonitor/service/syslog.rs`]
+              - on `SoftRestart`: `ServiceBoard::set_phase(SoftRestart)`, `Supervisor::stop_all(SHUTDOWN_GRACE)`, `Supervisor::start_all()`, `ServiceBoard::record_soft_restart()`, `ServiceBoard::set_phase(Running)` [`src/eastronsdmmonitor/service/lifecycle.rs`, `src/eastronsdmmonitor/service/supervisor.rs`]
+              - on `HardRestart`: `ServiceBoard::set_phase(HardRestart)`; the loop returns exit status `3` [`src/eastronsdmmonitor/service/lifecycle.rs`, `src/eastronsdmmonitor/service/supervisor.rs`]
+            - `Supervisor::stop_all(SHUTDOWN_GRACE)`: stop tokens, `Stopping` state, bounded join of every runner thread [`src/eastronsdmmonitor/service/supervisor.rs`]
+              - `ServiceBoard::set_state(slot, Stopping or Failed, detail)` [`src/eastronsdmmonitor/service/supervisor.rs`]
+              - `join_within(thread, timeout)`: waiter thread plus `recv_timeout` (external boundary: `std::thread::spawn`, `mpsc::Receiver::recv_timeout`) [`src/eastronsdmmonitor/service/supervisor.rs`]
+              - `SyslogLogger::error(message)`: only for a thread that missed the deadline [`src/eastronsdmmonitor/service/syslog.rs`]
+            - `SyslogLogger::notice(message)` or `SyslogLogger::error(message)`: stop record [`src/eastronsdmmonitor/service/syslog.rs`]
+          - `PidFile::drop()`: removes the PID file; the descriptor closes next, releasing the `flock` [`src/eastronsdmmonitor/service/pid_file.rs`]
+        - `SyslogLogger::notice(message)`: exit-status record [`src/eastronsdmmonitor/service/syslog.rs`]
+          - `exit_label(exit)`: text of the exit status [`src/eastronsdmmonitor/service/lifecycle.rs`]
+        - `SyslogLogger::drop()`: `closelog` (external boundary: `libc::closelog`) [`src/eastronsdmmonitor/service/syslog.rs`]
       - `management::cmd_upgrade(runtime, develop, force, out, err)`: `--upgrade` variants (REQ-003, REQ-004, REQ-032 to REQ-038) [`src/eastronsdmmonitor/management.rs`]
         - `management::upgrade_command(develop, force)`: exact argv selection [`src/eastronsdmmonitor/management.rs`]
         - `management::run_management_command(runtime, "--upgrade", command, out, err)`: platform gate [`src/eastronsdmmonitor/management.rs`]
@@ -263,12 +339,162 @@ external toolchain process, no threads declared under `src/`.
     `sdm::main` (scaffold dispatcher placeholder returning `0`)
     is compiled into the library crate and is callable only by library
     consumers [`src/lib.rs`, `src/sdm/main.rs`, `src/sdm/core.rs`].
-- External Boundaries: process arguments and `$HOME` environment variable
-  (`std::env`), wall clock (`std::time::SystemTime`), compile-time platform
-  token (`std::env::consts::OS`), stdout and stderr writers, cache and
-  configuration files under `$HOME`, HTTPS client (`ureq`, rustls
-  transport, Mozilla root store), child-process spawn
-  (`std::process::Command`), process exit (`std::process::exit`).
+- External Boundaries: process arguments and `$HOME`, `$XDG_RUNTIME_DIR`
+  environment variables (`std::env`), wall clock (`std::time::SystemTime`),
+  compile-time platform token (`std::env::consts::OS`), stdout and stderr
+  writers, cache and configuration files under `$HOME`, HTTPS client
+  (`ureq`, rustls transport, Mozilla root store), child-process spawn
+  (`std::process::Command`), process exit (`std::process::exit`);
+  service mode adds POSIX signals and `pthread_sigmask` through the
+  self-pipe (`libc::pipe`, `sigaction`, `read`), the PID file with
+  `libc::flock`, syslog (`libc::openlog`, `syslog`, `closelog` writing to
+  `/dev/log`), thread spawn (`std::thread::Builder::spawn`), and the
+  process-directed `libc::kill(getpid(), SIGUSR2)`.
+
+### THR:PROC:main#http-server
+
+- Entrypoint(s): thread body spawned by `Supervisor::start` for the
+  `http-server` slot (`src/eastronsdmmonitor/service/supervisor.rs`), named
+  `eastronsdmmonitor/http-server`, running `supervise_runner` with the
+  `WebApp` runner.
+- Lifecycle/trigger: starts at every `Supervisor::start_all` (service start
+  and `SIGUSR1` soft restart); binds `127.0.0.1:18080`, serves one
+  connection at a time until the stop token is set, and exits so the main
+  thread joins it; the lifecycle signal set stays blocked on this thread
+  (DES-116). A bind failure is fatal: the slot is marked `failed` and the
+  process-directed `SIGUSR2` requests the hard restart.
+- Internal Call-Trace Tree (internal functions only, call order):
+  - `supervise_runner(runner, context)`: thread body; publishes the slot state around the runner call [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - `ServiceBoard::set_state(slot, Running, "")`: slot reported running [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - `WebApp::run(context)`: HTTP server loop of the status application [`src/eastronsdmmonitor/service/web_app.rs`]
+      - external boundary: `std::net::TcpListener::bind` on `HTTP_LISTEN_ENDPOINT`
+      - `http::serve(listener, handler, hooks)`: accept loop polling the stop token every 100 ms [`src/eastronsdmmonitor/service/http.rs`]
+        - `StopToken::is_stopped()`: cooperative stop check at every poll [`src/eastronsdmmonitor/service/supervisor.rs`]
+        - `ServiceBoard::record_request(slot)`: one served connection counted (`on_request` hook) [`src/eastronsdmmonitor/service/supervisor.rs`]
+        - `http::handle_connection(stream, handler, cross_origin)`: one accepted connection [`src/eastronsdmmonitor/service/http.rs`]
+          - `http::read_request_head(reader)`: bounded read of the request head [`src/eastronsdmmonitor/service/http.rs`]
+          - `http::parse_request(head)`: strict request line and header parsing [`src/eastronsdmmonitor/service/http.rs`]
+          - `http::route(request, handler, cross_origin)`: `GET`/`HEAD` to the handler, `OPTIONS` -> `204`, other methods -> `405` [`src/eastronsdmmonitor/service/http.rs`]
+            - `WebHandler::handle(request)`: `/` and `/index.html` -> embedded HTML, `/app.js` -> embedded JavaScript with the REST port, other paths -> `404` [`src/eastronsdmmonitor/service/web_app.rs`]
+              - `Response::ok(content_type, body)` [`src/eastronsdmmonitor/service/http.rs`]
+              - `Response::not_found()` [`src/eastronsdmmonitor/service/http.rs`]
+            - `Response::options()` [`src/eastronsdmmonitor/service/http.rs`]
+            - `Response::method_not_allowed()` [`src/eastronsdmmonitor/service/http.rs`]
+          - `Response::bad_request()`: malformed head [`src/eastronsdmmonitor/service/http.rs`]
+          - `http::write_response(stream, response, include_body)`: status line, headers, body, close [`src/eastronsdmmonitor/service/http.rs`]
+    - on `Ok`: `ServiceBoard::set_state(slot, Stopped, "")` [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - on `ServiceError::Failure`: `ServiceBoard::set_state(slot, Failed, text)` and `SyslogLogger::error(message)` [`src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/syslog.rs`]
+      - `SyslogLogger::log(level, message)` [`src/eastronsdmmonitor/service/syslog.rs`]
+    - on `ServiceError::Fatal`: `ServiceBoard::set_state(slot, Failed, text)`, `SyslogLogger::error(message)`, then `request_hard_restart()` (`libc::kill`, process-directed `SIGUSR2`) [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - on a runner panic: `UnreportedExit::drop()` marks the slot `failed` and logs [`src/eastronsdmmonitor/service/supervisor.rs`]
+      - `ServiceBoard::set_state(slot, Failed, "runner panicked")` [`src/eastronsdmmonitor/service/supervisor.rs`]
+      - `SyslogLogger::error(message)` [`src/eastronsdmmonitor/service/syslog.rs`]
+- External Boundaries: TCP listener on `127.0.0.1:18080`, `read`/`write`
+  timeouts of each connection, embedded assets compiled with `include_str!`.
+
+### THR:PROC:main#rest-api
+
+- Entrypoint(s): thread body spawned by `Supervisor::start` for the
+  `rest-api` slot (`src/eastronsdmmonitor/service/supervisor.rs`), named
+  `eastronsdmmonitor/rest-api`, running `supervise_runner` with the
+  `RestApi` runner.
+- Lifecycle/trigger: starts at every `Supervisor::start_all`; binds
+  `127.0.0.1:18081`, refreshes the system metrics once per second while
+  idle, serves `/api/status` with CORS headers until the stop token is
+  set, and exits so the main thread joins it; a bind failure is fatal
+  exactly as for the HTTP server slot.
+- Internal Call-Trace Tree (internal functions only, call order):
+  - `supervise_runner(runner, context)`: thread body [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - `ServiceBoard::set_state(slot, Running, "")` [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - `RestApi::run(context)`: REST service loop [`src/eastronsdmmonitor/service/rest_api.rs`]
+      - external boundary: `std::net::TcpListener::bind` on `REST_LISTEN_ENDPOINT`
+      - `http::serve(listener, handler, hooks)`: accept loop with the one-second tick [`src/eastronsdmmonitor/service/http.rs`]
+        - `StopToken::is_stopped()` [`src/eastronsdmmonitor/service/supervisor.rs`]
+        - `ServiceBoard::record_request(slot)` (`on_request` hook) [`src/eastronsdmmonitor/service/supervisor.rs`]
+        - `SystemSampler::refresh()` (`on_tick` hook): `/proc/stat`, `/proc/loadavg`, `/proc/meminfo` sample [`src/eastronsdmmonitor/service/system_metrics.rs`]
+          - `read_cpu_times()` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+          - `read_load_average()` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+          - `read_memory()` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+            - `memory_field(text, name)` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+          - `cpu_usage_percent(previous, current)` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+          - `cpu_count()` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+          - `version_check::now_epoch()` [`src/eastronsdmmonitor/version_check.rs`]
+        - `SystemSampler::record_failure(error)`: failed sample recorded without altering the published metrics [`src/eastronsdmmonitor/service/system_metrics.rs`]
+        - `http::handle_connection(stream, handler, cross_origin)` [`src/eastronsdmmonitor/service/http.rs`]
+          - `http::read_request_head(reader)` [`src/eastronsdmmonitor/service/http.rs`]
+          - `http::parse_request(head)` [`src/eastronsdmmonitor/service/http.rs`]
+          - `http::route(request, handler, cross_origin)` [`src/eastronsdmmonitor/service/http.rs`]
+            - `RestHandler::handle(request)`: `/api/status` -> JSON document, other paths -> `404`; every response carries the CORS header [`src/eastronsdmmonitor/service/rest_api.rs`]
+              - `RestHandler::status_document()`: `application`, `threads`, `time`, `system` [`src/eastronsdmmonitor/service/rest_api.rs`]
+                - `RestHandler::application_document()`: name, version, pid, phase, start, uptime, counters, effective configuration [`src/eastronsdmmonitor/service/rest_api.rs`]
+                  - `ServiceBoard::phase()` [`src/eastronsdmmonitor/service/supervisor.rs`]
+                  - `version_check::now_epoch()` [`src/eastronsdmmonitor/version_check.rs`]
+                  - `version_check::human_timestamp(epoch)` [`src/eastronsdmmonitor/version_check.rs`]
+                    - `version_check::civil_from_days(days)` [`src/eastronsdmmonitor/version_check.rs`]
+                  - `ServiceBoard::reloads()` [`src/eastronsdmmonitor/service/supervisor.rs`]
+                  - `ServiceBoard::soft_restarts()` [`src/eastronsdmmonitor/service/supervisor.rs`]
+                - `RestHandler::threads_document()`: one entry per registry slot [`src/eastronsdmmonitor/service/rest_api.rs`]
+                  - `ServiceBoard::snapshot()` [`src/eastronsdmmonitor/service/supervisor.rs`]
+                  - `version_check::human_timestamp(epoch)` [`src/eastronsdmmonitor/version_check.rs`]
+                    - `version_check::civil_from_days(days)` [`src/eastronsdmmonitor/version_check.rs`]
+                - `RestHandler::time_document()` [`src/eastronsdmmonitor/service/rest_api.rs`]
+                  - `version_check::now_epoch()` [`src/eastronsdmmonitor/version_check.rs`]
+                  - `version_check::human_timestamp(epoch)` [`src/eastronsdmmonitor/version_check.rs`]
+                    - `version_check::civil_from_days(days)` [`src/eastronsdmmonitor/version_check.rs`]
+                - `RestHandler::system_document()`: latest CPU, load, and memory sample or `null` [`src/eastronsdmmonitor/service/rest_api.rs`]
+                  - `SystemSampler::metrics()` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+                  - `SystemSampler::last_error()` [`src/eastronsdmmonitor/service/system_metrics.rs`]
+                  - `version_check::human_timestamp(epoch)` [`src/eastronsdmmonitor/version_check.rs`]
+                    - `version_check::civil_from_days(days)` [`src/eastronsdmmonitor/version_check.rs`]
+              - `Response::json(value)` [`src/eastronsdmmonitor/service/http.rs`]
+                - `config::json_document(value)`: compact JSON serialization [`src/eastronsdmmonitor/config.rs`]
+                  - `config::write_json(value, text)` [`src/eastronsdmmonitor/config.rs`]
+              - `Response::not_found()` [`src/eastronsdmmonitor/service/http.rs`]
+            - `Response::options()` [`src/eastronsdmmonitor/service/http.rs`]
+            - `Response::method_not_allowed()` [`src/eastronsdmmonitor/service/http.rs`]
+          - `Response::bad_request()` [`src/eastronsdmmonitor/service/http.rs`]
+          - `http::write_response(stream, response, include_body)` [`src/eastronsdmmonitor/service/http.rs`]
+    - `ServiceBoard::set_state(slot, Stopped or Failed, detail)` on the runner outcome, as for the HTTP server slot [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - `SyslogLogger::error(message)` and `request_hard_restart()` on `ServiceError::Fatal` [`src/eastronsdmmonitor/service/syslog.rs`, `src/eastronsdmmonitor/service/supervisor.rs`]
+    - `UnreportedExit::drop()` on a runner panic [`src/eastronsdmmonitor/service/supervisor.rs`]
+- External Boundaries: TCP listener on `127.0.0.1:18081`, kernel files
+  `/proc/stat`, `/proc/loadavg`, `/proc/meminfo`, `std::thread::available_parallelism`.
+
+### THR:PROC:main#join-waiter
+
+- Entrypoint(s): closure spawned by `join_within` (`src/eastronsdmmonitor/service/supervisor.rs`)
+  once per running slot at every `Supervisor::stop_all`.
+- Lifecycle/trigger: joins the runner thread and signals the main thread
+  through a channel; when the runner outlives the grace period the waiter
+  stays detached and completes on its own when the runner exits.
+- Internal Call-Trace Tree: none (closure body: `JoinHandle::join`,
+  `Sender::send`; both external boundaries).
+- External Boundaries: `std::thread::JoinHandle::join`, `std::sync::mpsc`.
+
+### PROC:systemctl-install
+
+- Entrypoint(s): `scripts/systemctl_install.sh [binary path]`, executed by
+  the user (no `src/` code).
+- Lifecycle/trigger: validates `systemctl` and the user manager, resolves
+  the binary (argument, `PATH`, `$HOME/.cargo/bin`), renders
+  `scripts/eastronsdmmonitor.service` into `$HOME/.config/systemd/user/`,
+  then runs `systemctl --user daemon-reload`, `enable`, `restart`,
+  `is-active`, and `status`; prints the linger hint and the lifecycle
+  commands.
+- Internal Call-Trace Tree: none under `src/`.
+- External Boundaries: `systemctl --user`, `loginctl`, `readlink`, `install`,
+  `mktemp`, the user unit directory.
+
+### PROC:systemctl-uninstall
+
+- Entrypoint(s): `scripts/systemctl_uninstall.sh`, executed by the user
+  (no `src/` code).
+- Lifecycle/trigger: validates `systemctl` and the user manager, then
+  `systemctl --user stop` when active, `disable` when enabled, unit file
+  removal, `daemon-reload`, `reset-failed` when failed; an absent unit is
+  a no-op.
+- Internal Call-Trace Tree: none under `src/`.
+- External Boundaries: `systemctl --user`, the user unit directory.
 
 ### PROC:cargo-manage
 
@@ -306,4 +532,17 @@ external toolchain process, no threads declared under `src/`.
 | 8 | `PROC:main` -> stdout | locked `std::io::Stdout` writer, optionally with ANSI SGR prefixes (bright green 92, bright red 91) and reset | console stdout | help screen (REQ-001); three-row aligned version report (REQ-027); availability and failure notifications (REQ-012, REQ-014); non-Linux warning plus manual command (REQ-004, REQ-006); one compact JSON document for `--get` (REQ-016); box-drawing trees for `--print` and `--info` (REQ-019, REQ-020); raw file bytes for `--print-raw` (REQ-021) | `src/eastronsdmmonitor/core.rs`, `src/eastronsdmmonitor/management.rs`, `src/eastronsdmmonitor/version_check.rs`, `src/eastronsdmmonitor/colors.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/config_render.rs` |
 | 9 | `PROC:main` -> stderr | locked `std::io::Stderr` writer | console stderr | `Error: <diagnostic>` configuration diagnostics with exit status 1 (REQ-023); spawn failure diagnostic; writer failure diagnostic | `src/eastronsdmmonitor/core.rs`, `src/eastronsdmmonitor/management.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/config_render.rs` |
 | 10 | `PROC:main` -> `PROC:cargo-manage` | child-process spawn through `std::process::Command::status`, standard streams inherited | `cargo` executable resolved on `PATH` | argv `UPGRADE_COMMAND`, `UPGRADE_FORCE_COMMAND`, `UPGRADE_DEVELOP_COMMAND`, `UPGRADE_DEVELOP_FORCE_COMMAND`, or `UNINSTALL_COMMAND`; child exit code returned to `PROC:main` (REQ-003, REQ-005, REQ-032, REQ-034, REQ-035, REQ-036) | `src/eastronsdmmonitor/management.rs`, `src/eastronsdmmonitor/core.rs` |
-| 11 | `PROC:main` -> process termination | `std::process::exit` | operating system process exit | dispatch exit code (`0`, child exit code, or `1`) | `src/main.rs`, `src/bin/sdm.rs`, `src/eastronsdmmonitor/core.rs` |
+| 11 | `PROC:main` -> process termination | `std::process::exit` | operating system process exit | dispatch exit code (`0`, child exit code, or `1`); service-mode exit status `0` (clean stop), `1` (initialization failure), `2` (PID file lock held), `3` (hard restart requested) | `src/main.rs`, `src/bin/sdm.rs`, `src/eastronsdmmonitor/core.rs`, `src/eastronsdmmonitor/service/lifecycle.rs` |
+| 12 | systemd user manager -> `PROC:main` | unit `ExecStart=<binary> service`; `ExecReload=/bin/kill -s HUP $MAINPID`; `KillSignal=SIGTERM`; `systemctl --user kill --signal=SIGUSR1|SIGUSR2` | `eastronsdmmonitor.service` installed at `$HOME/.config/systemd/user/` | process start with the `service` subcommand word; `SIGHUP` (reload), `SIGTERM` (stop), `SIGUSR1` (soft restart), `SIGUSR2` (hard restart) | `scripts/eastronsdmmonitor.service`, `src/eastronsdmmonitor/service/signal_hub.rs`, `src/eastronsdmmonitor/service/lifecycle.rs` |
+| 13 | signal handlers -> `PROC:main` (main thread) | self-pipe written by `forward_signal`, read by `SignalHub::wait` | pipe owned by `SignalHub` | one byte holding the signal number, mapped to `SignalEvent` (`Terminate`, `Reload`, `SoftRestart`, `HardRestart`) | `src/eastronsdmmonitor/service/signal_hub.rs` |
+| 14 | `PROC:main` -> `PROC:main` (self) | process-directed `libc::kill(getpid(), SIGUSR2)` after a fatal runner error | lifecycle signal set | `SIGUSR2`, delivered to the main thread because runner threads block the set | `src/eastronsdmmonitor/service/supervisor.rs` |
+| 15 | `PROC:main` -> `THR:PROC:main#http-server`, `THR:PROC:main#rest-api` | `ServiceContext` moved into the thread body at spawn; `StopToken::stop` at every soft stop | thread spawn through `std::thread::Builder::spawn` | slot identity, stop token, shared board, logger, configuration handle, metrics sampler; stop flag `AtomicBool` | `src/eastronsdmmonitor/service/supervisor.rs` |
+| 16 | `THR:PROC:main#http-server`, `THR:PROC:main#rest-api` -> `PROC:main` | `ServiceBoard` mutex records and atomic counters; `JoinHandle` join through `THR:PROC:main#join-waiter` | shared `ServiceBoard`; `mpsc` channel of `join_within` | slot state (`reserved`, `starting`, `running`, `stopping`, `stopped`, `failed`), epoch of the change, served-request count, detail or error text; reload and soft-restart counters | `src/eastronsdmmonitor/service/supervisor.rs` |
+| 17 | `PROC:main`, runner threads -> syslog | `libc::openlog`, `libc::syslog(priority, "%s", message)`, `libc::closelog` | `/dev/log` (systemd journal) | lifecycle records at `LOG_DAEMON` severity `LOG_INFO` or higher: start, reload, soft restart, hard restart, stop, runner failure | `src/eastronsdmmonitor/service/syslog.rs`, `src/eastronsdmmonitor/service/lifecycle.rs`, `src/eastronsdmmonitor/service/supervisor.rs` |
+| 18 | `PROC:main` -> filesystem (PID file) | create, exclusive `flock(LOCK_EX | LOCK_NB)`, truncate, write, fsync, remove on drop | `$XDG_RUNTIME_DIR/eastronsdmmonitor.pid`, else `$HOME/.cache/eastronsdmmonitor/eastronsdmmonitor.pid` | decimal process identifier followed by a newline; lock contention yields exit status `2` | `src/eastronsdmmonitor/service/pid_file.rs`, `src/eastronsdmmonitor/service/lifecycle.rs` |
+| 19 | `PROC:main` -> filesystem (configuration reload) | JSON read through the strict loader on every `SIGHUP` | `$HOME/.config/eastronsdmmonitor/config.json` | validated full-schema projection published to the services through the `RwLock` handle; an invalid file keeps the previous value | `src/eastronsdmmonitor/service/lifecycle.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/service/supervisor.rs` |
+| 20 | `THR:PROC:main#rest-api` -> kernel accounting files | `std::fs::read_to_string` once per idle second | `/proc/stat`, `/proc/loadavg`, `/proc/meminfo` | CPU counters (first eight fields), load averages, `MemTotal` and `MemAvailable` in kibibytes | `src/eastronsdmmonitor/service/system_metrics.rs` |
+| 21 | web browser -> `THR:PROC:main#http-server` | HTTP/1.1 `GET`/`HEAD` over TCP, one request per connection (`Connection: close`) | `http://127.0.0.1:18080/`, `/index.html`, `/app.js` | `index.html` (`text/html; charset=utf-8`) and `app.js` (`application/javascript; charset=utf-8`, REST port substituted); `404` elsewhere, `405` for other methods | `src/eastronsdmmonitor/service/web_app.rs`, `src/eastronsdmmonitor/service/http.rs`, `src/eastronsdmmonitor/service/web/index.html`, `src/eastronsdmmonitor/service/web/app.js` |
+| 22 | status application (browser) -> `THR:PROC:main#rest-api` | cross-origin `fetch` of `GET /api/status` every two seconds; `Access-Control-Allow-Origin: *` on every response | `http://<host>:18081/api/status` | JSON document with members `application`, `threads`, `time`, `system` (DES-124) | `src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/service/web/app.js`, `src/eastronsdmmonitor/service/http.rs` |
+| 23 | `PROC:systemctl-install` -> systemd user manager | `systemctl --user show-environment`, `daemon-reload`, `enable`, `restart`, `is-active`, `status`; unit file installed with mode 0644 | `$HOME/.config/systemd/user/eastronsdmmonitor.service` rendered from `scripts/eastronsdmmonitor.service` | unit text with `ExecStart=<absolute binary path> service`; activation result printed to the user | `scripts/systemctl_install.sh`, `scripts/eastronsdmmonitor.service` |
+| 24 | `PROC:systemctl-uninstall` -> systemd user manager | `systemctl --user is-active`, `stop`, `is-enabled`, `disable`, `daemon-reload`, `is-failed`, `reset-failed`; unit file removal | `$HOME/.config/systemd/user/eastronsdmmonitor.service` | removal of the installed unit; absent or inactive unit reported as a no-op | `scripts/systemctl_uninstall.sh` |

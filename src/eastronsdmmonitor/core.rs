@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use super::management::PROGRAM_NAME;
+use super::service;
 use super::version_check::{CheckEnv, FetchError, FetchTarget, HttpTransport, Transport};
 use super::{config, config_render, management, version_check};
 
@@ -222,7 +223,9 @@ fn check_environment<'a>(transport: &'a mut RuntimeTransport<'a>) -> CheckEnv<'a
 ///          `version_check:disable-version-check` is enabled (REQ-043) and
 ///          always restored when the configuration is unreadable or missing
 ///          (REQ-044); `--ver` and `--version` bypass both the gate and the
-///          switch (REQ-045, A-06). Existing management dispatch and
+///          switch (REQ-045, A-06). After the check, the single subcommand
+///          word `service` enters the long-running service mode (REQ-054)
+///          before any other routing. Existing management dispatch and
 ///          observable behavior are unchanged by the configuration branches
 ///          (REQ-016 to REQ-021). Complexity: O(argument count) plus the
 ///          cost of the selected handler.
@@ -235,7 +238,7 @@ fn check_environment<'a>(transport: &'a mut RuntimeTransport<'a>) -> CheckEnv<'a
 ///         `--upgrade` or `--uninstall`, or `1` for configuration CLI
 ///         failures (REQ-023).
 /// @exception io::Error When a writer fails.
-/// @satisfies REQ-001 REQ-002 REQ-007 REQ-016 REQ-017 REQ-018 REQ-019 REQ-020 REQ-021 REQ-027 REQ-028 REQ-029 REQ-030 REQ-031 REQ-032 REQ-033 REQ-034 REQ-035 REQ-036 REQ-037 REQ-038 REQ-042 REQ-043 REQ-044 REQ-045 A-06 PRJ-006
+/// @satisfies REQ-001 REQ-002 REQ-007 REQ-016 REQ-017 REQ-018 REQ-019 REQ-020 REQ-021 REQ-027 REQ-028 REQ-029 REQ-030 REQ-031 REQ-032 REQ-033 REQ-034 REQ-035 REQ-036 REQ-037 REQ-038 REQ-042 REQ-043 REQ-044 REQ-045 REQ-054 A-06 PRJ-006 PRJ-010
 pub fn dispatch(
     args: &[String],
     runtime: &mut dyn Runtime,
@@ -253,6 +256,9 @@ pub fn dispatch(
             let mut environment = check_environment(&mut transport);
             version_check::run_version_check(&mut environment, VERSION, false, out)?;
         }
+    }
+    if service::is_service_invocation(args) {
+        return Ok(service::run_service());
     }
     if args.is_empty() || (has("--help") && !forced) {
         return management::print_help(VERSION, out);

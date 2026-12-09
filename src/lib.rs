@@ -19,4 +19,4 @@ pub mod eastronsdmmonitor;
 pub mod sdm;
 
 pub use eastronsdmmonitor::core::{run, VERSION};
-pub use eastronsdmmonitor::{colors, config, config_render, core, management, version_check};
+pub use eastronsdmmonitor::{colors, config, config_render, core, management, service, version_check};

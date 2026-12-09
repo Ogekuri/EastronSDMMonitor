@@ -41,6 +41,7 @@
 !other-stuff/**/*
 !scripts/
 !scripts/**/*.sh
+!scripts/**/*.service
 !images/
 !images/**/*
 !dist/
