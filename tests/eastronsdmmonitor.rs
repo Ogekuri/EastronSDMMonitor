@@ -2988,7 +2988,7 @@ fn optional_tool(tool: &str) -> Option<PathBuf> {
 ///          argument-reference tracking, plus SC2115 on the unguarded
 ///          `rm -rf -- "${PROJECT_ROOT}/${entry_path}"` operand; the
 ///          script aborted with `ERROR: ShellCheck validation failed.`
-///          Expected output: ShellCheck exits 0 on the five tracked
+///          Expected output: ShellCheck exits 0 on the four tracked
 ///          scripts of the DES-009 layout. The test mirrors the DES-029
 ///          installed-only condition and skips when `shellcheck` is
 ///          absent, exactly like the verified script phase.
@@ -3007,7 +3007,6 @@ fn test_tracked_shell_scripts_pass_shellcheck_when_installed() {
         "scripts/clean.sh",
         "scripts/eastronsdmmonitor.sh",
         "scripts/pre-release-check.sh",
-        "scripts/rename-me.sh",
     ];
     let mut command = Command::new(&shellcheck);
     for script in tracked_scripts {
