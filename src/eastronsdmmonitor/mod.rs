@@ -1,7 +1,7 @@
 //! @file mod.rs
-//! @brief Root of the `githubtemplaterust` application module tree.
+//! @brief Root of the `eastronsdmmonitor` application module tree.
 //! @details Declares the six distributed modules held under
-//!          `src/githubtemplaterust/` (DES-004, DES-009). `core` owns the
+//!          `src/eastronsdmmonitor/` (DES-004, DES-009). `core` owns the
 //!          CLI dispatch and the injected side-effect boundary; the other
 //!          modules are independent leaves reached only from `core`
 //!          (`colors` additionally serves `version_check` and

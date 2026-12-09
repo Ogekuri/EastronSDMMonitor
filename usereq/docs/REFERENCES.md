@@ -3,8 +3,8 @@
 .
 └── src
     ├── bin
-    │   └── templaterust.rs
-    ├── githubtemplaterust
+    │   └── sdm.rs
+    ├── eastronsdmmonitor
     │   ├── colors.rs
     │   ├── config_render.rs
     │   ├── config.rs
@@ -14,19 +14,19 @@
     │   └── version_check.rs
     ├── lib.rs
     ├── main.rs
-    └── templaterust
+    └── sdm
         ├── core.rs
         └── main.rs
 ```
 
-# templaterust.rs | Rust | 18L | 1 symbols | 0 imports | 14 comments
-> Path: `src/bin/templaterust.rs`
+# sdm.rs | Rust | 18L | 1 symbols | 0 imports | 14 comments
+> Path: `src/bin/sdm.rs`
 
 ## Definitions
 
 ### fn `fn main()` `priv` (L16-18)
-- @brief Execute the `templaterust` CLI with the process arguments.
-- @details Delegates to `githubtemplaterust::core::run`; the process never
+- @brief Execute the `sdm` CLI with the process arguments.
+- @details Delegates to `eastronsdmmonitor::core::run`; the process never
 returns from this function because it terminates through
 `std::process::exit` with the dispatch exit code.
 - @return Never returns normally; the process exit status is the CLI exit code.
@@ -41,7 +41,7 @@ returns from this function because it terminates through
 ---
 
 # colors.rs | Rust | 87L | 6 symbols | 2 imports | 46 comments
-> Path: `src/githubtemplaterust/colors.rs`
+> Path: `src/eastronsdmmonitor/colors.rs`
 
 ## Imports
 ```
@@ -84,7 +84,7 @@ values need no I/O and cannot fail (REQ-026). Complexity: O(1).
 ---
 
 # config.rs | Rust | 1256L | 68 symbols | 8 imports | 445 comments
-> Path: `src/githubtemplaterust/config.rs`
+> Path: `src/eastronsdmmonitor/config.rs`
 
 ## Imports
 ```
@@ -102,7 +102,7 @@ use super::management::PROGRAM_NAME;
 
 - const `pub const CONFIG_DIR_SEGMENTS: [&str; 2] = [".config", PROGRAM_NAME];` (L39)
 - @brief Global configuration directory segments relative to `$HOME`.
-- @details Resolves to `$HOME/.config/githubtemplaterust` (CTN-008).
+- @details Resolves to `$HOME/.config/eastronsdmmonitor` (CTN-008).
 - const `pub const CONFIG_FILE_NAME: &str = "config.json";` (L42)
 - @brief Global configuration JSON file name.
 - const `pub const VERSION_CHECK_SECTION_TOKEN: &str = "version_check";` (L45)
@@ -681,7 +681,7 @@ Complexity: O(file length).
 ---
 
 # config_render.rs | Rust | 619L | 30 symbols | 6 imports | 223 comments
-> Path: `src/githubtemplaterust/config_render.rs`
+> Path: `src/eastronsdmmonitor/config_render.rs`
 
 ## Imports
 ```
@@ -984,7 +984,7 @@ and report one diagnostic with exit 1 (REQ-023).
 ---
 
 # core.rs | Rust | 333L | 27 symbols | 6 imports | 132 comments
-> Path: `src/githubtemplaterust/core.rs`
+> Path: `src/eastronsdmmonitor/core.rs`
 
 ## Imports
 ```
@@ -1047,7 +1047,7 @@ use super::{config, config_render, management, version_check};
 - fn `pub fn new() -> Self` (L90-94)
   - @brief Build the production runtime with the application identity.
   - @details The transport carries the hardcoded 2-second timeout and the
-`User-Agent` value `githubtemplaterust/<version>` (A-18).
+`User-Agent` value `eastronsdmmonitor/<version>` (A-18).
   - @return Runtime instance.
   - @satisfies A-08 A-18 CTN-006
 
@@ -1195,7 +1195,7 @@ exit code `1`. Complexity: O(argument count) plus dispatch cost.
 ---
 
 # management.rs | Rust | 321L | 18 symbols | 2 imports | 150 comments
-> Path: `src/githubtemplaterust/management.rs`
+> Path: `src/eastronsdmmonitor/management.rs`
 
 ## Imports
 ```
@@ -1205,9 +1205,9 @@ use super::core::Runtime;
 
 ## Definitions
 
-- const `pub const PROGRAM_NAME: &str = "githubtemplaterust";` (L18)
+- const `pub const PROGRAM_NAME: &str = "eastronsdmmonitor";` (L18)
 - @brief Canonical program name used across help text and cargo commands.
-- const `pub const DEVELOP_REPOSITORY_URL: &str = "https://github.com/Ogekuri/GitHub-Template-Rust";` (L21)
+- const `pub const DEVELOP_REPOSITORY_URL: &str = "https://github.com/Ogekuri/EastronSDMMonitor";` (L21)
 - @brief Development source repository of the `--dev`/`--develop` upgrade variants (REQ-032).
 - const `pub const DEVELOP_BRANCH: &str = "develop";` (L24)
 - @brief Development branch installed by the `--dev`/`--develop` upgrade variants (REQ-032).
@@ -1353,15 +1353,15 @@ the child exit code, or `1` when the child cannot spawn.
 ---
 
 # mod.rs | Rust | 25L | 6 symbols | 0 imports | 18 comments
-> Path: `src/githubtemplaterust/mod.rs`
+> Path: `src/eastronsdmmonitor/mod.rs`
 
 ## Definitions
 
 - mod `pub mod colors;` (L20)
-- @brief Root of the `githubtemplaterust` application module tree.
+- @brief Root of the `eastronsdmmonitor` application module tree.
 !
 - @details Declares the six distributed modules held under
-! `src/githubtemplaterust/` (DES-004, DES-009). `core` owns the
+! `src/eastronsdmmonitor/` (DES-004, DES-009). `core` owns the
 ! CLI dispatch and the injected side-effect boundary; the other
 ! modules are independent leaves reached only from `core`
 ! (`colors` additionally serves `version_check` and
@@ -1396,7 +1396,7 @@ the child exit code, or `1` when the child cannot spawn.
 ---
 
 # version_check.rs | Rust | 787L | 57 symbols | 8 imports | 314 comments
-> Path: `src/githubtemplaterust/version_check.rs`
+> Path: `src/eastronsdmmonitor/version_check.rs`
 
 ## Imports
 ```
@@ -1412,7 +1412,7 @@ use super::management::PROGRAM_NAME;
 
 ## Definitions
 
-- const `pub const CRATES_IO_ENDPOINT: &str = "https://crates.io/api/v1/crates/githubtemplaterust";` (L33)
+- const `pub const CRATES_IO_ENDPOINT: &str = "https://crates.io/api/v1/crates/eastronsdmmonitor";` (L33)
 - const `pub const GITHUB_RELEASES_ENDPOINT: &str =` (L37)
 - const `pub const HTTP_TIMEOUT_SECONDS: u64 = 2;` (L41)
 - @brief HTTP(S) request timeout in seconds, hardcoded (CTN-006).
@@ -1488,11 +1488,11 @@ use super::management::PROGRAM_NAME;
 
 ### impl `impl HttpTransport` `priv` (L210-227)
 - @brief Build the production transport for one application identity.
-- @param user_agent `User-Agent` header value (for example `githubtemplaterust/0.1.0`).
+- @param user_agent `User-Agent` header value (for example `eastronsdmmonitor/0.1.0`).
 - @return Transport with the hardcoded 2-second global timeout.
 - fn `pub fn new(user_agent: impl Into<String>) -> Self` (L215-220)
   - @brief Build the production transport for one application identity.
-  - @param user_agent `User-Agent` header value (for example `githubtemplaterust/0.1.0`).
+  - @param user_agent `User-Agent` header value (for example `eastronsdmmonitor/0.1.0`).
   - @return Transport with the hardcoded 2-second global timeout.
   - @satisfies CTN-006 A-18
 - fn `pub fn timeout(&self) -> Duration` (L224-226)
@@ -1552,7 +1552,7 @@ epoch; a clock set before the epoch yields `0`. Complexity: O(1).
 `home` from the `$HOME` environment variable (CTN-008). Does
 not create directories. Complexity: O(1).
 - @param home Home directory base path.
-- @return Cache file path `<home>/.cache/githubtemplaterust/check_version_idle-time.json`.
+- @return Cache file path `<home>/.cache/eastronsdmmonitor/check_version_idle-time.json`.
 - @satisfies DES-007 CTN-008
 
 ### fn `pub fn read_cache(path: &Path) -> Option<Value>` (L352-359)
@@ -1830,30 +1830,30 @@ becomes `unknown (<reason>)` (REQ-030). Complexity: O(body length).
 
 ## Definitions
 
-### mod `pub mod githubtemplaterust` (L16-21)
-- @brief Library crate root of `githubtemplaterust`: module tree and public re-exports.
+### mod `pub mod eastronsdmmonitor` (L16-21)
+- @brief Library crate root of `eastronsdmmonitor`: module tree and public re-exports.
 !
 - @details Declares the distributed application module tree under
-! `src/githubtemplaterust/` (DES-004) and the renamed skeleton
-! copy under `src/templaterust/` (CTN-004, A-12). The skeleton
+! `src/eastronsdmmonitor/` (DES-004) and the renamed skeleton
+! copy under `src/sdm/` (CTN-004, A-12). The skeleton
 ! copy is compiled as a library module through an explicit
 ! `#[path]` attribute because its root file is named `main.rs`;
 ! it declares no Cargo target, so exactly the two binary targets
-! `githubtemplaterust` and `templaterust` exist (DES-003). The
+! `eastronsdmmonitor` and `sdm` exist (DES-003). The
 ! re-exports expose `VERSION` (single version source derived
 ! from `CARGO_PKG_VERSION`) and the CLI entry `core::run` to both
-! binaries `src/main.rs` and `src/bin/templaterust.rs`, which
+! binaries `src/main.rs` and `src/bin/sdm.rs`, which
 ! invoke the identical dispatch (REQ-048).
 !
 - @satisfies DES-003 DES-004 REQ-048
 
-### mod `pub mod templaterust` `#[path = "templaterust/main.rs"]` (L19-21)
+### mod `pub mod sdm` `#[path = "sdm/main.rs"]` (L19-21)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`githubtemplaterust`|mod|pub|16-21||
-|`templaterust`|mod|pub|19-21||
+|`eastronsdmmonitor`|mod|pub|16-21||
+|`sdm`|mod|pub|19-21||
 
 
 ---
@@ -1864,8 +1864,8 @@ becomes `unknown (<reason>)` (REQ-030). Complexity: O(body length).
 ## Definitions
 
 ### fn `fn main()` `priv` (L19-21)
-- @brief Execute the `githubtemplaterust` CLI with the process arguments.
-- @details Delegates to `githubtemplaterust::core::run`, which runs the
+- @brief Execute the `eastronsdmmonitor` CLI with the process arguments.
+- @details Delegates to `eastronsdmmonitor::core::run`, which runs the
 gated online version check before argument parsing and routes
 every command to its handler; the process never returns from
 this function because it terminates through
@@ -1882,7 +1882,7 @@ this function because it terminates through
 ---
 
 # core.rs | Rust | 15L | 1 symbols | 0 imports | 11 comments
-> Path: `src/templaterust/core.rs`
+> Path: `src/sdm/core.rs`
 
 ## Definitions
 
@@ -1902,7 +1902,7 @@ skeleton module stays a valid, testable library unit.
 ---
 
 # main.rs | Rust | 21L | 1 symbols | 0 imports | 17 comments
-> Path: `src/templaterust/main.rs`
+> Path: `src/sdm/main.rs`
 
 ## Definitions
 

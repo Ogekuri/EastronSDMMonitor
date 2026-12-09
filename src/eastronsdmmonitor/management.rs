@@ -1,5 +1,5 @@
 //! @file management.rs
-//! @brief Management commands of `githubtemplaterust`, isolated from the core dispatch logic.
+//! @brief Management commands of `eastronsdmmonitor`, isolated from the core dispatch logic.
 //! @details Implements the verbatim help-screen rendering (REQ-001,
 //!          REQ-039), the Linux-only `cargo install` upgrade and
 //!          `cargo uninstall` lifecycle (CTN-009), and the manual-command
@@ -15,10 +15,10 @@ use std::io::{self, Write};
 use super::core::Runtime;
 
 /// @brief Canonical program name used across help text and cargo commands.
-pub const PROGRAM_NAME: &str = "githubtemplaterust";
+pub const PROGRAM_NAME: &str = "eastronsdmmonitor";
 
 /// @brief Development source repository of the `--dev`/`--develop` upgrade variants (REQ-032).
-pub const DEVELOP_REPOSITORY_URL: &str = "https://github.com/Ogekuri/GitHub-Template-Rust";
+pub const DEVELOP_REPOSITORY_URL: &str = "https://github.com/Ogekuri/EastronSDMMonitor";
 
 /// @brief Development branch installed by the `--dev`/`--develop` upgrade variants (REQ-032).
 pub const DEVELOP_BRANCH: &str = "develop";
@@ -125,14 +125,14 @@ pub fn build_help_text(version: &str) -> String {
     let management_entries = [
         help_entry(
             "--upgrade",
-            "Reinstall githubtemplaterust on Linux; print manual command elsewhere.",
+            "Reinstall eastronsdmmonitor on Linux; print manual command elsewhere.",
         ),
         help_entry(
             "--uninstall",
-            "Uninstall githubtemplaterust on Linux; print manual command elsewhere.",
+            "Uninstall eastronsdmmonitor on Linux; print manual command elsewhere.",
         ),
-        help_entry("--ver", "Print the githubtemplaterust version."),
-        help_entry("--version", "Print the githubtemplaterust version."),
+        help_entry("--ver", "Print the eastronsdmmonitor version."),
+        help_entry("--version", "Print the eastronsdmmonitor version."),
         help_entry("--help", "Print the full help screen."),
     ];
     let configuration_entries = [

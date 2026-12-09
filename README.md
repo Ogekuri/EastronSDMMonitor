@@ -10,7 +10,7 @@
 > * **No Support or Feature Requests:** Please **do not** open issues, bug reports, or feature requests. They will not be addressed or accepted at this stage of development.
 > * **No Warranty:** This software is provided **"AS IS"**, without warranty of any kind, express or implied. You may use it strictly for **testing and evaluation purposes** at your own sole risk.
 
-# githubtemplaterust / templaterust (0.1.3)
+# eastronsdmmonitor / sdm (0.1.3)
 
 TODO: Once you have renamed the template using scripts/rename-me.sh, update and complete this README.md following the TODO instructions.
 
@@ -18,12 +18,12 @@ TODO: Update the badges and descriptions in this section to reflect the final ap
 
 <p align="center">
   <img src="https://img.shields.io/badge/rust-stable-000000?style=flat-square&logo=rust&logoColor=white" alt="Rust stable">
-  <img src="https://img.shields.io/crates/v/githubtemplaterust?style=flat-square" alt="crates.io">
+  <img src="https://img.shields.io/crates/v/eastronsdmmonitor?style=flat-square" alt="crates.io">
   <img src="https://img.shields.io/badge/license-GPL--3.0-491?style=flat-square" alt="License: GPL-3.0">
   <img src="https://img.shields.io/badge/platform-Linux-6A7EC2?style=flat-square&logo=terminal&logoColor=white" alt="Platforms">
 </p>
 <p align="center">
-<strong>GitHub template for Rust app published on crates.io.</strong><br>A Rust CLI application shipped as a cargo-installable crate with crates.io OIDC Trusted Publishing release automation. It provides management commands for upgrade, uninstall, and version reporting; an automatic new-version check throttled by an idle-time cache; self-upgrade from crates.io or from the GitHub <code>develop</code> branch via <code>--develop</code>; a dual-source version report (installed / crates.io / GitHub); and a JSON configuration CLI (<code>version_check:disable-version-check</code>) with schema validation and atomic persistence.
+<strong>Eastron SDM Monitor published on crates.io.</strong><br>A Rust CLI application shipped as a cargo-installable crate with crates.io OIDC Trusted Publishing release automation. It provides management commands for upgrade, uninstall, and version reporting; an automatic new-version check throttled by an idle-time cache; self-upgrade from crates.io or from the GitHub <code>develop</code> branch via <code>--develop</code>; a dual-source version report (installed / crates.io / GitHub); and a JSON configuration CLI (<code>version_check:disable-version-check</code>) with schema validation and atomic persistence.
 </p>
 
 <p align="center">
@@ -43,12 +43,12 @@ TODO: Update the badges and descriptions in this section to reflect the final ap
 
 TODO: Complete this section with a brief, easy-to-read paragraph. It must contain a bulleted list summarizing the main features of the application that provide the greatest value to the user.
 
-- **Published on crates.io**: install with `cargo install githubtemplaterust`; the package ships two binaries, `githubtemplaterust` (long name) and `templaterust` (short name), exposing the identical CLI.
+- **Published on crates.io**: install with `cargo install eastronsdmmonitor`; the package ships two binaries, `eastronsdmmonitor` (long name) and `sdm` (short name), exposing the identical CLI.
 - **Dual-source version report** (`--ver` / `--version`): installed, latest crates.io, and latest GitHub versions in aligned columns.
 - **Automatic new-version check** before every run, throttled by an idle-time cache so no redundant network calls are made; switchable off through the configuration parameter `version_check:disable-version-check`.
 - **Self-upgrade** from crates.io (`--upgrade`), forced full re-download (`--force`), or the GitHub `develop` branch (`--develop`).
 - **One-command removal** (`--uninstall`) — on non-Linux systems the exact manual command is printed instead.
-- **Colored console notifications** (bright green for availability, bright red for errors), hardcoded in the embedded internal color JSON of `src/githubtemplaterust/colors.rs`.
+- **Colored console notifications** (bright green for availability, bright red for errors), hardcoded in the embedded internal color JSON of `src/eastronsdmmonitor/colors.rs`.
 - **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation and atomic persistence.
 - **Release automation**: a GitHub release for every version tag and OIDC Trusted Publishing to crates.io for `master` tags.
 
@@ -59,7 +59,7 @@ TODO: Complete this section with a paragraph with the information needed for the
 1. **Install** the tool from crates.io:
 
    ```bash
-   cargo install githubtemplaterust
+   cargo install eastronsdmmonitor
    ```
 
 2. **Configure** — optional: the application works out of the box with sensible defaults (bright green availability notes, bright red error notes, automatic version check enabled). Customization is described in the [User's Guide](#users-guide).
@@ -67,8 +67,8 @@ TODO: Complete this section with a paragraph with the information needed for the
 3. **Execute**:
 
    ```bash
-   githubtemplaterust --help
-   githubtemplaterust --ver
+   eastronsdmmonitor --help
+   eastronsdmmonitor --ver
    ```
 
 # Requirements
@@ -77,7 +77,7 @@ TODO: Complete this section with a list of prerequisites necessary for installin
 
 - **Rust toolchain (`cargo`)** — required to install, upgrade, uninstall, or run the tool locally from the repository.
 - **`git`** — required only to install the development source with `--develop`, and by the repository tooling scripts.
-- **Network access** — outbound HTTPS to `crates.io` (version check, upgrades) and `api.github.com` (latest-release query for the `--ver` report and `--develop` channel). The first local run through `scripts/githubtemplaterust.sh` also downloads the locked dependencies once (`cargo fetch --locked`); later runs work offline through `cargo run --frozen`.
+- **Network access** — outbound HTTPS to `crates.io` (version check, upgrades) and `api.github.com` (latest-release query for the `--ver` report and `--develop` channel). The first local run through `scripts/eastronsdmmonitor.sh` also downloads the locked dependencies once (`cargo fetch --locked`); later runs work offline through `cargo run --frozen`.
 - **Linux** — required for the `--upgrade` and `--uninstall` side effects; on any other platform the tool prints a warning and the exact manual command.
 - **ANSI-capable terminal** — required for colored notifications.
 
@@ -88,14 +88,14 @@ TODO: Complete this section with a description of detail in depth the installati
 ## Install from crates.io (primary method)
 
 ```bash
-cargo install githubtemplaterust
+cargo install eastronsdmmonitor
 ```
 
 Upgrade and uninstall:
 
 ```bash
-githubtemplaterust --upgrade
-cargo uninstall githubtemplaterust
+eastronsdmmonitor --upgrade
+cargo uninstall eastronsdmmonitor
 ```
 
 ## Cargo alternative installation
@@ -104,27 +104,27 @@ Install through plain cargo from a git source or a local checkout:
 
 ```bash
 # Install from the development branch of the GitHub repository
-cargo install --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop
+cargo install --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop
 
 # Install from a local clone
-cargo install githubtemplaterust --force --path .
+cargo install eastronsdmmonitor --force --path .
 ```
 
 ## Install and upgrade from GitHub (non-primary development channel)
 
-A dedicated, non-primary distribution channel hosts intermediate and test releases on GitHub: `https://github.com/Ogekuri/GitHub-Template-Rust`.
+A dedicated, non-primary distribution channel hosts intermediate and test releases on GitHub: `https://github.com/Ogekuri/EastronSDMMonitor`.
 
 ```bash
 # Install from the GitHub repository
-cargo install --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop
+cargo install --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop
 
 # Upgrade to the head of the GitHub develop branch (`--dev` is an alias of `--develop`)
-githubtemplaterust --upgrade --dev
-githubtemplaterust --upgrade --develop
+eastronsdmmonitor --upgrade --dev
+eastronsdmmonitor --upgrade --develop
 
 # Forced full re-download and reinstallation variants
-githubtemplaterust --upgrade --force
-githubtemplaterust --upgrade --develop --force
+eastronsdmmonitor --upgrade --force
+eastronsdmmonitor --upgrade --develop --force
 ```
 
 `--upgrade --dev` and `--upgrade --develop` always install the head of the GitHub `develop` branch. The `--ver` report shows the GitHub release channel in the `Latest @ GitHub` row, which comes from the latest release tag of any branch and can therefore differ from the `develop` head.
@@ -132,23 +132,23 @@ githubtemplaterust --upgrade --develop --force
 ## Run locally from the repository
 
 ```bash
-./scripts/githubtemplaterust.sh --help
+./scripts/eastronsdmmonitor.sh --help
 ```
 
-The launcher resolves the repository root and delegates to `cargo run --frozen --manifest-path <root>/Cargo.toml --bin githubtemplaterust -- <arguments>`, so the tracked `Cargo.lock` is never rewritten. Because the frozen run is offline, the launcher first probes the local cargo cache (`cargo fetch --frozen`); when a `Cargo.lock` dependency is missing it downloads the locked dependency set once with `cargo fetch --locked` (network access is required only for that download and `Cargo.lock` stays unchanged), and when the download is impossible it prints the recovery command on stderr and exits non-zero. Launcher progress goes to stderr only, so stdout is always the exact CLI output.
+The launcher resolves the repository root and delegates to `cargo run --frozen --manifest-path <root>/Cargo.toml --bin eastronsdmmonitor -- <arguments>`, so the tracked `Cargo.lock` is never rewritten. Because the frozen run is offline, the launcher first probes the local cargo cache (`cargo fetch --frozen`); when a `Cargo.lock` dependency is missing it downloads the locked dependency set once with `cargo fetch --locked` (network access is required only for that download and `Cargo.lock` stays unchanged), and when the download is impossible it prints the recovery command on stderr and exits non-zero. Launcher progress goes to stderr only, so stdout is always the exact CLI output.
 
 ## Command reference
 
 The full help screen (printed by `--help` or by running the tool with no arguments):
 
 ```text
-Usage: githubtemplaterust [command] [options] (0.1.3)
+Usage: eastronsdmmonitor [command] [options] (0.1.3)
 
 Management Commands:
-  --upgrade   - Reinstall githubtemplaterust on Linux; print manual command elsewhere.
-  --uninstall - Uninstall githubtemplaterust on Linux; print manual command elsewhere.
-  --ver       - Print the githubtemplaterust version.
-  --version   - Print the githubtemplaterust version.
+  --upgrade   - Reinstall eastronsdmmonitor on Linux; print manual command elsewhere.
+  --uninstall - Uninstall eastronsdmmonitor on Linux; print manual command elsewhere.
+  --ver       - Print the eastronsdmmonitor version.
+  --version   - Print the eastronsdmmonitor version.
   --help      - Print the full help screen.
 
 Configuration Commands:
@@ -181,26 +181,26 @@ A failed source prints `unknown (<reason>)` in place of the version, with a brig
 
 | Command | Executed command |
 | --- | --- |
-| `--upgrade` | `cargo install githubtemplaterust` |
-| `--upgrade --force` | `cargo install githubtemplaterust --force` |
-| `--upgrade --develop` | `cargo install --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop` |
-| `--upgrade --develop --force` | `cargo install --force --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop` |
+| `--upgrade` | `cargo install eastronsdmmonitor` |
+| `--upgrade --force` | `cargo install eastronsdmmonitor --force` |
+| `--upgrade --develop` | `cargo install --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop` |
+| `--upgrade --develop --force` | `cargo install --force --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop` |
 
 Every forced variant executes its non-forced argv with one additional `--force` flag (A-16), and `--upgrade --dev` selects the same argv as `--upgrade --develop`. On non-Linux operating systems nothing is executed: the tool prints a warning and the matching manual command from the table. `--dev` and `--develop` are accepted exclusively as `--upgrade` modifiers; any other combination falls back to the normal dispatch behavior.
 
 ### `--uninstall` (Linux)
 
 ```bash
-githubtemplaterust --uninstall
+eastronsdmmonitor --uninstall
 ```
 
-Executes `cargo uninstall githubtemplaterust` on Linux; on any other platform it prints a warning and the manual command `cargo uninstall githubtemplaterust`.
+Executes `cargo uninstall eastronsdmmonitor` on Linux; on any other platform it prints a warning and the manual command `cargo uninstall eastronsdmmonitor`.
 
 ## Configuration
 
 ### Configuration file
 
-The global configuration lives at `$HOME/.config/githubtemplaterust/config.json`. It is created with the schema defaults on the first configuration command and every update is validated against the schema and persisted atomically (the previous file is preserved if any step fails). No project-local configuration layer exists.
+The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`. It is created with the schema defaults on the first configuration command and every update is validated against the schema and persisted atomically (the previous file is preserved if any step fails). No project-local configuration layer exists.
 
 ### Configuration schema
 
@@ -224,21 +224,21 @@ Configuration paths are case-sensitive, colon-separated canonical tokens (`Secti
 Examples:
 
 ```bash
-githubtemplaterust --print
-githubtemplaterust --info
-githubtemplaterust --print-raw
+eastronsdmmonitor --print
+eastronsdmmonitor --info
+eastronsdmmonitor --print-raw
 
 # Read, change, and restore the automatic version-check switch.
-githubtemplaterust --get version_check:disable-version-check
-githubtemplaterust --set version_check:disable-version-check yes
-githubtemplaterust --unset version_check:disable-version-check
+eastronsdmmonitor --get version_check:disable-version-check
+eastronsdmmonitor --set version_check:disable-version-check yes
+eastronsdmmonitor --unset version_check:disable-version-check
 ```
 
 On any configuration failure the tool exits with code `1`, prints a diagnostic on stderr, and emits nothing on stdout.
 
 ### Notification colors (hardcoded)
 
-Notification colors are not configurable. All colors live in one embedded internal JSON document (`COLOR_CONFIG_JSON`) inside `src/githubtemplaterust/colors.rs`:
+Notification colors are not configurable. All colors live in one embedded internal JSON document (`COLOR_CONFIG_JSON`) inside `src/eastronsdmmonitor/colors.rs`:
 
 - `notifications` assigns the new-version color `bright_green` (ANSI SGR 92) and the error color `bright_red` (ANSI SGR 91).
 - `palette` maps every color token to its ANSI SGR prefix: `bright_green` (92), `bright_red` (91), `bright_yellow` (93), `bright_blue` (94), `bright_magenta` (95), `bright_cyan` (96), `bright_white` (97).
@@ -253,18 +253,18 @@ TODO: Complete this section with all information that cannot be placed in the ot
 
 On every invocation the tool runs an online new-version check **before** argument parsing. The check is throttled by an idle-time cache:
 
-- Cache file: `$HOME/.cache/githubtemplaterust/check_version_idle-time.json`.
-- The HTTPS request to `https://crates.io/api/v1/crates/githubtemplaterust` runs only when the cache file is absent or the cached idle-time has elapsed (2-second timeout).
+- Cache file: `$HOME/.cache/eastronsdmmonitor/check_version_idle-time.json`.
+- The HTTPS request to `https://crates.io/api/v1/crates/eastronsdmmonitor` runs only when the cache file is absent or the cached idle-time has elapsed (2-second timeout).
 - A successful check refreshes the cache with a 3600-second idle-delay; a failed check (HTTP 429, 503, timeout, network error) reports a bright red error note and backs off with an 86400-second idle-delay.
 - Setting `version_check:disable-version-check` to `yes` skips the automatic check entirely (no request, no cache write); an absent or malformed configuration file keeps the check enabled.
-- `--ver` and `--version` bypass the gate and always query both sources (the crates.io API and `https://api.github.com/repos/Ogekuri/GitHub-Template-Rust/releases/latest`), regardless of the switch.
+- `--ver` and `--version` bypass the gate and always query both sources (the crates.io API and `https://api.github.com/repos/Ogekuri/EastronSDMMonitor/releases/latest`), regardless of the switch.
 
 ## Repository tooling scripts
 
 | Script | Purpose |
 | --- | --- |
-| `scripts/githubtemplaterust.sh` | Local-run launcher delegating to `cargo run --frozen --manifest-path <root>/Cargo.toml --bin githubtemplaterust -- <arguments>`; prefetches the locked dependencies with `cargo fetch --locked` when the cargo cache is incomplete and reports the recovery command otherwise. |
-| `scripts/build.sh` | Pre-built distribution packager: cleans the generated state, removes stale `target/package/*.crate`, runs `cargo build --release` and `cargo package --no-verify`, and assembles `dist/` with the bundle archive `githubtemplaterust-<version>-<triple>.tar.gz` (`bin/githubtemplaterust`, `bin/templaterust`, `README.md`, `LICENSE`), the `.crate` archive, and `SHA256SUMS`. |
+| `scripts/eastronsdmmonitor.sh` | Local-run launcher delegating to `cargo run --frozen --manifest-path <root>/Cargo.toml --bin eastronsdmmonitor -- <arguments>`; prefetches the locked dependencies with `cargo fetch --locked` when the cargo cache is incomplete and reports the recovery command otherwise. |
+| `scripts/build.sh` | Pre-built distribution packager: cleans the generated state, removes stale `target/package/*.crate`, runs `cargo build --release` and `cargo package --no-verify`, and assembles `dist/` with the bundle archive `eastronsdmmonitor-<version>-<triple>.tar.gz` (`bin/eastronsdmmonitor`, `bin/sdm`, `README.md`, `LICENSE`), the `.crate` archive, and `SHA256SUMS`. |
 | `scripts/clean.sh` | Removes every repository-internal execution-generated temporary artifact, restores the canonical startup state, and preserves the tracked `dist/` build artifacts. |
 | `scripts/pre-release-check.sh` | Fail-fast release verification (shell syntax, `cargo check --all-targets`, `cargo test`, out-of-tree build, artifact validation) with baseline-guarded cleanup. |
 | `scripts/rename-me.sh` | One-shot template instantiation: renames a copy of the template across file contents, filenames, and paths. |
@@ -285,7 +285,7 @@ For every canonical version tag `vX.Y.Z` the release workflow (`.github/workflow
 
 ## Using this repository as a template
 
-This repository doubles as the GitHub template [`Ogekuri/GitHub-Template-Rust`](https://github.com/Ogekuri/GitHub-Template-Rust) for new Rust applications. Template initialization extracts a skeleton bundle into the working directory and resolves seven keywords (`%AUTHOR%`, `%DESCRIPTION%`, `%PROGRAM%`, `%SHORTNAME%`, `%SRCDIR%`, `%OWNER%`, `%REPOSITORY%`) across the repository files, then renames the skeleton script and module directories to the substituted names. The copied template is then instantiated under its final identity with `scripts/rename-me.sh`, which replaces the template identity strings across file contents, filenames, and paths and removes itself after a successful rename. The full procedure is specified in `usereq/docs/REQUIREMENTS.md`.
+This repository doubles as the GitHub template [`Ogekuri/EastronSDMMonitor`](https://github.com/Ogekuri/EastronSDMMonitor) for new Rust applications. Template initialization extracts a skeleton bundle into the working directory and resolves seven keywords (`%AUTHOR%`, `%DESCRIPTION%`, `%PROGRAM%`, `%SHORTNAME%`, `%SRCDIR%`, `%OWNER%`, `%REPOSITORY%`) across the repository files, then renames the skeleton script and module directories to the substituted names. The copied template is then instantiated under its final identity with `scripts/rename-me.sh`, which replaces the template identity strings across file contents, filenames, and paths and removes itself after a successful rename. The full procedure is specified in `usereq/docs/REQUIREMENTS.md`.
 
 ## Development and testing
 

@@ -4,7 +4,7 @@
 
 #/**
 # * @file pre-release-check.sh
-# * @brief Authoritative release-readiness verifier for githubtemplaterust.
+# * @brief Authoritative release-readiness verifier for eastronsdmmonitor.
 # * @details Executes, fail-fast, every check applicable to this project:
 # *          toolchain validation, the pre-flight static source verification
 # *          through the `cli-usereq` program resolved on `PATH`, tracked
@@ -368,7 +368,7 @@ validate_artifacts() {
         return 1
     fi
     local binary magic_bytes
-    for binary in githubtemplaterust templaterust; do
+    for binary in eastronsdmmonitor sdm; do
         if [ ! -x "${release_dir}/${binary}" ] || [ ! -s "${release_dir}/${binary}" ]; then
             echo "ERROR: artifact validation failed: missing or empty release binary ${release_dir}/${binary}" >&2
             return 1

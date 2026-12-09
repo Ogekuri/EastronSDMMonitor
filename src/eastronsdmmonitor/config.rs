@@ -2,7 +2,7 @@
 //! @brief Configuration subsystem: canonical schema, strict validation, atomic JSON persistence, path resolution, and configuration CLI handlers.
 //! @details Single source of truth driving parsing, validation, defaults,
 //!          path discovery, and configuration output (DES-010). State
-//!          persists as JSON at `$HOME/.config/githubtemplaterust/config.json`
+//!          persists as JSON at `$HOME/.config/eastronsdmmonitor/config.json`
 //!          (CTN-008: the directory derives from `$HOME`; no project-local
 //!          configuration layer exists). Version-check transport
 //!          parameters (endpoint, timeout, idle-delays) stay hardcoded
@@ -35,7 +35,7 @@ use serde_json::{Map, Value};
 use super::management::PROGRAM_NAME;
 
 /// @brief Global configuration directory segments relative to `$HOME`.
-/// @details Resolves to `$HOME/.config/githubtemplaterust` (CTN-008).
+/// @details Resolves to `$HOME/.config/eastronsdmmonitor` (CTN-008).
 pub const CONFIG_DIR_SEGMENTS: [&str; 2] = [".config", PROGRAM_NAME];
 
 /// @brief Global configuration JSON file name.

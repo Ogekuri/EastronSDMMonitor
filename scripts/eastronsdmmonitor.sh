@@ -3,15 +3,15 @@
 # AUTHORS: Ogekuri
 
 #/**
-# * @file githubtemplaterust.sh
-# * @brief Local-run launcher of githubtemplaterust (PRJ-002).
+# * @file eastronsdmmonitor.sh
+# * @brief Local-run launcher of eastronsdmmonitor (PRJ-002).
 # * @details Resolves the repository root from the launcher location,
 # *          validates the launcher base directory against the git root,
 # *          validates `cargo` availability before delegation (CTN-012),
 # *          guarantees that the local cargo cache holds every `Cargo.lock`
 # *          dependency before the frozen run, and replaces the shell process
 # *          with `cargo run --frozen --manifest-path <root>/Cargo.toml
-# *          --bin githubtemplaterust -- <arguments>`, forwarding every
+# *          --bin eastronsdmmonitor -- <arguments>`, forwarding every
 # *          user CLI argument unchanged. `--frozen` (equivalent to
 # *          `--locked` plus `--offline`) pins the tracked `Cargo.lock`,
 # *          which is never rewritten (CTN-013). Because the frozen run is
@@ -113,7 +113,7 @@ fi
 ###############################################################################
 ## @brief Delegate CLI execution to the cargo runtime.
 ## @details Executes `cargo run --frozen --manifest-path <root>/Cargo.toml
-##          --bin githubtemplaterust --` and forwards all user CLI arguments
+##          --bin eastronsdmmonitor --` and forwards all user CLI arguments
 ##          unchanged. `--frozen` pins the locked dependency set so the
 ##          tracked `Cargo.lock` is never rewritten (CTN-013); the explicit
 ##          binary selection keeps the delegation independent of the
@@ -150,11 +150,11 @@ prefetch_dependencies() {
     fi
     echo "ERROR: Cannot prefetch the Cargo.lock dependencies required by the frozen run (see the cargo diagnostic above)." >&2
     echo "Resolution: run once with network access from the repository root: ${CARGO_TOOL} fetch --locked --manifest-path ${manifest}" >&2
-    echo "Then retry scripts/githubtemplaterust.sh; the launcher keeps delegating through cargo run --frozen and never rewrites Cargo.lock." >&2
+    echo "Then retry scripts/eastronsdmmonitor.sh; the launcher keeps delegating through cargo run --frozen and never rewrites Cargo.lock." >&2
     echo "If the cargo diagnostic reports an outdated Cargo.lock instead, refresh it deliberately with cargo update and commit it." >&2
     return 1
 }
 
 prefetch_dependencies || exit 1
 
-exec "${CARGO_TOOL}" run --frozen --manifest-path "${PROJECT_ROOT}/Cargo.toml" --bin githubtemplaterust -- "$@"
+exec "${CARGO_TOOL}" run --frozen --manifest-path "${PROJECT_ROOT}/Cargo.toml" --bin eastronsdmmonitor -- "$@"

@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.1.3](https://github.com/Ogekuri/GitHub-Template-Rust/compare/v0.1.0..v0.1.3) - 2026-12-09
+## [0.1.3](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.1.0..v0.1.3) - 2026-12-09
 ### ⛰️  Features
 - Add static check to scripts/pre-release-check.sh script.
 
@@ -30,24 +30,24 @@
   Tests: tests/rename_me.rs aligns to TST-033/TST-034 (retained script
   byte-equality, content-scan exclusion) and adds the TST-044 output
   contract assertions.
-- rename launcher script to githubtemplaterust.sh [useReq] *(launcher)*
-  PRJ-002, CTN-003: rename scripts/templaterust.sh to scripts/githubtemplaterust.sh; update the @file tag and the recovery diagnostic to the long-name path.
-  CTN-013: mandate the long-name binary delegation cargo run --frozen --bin githubtemplaterust.
+- rename launcher script to eastronsdmmonitor.sh [useReq] *(launcher)*
+  PRJ-002, CTN-003: rename scripts/sdm.sh to scripts/eastronsdmmonitor.sh; update the @file tag and the recovery diagnostic to the long-name path.
+  CTN-013: mandate the long-name binary delegation cargo run --frozen --bin eastronsdmmonitor.
   scripts/rename-me.sh stays unchanged and keeps working: the generic deepest-first rename (DES-065, DES-066) instantiates the launcher to the program long-name path; TST-033/TST-034 assert scripts/<program>.sh.
   TST-029 launcher references updated; README.md, REQUIREMENTS.md and WORKFLOW.md aligned.
   Verification: cargo test 60 passed, 0 failed, 4 ignored; cargo geiger reports zero first-party findings.
 
-## [0.1.0](https://github.com/Ogekuri/GitHub-Template-Rust/releases/tag/v0.1.0) - 2026-11-30
+## [0.1.0](https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.1.0) - 2026-11-30
 ### ⛰️  Features
 - mandate README chapter TODOs and unwrap line-wrapped paragraphs [useReq] *(readme)*
   REQUIREMENTS.md: add DES-091..DES-099 mandating the README.md per-chapter TODO lines with their current placement and instructions, DES-100 mandating no unnecessary line-wrap breaks, and TST-040/TST-041 verification procedures.; README.md: join the six line-wrapped paragraphs (CAUTION blockquote, description block, two version-report notes, upgrade-variants, uninstall) into single lines; all TODO lines unchanged.
 - package pre-built dist/ artifacts and attach them to the GitHub release [useReq] *(build)*
-  build.sh assembles dist/ with the bundle archive githubtemplaterust-<version>-<triple>.tar.gz, the .crate archive, and SHA256SUMS (DES-074 to DES-082); release workflow: new build job runs scripts/build.sh and uploads dist/ (DES-084 to DES-086); release job restores it and attaches every file (DES-087, DES-088); clean.sh removes dist/ (DES-090); .gitignore excludes dist/ (DES-089); rename-me.sh prunes dist/ (DES-064); SRS: PRJ-007, DES-018, DES-025, DES-042, DES-043, TST-016, TST-021, TST-022 adjusted; DES-074 to DES-090, TST-038, TST-039, A-21, A-22 added; tests: workflow, clean, build double-run, and .gitignore contracts updated (TST-012, TST-015, TST-016, TST-020 to TST-023, TST-038, TST-039)
+  build.sh assembles dist/ with the bundle archive eastronsdmmonitor-<version>-<triple>.tar.gz, the .crate archive, and SHA256SUMS (DES-074 to DES-082); release workflow: new build job runs scripts/build.sh and uploads dist/ (DES-084 to DES-086); release job restores it and attaches every file (DES-087, DES-088); clean.sh removes dist/ (DES-090); .gitignore excludes dist/ (DES-089); rename-me.sh prunes dist/ (DES-064); SRS: PRJ-007, DES-018, DES-025, DES-042, DES-043, TST-016, TST-021, TST-022 adjusted; DES-074 to DES-090, TST-038, TST-039, A-21, A-22 added; tests: workflow, clean, build double-run, and .gitignore contracts updated (TST-012, TST-015, TST-016, TST-020 to TST-023, TST-038, TST-039)
 - Downgrade version number to 0.0.0.
 - adapt .galias.conf ver_rules to Rust cargo layout [useReq] *(galias)*
   Replace the copied Python/astral-uv ver_rules with the Rust project layout:
   drop src/**/*.py, pyproject.toml, and uv.lock rules; add Cargo.toml and
-  Cargo.lock rules anchored to the githubtemplaterust package entry so
+  Cargo.lock rules anchored to the eastronsdmmonitor package entry so
   dependency versions never match. Keep README.md and scripts/**/*.sh rules,
   branches master/develop/work, and build/pre-release script paths.
   SRS: add DES-070..DES-073 and TST-035; document .galias.conf in scope and
@@ -56,8 +56,8 @@
 
 ### 🏗️  Implementations
 - port Astra-UV CLI to Rust with crates.io release workflow [useReq] *(core)*
-  Implement githubtemplaterust from scratch per usereq/docs/REQUIREMENTS.md (Python Astra-UV port).
-  Library src/githubtemplaterust (core, management, version_check, colors, config, config_render) plus the githubtemplaterust and templaterust binaries.; Bash scripts: templaterust.sh, build.sh, clean.sh, pre-release-check.sh, rename-me.sh.; Release workflow .github/workflows/release-npm.yml publishing to crates.io through OIDC trusted publishing.; Tests: tests/githubtemplaterust.rs (52 tests plus 3 opt-in heavy tests) and tests/rename_me.rs (3 tests).; Documentation: README.md, usereq/docs/WORKFLOW.md, usereq/docs/REFERENCES.md.; Deviation: scripts/build.sh runs cargo package --no-verify because cargo rejects --release for package (DES-022).
+  Implement eastronsdmmonitor from scratch per usereq/docs/REQUIREMENTS.md (Python Astra-UV port).
+  Library src/eastronsdmmonitor (core, management, version_check, colors, config, config_render) plus the eastronsdmmonitor and sdm binaries.; Bash scripts: sdm.sh, build.sh, clean.sh, pre-release-check.sh, rename-me.sh.; Release workflow .github/workflows/release-npm.yml publishing to crates.io through OIDC trusted publishing.; Tests: tests/eastronsdmmonitor.rs (52 tests plus 3 opt-in heavy tests) and tests/rename_me.rs (3 tests).; Documentation: README.md, usereq/docs/WORKFLOW.md, usereq/docs/REFERENCES.md.; Deviation: scripts/build.sh runs cargo package --no-verify because cargo rejects --release for package (DES-022).
 
 ### 🐛  Bug Fixes
 - feed cargo publish the crates.io OIDC token [useReq] *(release)*
@@ -72,8 +72,8 @@
   failing before the fix and passing after it (DES-016, DES-017)
   extend the TST-012 action pin contract with the new action pin
 - Update .gitignore file.
-- prefetch locked deps before the frozen run in templaterust.sh [useReq] *(launcher)*
-  `scripts/templaterust.sh` aborted with exit 101 (`no matching package named ... found`) on a cargo home without the Cargo.lock dependencies, because `cargo run --frozen` resolves offline (PRJ-002).; Add an offline `cargo fetch --frozen` probe and one `cargo fetch --locked` download when the cache is incomplete; Cargo.lock is never rewritten (CTN-013).; When the prefetch is impossible, print the recovery command on stderr and exit 1; stdout stays the exact CLI output (REQ-016, REQ-021, REQ-023).; Tests: recovery-path reproducer plus opt-in fresh-cache download reproducer (TST-029).; Docs: README launcher description.
+- prefetch locked deps before the frozen run in sdm.sh [useReq] *(launcher)*
+  `scripts/sdm.sh` aborted with exit 101 (`no matching package named ... found`) on a cargo home without the Cargo.lock dependencies, because `cargo run --frozen` resolves offline (PRJ-002).; Add an offline `cargo fetch --frozen` probe and one `cargo fetch --locked` download when the cache is incomplete; Cargo.lock is never rewritten (CTN-013).; When the prefetch is impossible, print the recovery command on stderr and exit 1; stdout stays the exact CLI output (REQ-016, REQ-021, REQ-023).; Tests: recovery-path reproducer plus opt-in fresh-cache download reproducer (TST-029).; Docs: README launcher description.
 
 ### 🚜  Changes
 - enforce rounded table style for all printed tables [useReq] *(config_render)*
@@ -95,8 +95,8 @@
   failing-tool tests.
   README tooling section updated accordingly.
 - rework --upgrade argv variants and add --dev alias [useReq] *(upgrade)*
-  REQ-003: --upgrade now runs `cargo install githubtemplaterust` (no --force).; REQ-032/REQ-036: develop variants run `cargo install [--force] --git
-  https://github.com/Ogekuri/GitHub-Template-Rust --branch develop`.
+  REQ-003: --upgrade now runs `cargo install eastronsdmmonitor` (no --force).; REQ-032/REQ-036: develop variants run `cargo install [--force] --git
+  https://github.com/Ogekuri/EastronSDMMonitor --branch develop`.
   REQ-034: --dev accepted as alias of --develop; help and README document it.; management.rs: four argv constants and 4-way upgrade_command selection.; core.rs: dispatch maps --dev and --develop to the same source selector.; Tests updated to the mandated argvs (60 passed, 0 failed).
 - persist only non-default configuration values [useReq] *(config)*
   Store sparse configuration state: prune_default_values removes
@@ -134,8 +134,8 @@
 
 # History
 
-- \[0.1.0\]: https://github.com/Ogekuri/GitHub-Template-Rust/releases/tag/v0.1.0
-- \[0.1.3\]: https://github.com/Ogekuri/GitHub-Template-Rust/releases/tag/v0.1.3
+- \[0.1.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.1.0
+- \[0.1.3\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.1.3
 
-[0.1.0]: https://github.com/Ogekuri/GitHub-Template-Rust/releases/tag/v0.1.0
-[0.1.3]: https://github.com/Ogekuri/GitHub-Template-Rust/compare/v0.1.0..v0.1.3
+[0.1.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.1.0
+[0.1.3]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.1.0..v0.1.3

@@ -4,7 +4,7 @@
 
 #/**
 # * @file clean.sh
-# * @brief Execution-artifact cleaner for githubtemplaterust.
+# * @brief Execution-artifact cleaner for eastronsdmmonitor.
 # * @details Removes every repository-internal execution-generated
 # *          temporary artifact of the Cargo toolchain and of coverage runs:
 # *          every `target/` directory at any depth (DES-046), the coverage

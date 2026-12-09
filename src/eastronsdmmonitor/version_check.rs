@@ -30,12 +30,12 @@ use super::management::PROGRAM_NAME;
 
 /// @brief crates.io JSON API endpoint returning the latest published
 ///        version metadata of the crate (REQ-009, REQ-028).
-pub const CRATES_IO_ENDPOINT: &str = "https://crates.io/api/v1/crates/githubtemplaterust";
+pub const CRATES_IO_ENDPOINT: &str = "https://crates.io/api/v1/crates/eastronsdmmonitor";
 
 /// @brief GitHub API endpoint returning the latest release metadata; source
 ///        of the report `Latest @ GitHub` row (REQ-029).
 pub const GITHUB_RELEASES_ENDPOINT: &str =
-    "https://api.github.com/repos/Ogekuri/GitHub-Template-Rust/releases/latest";
+    "https://api.github.com/repos/Ogekuri/EastronSDMMonitor/releases/latest";
 
 /// @brief HTTP(S) request timeout in seconds, hardcoded (CTN-006).
 pub const HTTP_TIMEOUT_SECONDS: u64 = 2;
@@ -47,7 +47,7 @@ pub const IDLE_DELAY_SUCCESS_SECONDS: i64 = 3600;
 pub const IDLE_DELAY_FAILURE_SECONDS: i64 = 86400;
 
 /// @brief Cache file location relative to `$HOME` (DES-007).
-/// @details Path segments `.cache`, `githubtemplaterust`,
+/// @details Path segments `.cache`, `eastronsdmmonitor`,
 ///          `check_version_idle-time.json` (A-03 stable file name).
 pub const CACHE_RELATIVE_PATH: [&str; 3] = [".cache", PROGRAM_NAME, "check_version_idle-time.json"];
 
@@ -209,7 +209,7 @@ pub struct HttpTransport {
 
 impl HttpTransport {
     /// @brief Build the production transport for one application identity.
-    /// @param user_agent `User-Agent` header value (for example `githubtemplaterust/0.1.0`).
+    /// @param user_agent `User-Agent` header value (for example `eastronsdmmonitor/0.1.0`).
     /// @return Transport with the hardcoded 2-second global timeout.
     /// @satisfies CTN-006 A-18
     pub fn new(user_agent: impl Into<String>) -> Self {
@@ -334,7 +334,7 @@ pub fn now_epoch() -> i64 {
 ///          `home` from the `$HOME` environment variable (CTN-008). Does
 ///          not create directories. Complexity: O(1).
 /// @param home Home directory base path.
-/// @return Cache file path `<home>/.cache/githubtemplaterust/check_version_idle-time.json`.
+/// @return Cache file path `<home>/.cache/eastronsdmmonitor/check_version_idle-time.json`.
 /// @satisfies DES-007 CTN-008
 pub fn cache_path(home: &Path) -> PathBuf {
     CACHE_RELATIVE_PATH

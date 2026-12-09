@@ -1,6 +1,6 @@
-//! @file githubtemplaterust.rs
+//! @file eastronsdmmonitor.rs
 //! @brief HDT integration suite (Generator mode) covering TST-001 to
-//!        TST-032 and TST-042 for the `githubtemplaterust` CLI, its release
+//!        TST-032 and TST-042 for the `eastronsdmmonitor` CLI, its release
 //!        workflow, its packaging metadata, and its repository tooling scripts.
 //! @details HDT static-analysis artifact (Generator mode, section 7.1):
 //!          - UUTs and levels: L0 = `version_check::parse_version`,
@@ -17,7 +17,7 @@
 //!            `config_render::handle_info`, `config::atomic_write_json`,
 //!            `config::prune_default_values`;
 //!            L2 = `core::dispatch`; L3 = the deployed binaries
-//!            `githubtemplaterust` and `templaterust` and the repository
+//!            `eastronsdmmonitor` and `sdm` and the repository
 //!            tooling scripts.
 //!          - Call graph: `dispatch` -> `config::version_check_disabled` ->
 //!            `config::load_display`; `dispatch` -> `version_check::run_version_check`
@@ -33,7 +33,7 @@
 //!            HTTPS request is issued. Static contract tests read the tracked
 //!            workflow, manifest, README, and scripts as read-only fixtures.
 //!          - Launcher prefetch reproducers (PRJ-002, TST-029) run the
-//!            sandboxed `scripts/githubtemplaterust.sh` with an isolated `$HOME`
+//!            sandboxed `scripts/eastronsdmmonitor.sh` with an isolated `$HOME`
 //!            and a fresh empty `CARGO_HOME`; the recovery-path test blocks
 //!            cargo network access through an unreachable proxy
 //!            (`http://127.0.0.1:9`, `CARGO_NET_RETRY=0`), while the
@@ -60,23 +60,23 @@ use std::time::Duration;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-use githubtemplaterust::core::{dispatch, Runtime, VERSION};
-use githubtemplaterust::version_check::{
+use eastronsdmmonitor::core::{dispatch, Runtime, VERSION};
+use eastronsdmmonitor::version_check::{
     CheckEnv, FetchError, FetchTarget, HttpTransport, CACHE_FIELD_IDLE_TIME_EPOCH,
     CACHE_FIELD_IDLE_TIME_HUMAN, CACHE_FIELD_LAST_CHECK_EPOCH, CACHE_FIELD_LAST_CHECK_HUMAN,
     CRATES_IO_ENDPOINT, GITHUB_RELEASES_ENDPOINT,
 };
-use githubtemplaterust::{config, config_render, management, version_check};
+use eastronsdmmonitor::{config, config_render, management, version_check};
 
 /// @brief Repository root of the tracked fixtures (manifest directory).
 const REPO_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 /// @brief crates.io endpoint oracle duplicated from the SRS (REQ-009, REQ-028).
-const EXPECTED_CRATES_IO_ENDPOINT: &str = "https://crates.io/api/v1/crates/githubtemplaterust";
+const EXPECTED_CRATES_IO_ENDPOINT: &str = "https://crates.io/api/v1/crates/eastronsdmmonitor";
 
 /// @brief GitHub endpoint oracle duplicated from the SRS (REQ-029).
 const EXPECTED_GITHUB_ENDPOINT: &str =
-    "https://api.github.com/repos/Ogekuri/GitHub-Template-Rust/releases/latest";
+    "https://api.github.com/repos/Ogekuri/EastronSDMMonitor/releases/latest";
 
 /// @brief ANSI reset closing every colored notification.
 const ANSI_RESET: &str = "\u{1b}[0m";
@@ -123,7 +123,7 @@ impl TempDir {
     /// @return Sandbox rooted at a fresh directory.
     fn new(tag: &str) -> Self {
         let unique = format!(
-            "githubtemplaterust-{tag}-{}-{}",
+            "eastronsdmmonitor-{tag}-{}-{}",
             std::process::id(),
             SANDBOX_COUNTER.fetch_add(1, Ordering::Relaxed)
         );
@@ -304,19 +304,19 @@ fn gated_runtime(home: &Path) -> FakeRuntime {
 
 /// @brief Resolve the cache file path inside an isolated home.
 /// @param home Isolated home directory.
-/// @return Cache file path `home/.cache/githubtemplaterust/check_version_idle-time.json`.
+/// @return Cache file path `home/.cache/eastronsdmmonitor/check_version_idle-time.json`.
 fn cache_file(home: &Path) -> PathBuf {
     home.join(".cache")
-        .join("githubtemplaterust")
+        .join("eastronsdmmonitor")
         .join("check_version_idle-time.json")
 }
 
 /// @brief Resolve the configuration file path inside an isolated home.
 /// @param home Isolated home directory.
-/// @return Configuration file path `home/.config/githubtemplaterust/config.json`.
+/// @return Configuration file path `home/.config/eastronsdmmonitor/config.json`.
 fn config_file(home: &Path) -> PathBuf {
     home.join(".config")
-        .join("githubtemplaterust")
+        .join("eastronsdmmonitor")
         .join("config.json")
 }
 
@@ -347,7 +347,7 @@ fn write_config(home: &Path, payload_text: &str) {
 /// @return JSON body text.
 fn crates_body(version: &str) -> String {
     format!(
-        "{{\"crate\":{{\"id\":\"githubtemplaterust\",\"max_version\":\"{version}\",\"max_stable_version\":\"{version}\"}},\"versions\":[]}}"
+        "{{\"crate\":{{\"id\":\"eastronsdmmonitor\",\"max_version\":\"{version}\",\"max_stable_version\":\"{version}\"}},\"versions\":[]}}"
     )
 }
 
@@ -394,15 +394,15 @@ fn run(args: &[&str], runtime: &mut dyn Runtime) -> Outcome {
 /// @return Help screen text including the trailing newline.
 fn expected_help() -> String {
     [
-        format!("Usage: githubtemplaterust [command] [options] ({VERSION})"),
+        format!("Usage: eastronsdmmonitor [command] [options] ({VERSION})"),
         String::new(),
         "Management Commands:".to_owned(),
-        "  --upgrade   - Reinstall githubtemplaterust on Linux; print manual command elsewhere."
+        "  --upgrade   - Reinstall eastronsdmmonitor on Linux; print manual command elsewhere."
             .to_owned(),
-        "  --uninstall - Uninstall githubtemplaterust on Linux; print manual command elsewhere."
+        "  --uninstall - Uninstall eastronsdmmonitor on Linux; print manual command elsewhere."
             .to_owned(),
-        "  --ver       - Print the githubtemplaterust version.".to_owned(),
-        "  --version   - Print the githubtemplaterust version.".to_owned(),
+        "  --ver       - Print the eastronsdmmonitor version.".to_owned(),
+        "  --version   - Print the eastronsdmmonitor version.".to_owned(),
         "  --help      - Print the full help screen.".to_owned(),
         String::new(),
         "Configuration Commands:".to_owned(),
@@ -707,12 +707,12 @@ fn test_http_transport_endpoints_and_two_second_timeout() {
     assert_eq!(FetchTarget::GitHub.endpoint(), EXPECTED_GITHUB_ENDPOINT);
     assert_eq!(version_check::HTTP_TIMEOUT_SECONDS, 2);
     assert_eq!(
-        HttpTransport::new("githubtemplaterust/0.1.0").timeout(),
+        HttpTransport::new("eastronsdmmonitor/0.1.0").timeout(),
         Duration::from_secs(2)
     );
     assert_eq!(
         version_check::cache_path(Path::new("/h")).to_str(),
-        Some("/h/.cache/githubtemplaterust/check_version_idle-time.json")
+        Some("/h/.cache/eastronsdmmonitor/check_version_idle-time.json")
     );
 }
 
@@ -748,12 +748,12 @@ fn test_unknown_value_and_fetch_error_display() {
 ///        document is the single source of the notification colors.
 #[test]
 fn test_notification_colors_embedded_json_contract() {
-    assert!(!githubtemplaterust::colors::COLOR_CONFIG_JSON.contains('\u{1b}'));
-    assert!(githubtemplaterust::colors::COLOR_CONFIG_JSON.contains("\\u001b[92m"));
-    let colors = githubtemplaterust::colors::notification_colors();
+    assert!(!eastronsdmmonitor::colors::COLOR_CONFIG_JSON.contains('\u{1b}'));
+    assert!(eastronsdmmonitor::colors::COLOR_CONFIG_JSON.contains("\\u001b[92m"));
+    let colors = eastronsdmmonitor::colors::notification_colors();
     assert_eq!(colors.new_version_color, BRIGHT_GREEN);
     assert_eq!(colors.error_color, BRIGHT_RED);
-    let palette: Vec<(&str, &str)> = githubtemplaterust::colors::palette()
+    let palette: Vec<(&str, &str)> = eastronsdmmonitor::colors::palette()
         .iter()
         .map(|(token, prefix)| (token.as_str(), prefix.as_str().unwrap()))
         .collect();
@@ -796,12 +796,12 @@ fn test_section_lookup_public_api() {
 ///        argv selection of every upgrade variant.
 #[test]
 fn test_upgrade_command_variants_match_srs_literals() {
-    let crates_io = "cargo install githubtemplaterust";
-    let crates_io_forced = "cargo install githubtemplaterust --force";
+    let crates_io = "cargo install eastronsdmmonitor";
+    let crates_io_forced = "cargo install eastronsdmmonitor --force";
     let develop =
-        "cargo install --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop";
+        "cargo install --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop";
     let develop_forced =
-        "cargo install --force --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop";
+        "cargo install --force --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop";
     assert_eq!(management::UPGRADE_COMMAND.join(" "), crates_io);
     assert_eq!(management::UPGRADE_FORCE_COMMAND.join(" "), crates_io_forced);
     assert_eq!(management::UPGRADE_DEVELOP_COMMAND.join(" "), develop);
@@ -811,7 +811,7 @@ fn test_upgrade_command_variants_match_srs_literals() {
     );
     assert_eq!(
         management::UNINSTALL_COMMAND.join(" "),
-        "cargo uninstall githubtemplaterust"
+        "cargo uninstall eastronsdmmonitor"
     );
     assert_eq!(
         management::upgrade_command(false, false).join(" "),
@@ -842,14 +842,14 @@ fn test_display_width() {
 #[test]
 fn test_version_constant_matches_manifest() {
     assert_eq!(VERSION, env!("CARGO_PKG_VERSION"));
-    assert_eq!(githubtemplaterust::VERSION, VERSION);
+    assert_eq!(eastronsdmmonitor::VERSION, VERSION);
 }
 
 /// @brief A-12: the skeleton copy compiles as a library module and dispatches to a no-op.
 #[test]
 fn test_skeleton_copy_dispatcher_returns_zero() {
-    assert_eq!(githubtemplaterust::templaterust::main(), 0);
-    assert_eq!(githubtemplaterust::templaterust::core::main(), 0);
+    assert_eq!(eastronsdmmonitor::sdm::main(), 0);
+    assert_eq!(eastronsdmmonitor::sdm::core::main(), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1051,36 +1051,36 @@ fn test_upgrade_and_uninstall_on_linux_execute_exact_cargo_commands() {
 fn test_upgrade_and_uninstall_on_non_linux_print_manual_without_execution() {
     let sandbox = TempDir::new("non-linux");
     let cases: [(&[&str], &str, &str); 7] = [
-        (&["--upgrade"][..], "--upgrade", "cargo install githubtemplaterust"),
+        (&["--upgrade"][..], "--upgrade", "cargo install eastronsdmmonitor"),
         (
             &["--upgrade", "--force"],
             "--upgrade",
-            "cargo install githubtemplaterust --force",
+            "cargo install eastronsdmmonitor --force",
         ),
         (
             &["--upgrade", "--develop"],
             "--upgrade",
-            "cargo install --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop",
+            "cargo install --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop",
         ),
         (
             &["--upgrade", "--dev"],
             "--upgrade",
-            "cargo install --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop",
+            "cargo install --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop",
         ),
         (
             &["--upgrade", "--develop", "--force"],
             "--upgrade",
-            "cargo install --force --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop",
+            "cargo install --force --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop",
         ),
         (
             &["--upgrade", "--dev", "--force"],
             "--upgrade",
-            "cargo install --force --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop",
+            "cargo install --force --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop",
         ),
         (
             &["--uninstall"],
             "--uninstall",
-            "cargo uninstall githubtemplaterust",
+            "cargo uninstall eastronsdmmonitor",
         ),
     ];
     for (args, flag, manual) in cases {
@@ -1793,7 +1793,7 @@ fn test_config_cli_fails_cleanly_on_invalid_file_and_bootstraps_when_absent() {
     }
     assert_eq!(
         config::config_path(Path::new("/home/user")).to_str(),
-        Some("/home/user/.config/githubtemplaterust/config.json")
+        Some("/home/user/.config/eastronsdmmonitor/config.json")
     );
 }
 
@@ -1926,8 +1926,8 @@ fn test_short_name_binary_dispatches_identically_to_long_name() {
     let home = sandbox.home();
     seed_cache(&home, i64::MAX / 2);
     let outputs: Vec<Output> = [
-        env!("CARGO_BIN_EXE_githubtemplaterust"),
-        env!("CARGO_BIN_EXE_templaterust"),
+        env!("CARGO_BIN_EXE_eastronsdmmonitor"),
+        env!("CARGO_BIN_EXE_sdm"),
     ]
     .iter()
     .map(|binary| {
@@ -2172,7 +2172,7 @@ fn test_gitignore_keeps_target_ignored() {
             "check-ignore",
             "-v",
             "--no-index",
-            "target/githubtemplaterust-0.1.0.crate",
+            "target/eastronsdmmonitor-0.1.0.crate",
         ])
         .current_dir(REPO_ROOT)
         .output()
@@ -2196,7 +2196,7 @@ fn test_gitignore_keeps_dist_tracked() {
             "check-ignore",
             "-v",
             "--no-index",
-            "dist/githubtemplaterust-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+            "dist/eastronsdmmonitor-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
             "dist/SHA256SUMS",
         ])
         .current_dir(REPO_ROOT)
@@ -2218,7 +2218,7 @@ fn test_gitignore_keeps_dist_tracked() {
         let tracked_text = String::from_utf8(tracked.stdout).unwrap();
         assert!(tracked_text.contains("dist/SHA256SUMS"), "{tracked_text}");
         assert!(
-            tracked_text.contains("dist/githubtemplaterust-"),
+            tracked_text.contains("dist/eastronsdmmonitor-"),
             "the bundle and crate artifacts must stay tracked: {tracked_text}"
         );
     }
@@ -2230,12 +2230,12 @@ fn test_gitignore_keeps_dist_tracked() {
 fn test_cargo_manifest_declares_targets_and_metadata() {
     let manifest = fixture("Cargo.toml");
     let package = manifest.split("[lib]").next().unwrap();
-    assert!(package.contains("name = \"githubtemplaterust\""));
+    assert!(package.contains("name = \"eastronsdmmonitor\""));
     assert!(package.contains(&format!("version = \"{VERSION}\"")));
-    assert!(package.contains("description = \"GitHub template for Rust app\""));
+    assert!(package.contains("description = \"Eastron SDM Monitor\""));
     assert!(package.contains("readme = \"README.md\""));
     assert!(package.contains("license = \"GPL-3.0-only\""));
-    assert!(package.contains("default-run = \"githubtemplaterust\""));
+    assert!(package.contains("default-run = \"eastronsdmmonitor\""));
     let edition: u32 = package
         .lines()
         .find(|line| line.starts_with("edition = "))
@@ -2247,8 +2247,8 @@ fn test_cargo_manifest_declares_targets_and_metadata() {
         .unwrap();
     assert!(edition >= 2021);
     assert_eq!(manifest.matches("[[bin]]").count(), 2);
-    assert!(manifest.contains("name = \"githubtemplaterust\"\npath = \"src/main.rs\""));
-    assert!(manifest.contains("name = \"templaterust\"\npath = \"src/bin/templaterust.rs\""));
+    assert!(manifest.contains("name = \"eastronsdmmonitor\"\npath = \"src/main.rs\""));
+    assert!(manifest.contains("name = \"sdm\"\npath = \"src/bin/sdm.rs\""));
     assert!(manifest.contains("path = \"src/lib.rs\""));
 
     let bin_dir = Path::new(REPO_ROOT).join("src/bin");
@@ -2257,16 +2257,16 @@ fn test_cargo_manifest_declares_targets_and_metadata() {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(entries, ["templaterust.rs"]);
+    assert_eq!(entries, ["sdm.rs"]);
     let main = fixture("src/main.rs");
-    let short = fixture("src/bin/templaterust.rs");
+    let short = fixture("src/bin/sdm.rs");
     for source in [&main, &short] {
         assert_eq!(source.matches("fn main()").count(), 1);
-        assert!(source.contains("std::process::exit(githubtemplaterust::core::run());"));
+        assert!(source.contains("std::process::exit(eastronsdmmonitor::core::run());"));
     }
     assert_eq!(
         fixture("src/lib.rs")
-            .match_indices("pub mod githubtemplaterust;")
+            .match_indices("pub mod eastronsdmmonitor;")
             .count(),
         1
     );
@@ -2278,19 +2278,19 @@ fn test_cargo_manifest_declares_targets_and_metadata() {
 fn test_readme_command_and_configuration_documentation_contract() {
     let readme = fixture("README.md");
     for row in [
-        "| `--upgrade` | `cargo install githubtemplaterust` |",
-        "| `--upgrade --force` | `cargo install githubtemplaterust --force` |",
-        "| `--upgrade --develop` | `cargo install --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop` |",
-        "| `--upgrade --develop --force` | `cargo install --force --git https://github.com/Ogekuri/GitHub-Template-Rust --branch develop` |",
+        "| `--upgrade` | `cargo install eastronsdmmonitor` |",
+        "| `--upgrade --force` | `cargo install eastronsdmmonitor --force` |",
+        "| `--upgrade --develop` | `cargo install --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop` |",
+        "| `--upgrade --develop --force` | `cargo install --force --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop` |",
     ] {
         assert!(readme.contains(row), "missing row: {row}");
     }
-    assert!(readme.contains("cargo uninstall githubtemplaterust"));
+    assert!(readme.contains("cargo uninstall eastronsdmmonitor"));
     assert!(readme.contains(
         "  --dev       - With --upgrade: install from the GitHub development source (alias of --develop)."
     ));
     assert!(readme.contains(&format!("({VERSION})")));
-    assert!(readme.contains("cargo install githubtemplaterust\n"));
+    assert!(readme.contains("cargo install eastronsdmmonitor\n"));
     assert!(readme.contains("## Install from crates.io (primary method)"));
     assert!(readme.contains("## Cargo alternative installation"));
     assert!(readme.contains("## Install and upgrade from GitHub (non-primary development channel)"));
@@ -2298,7 +2298,7 @@ fn test_readme_command_and_configuration_documentation_contract() {
     assert!(readme.contains(
         "| `version_check` | `disable-version-check` | Selection | `no`, `yes` | `no` |"
     ));
-    assert!(readme.contains("src/githubtemplaterust/colors.rs"));
+    assert!(readme.contains("src/eastronsdmmonitor/colors.rs"));
     assert!(readme.contains("`bright_green` (ANSI SGR 92)"));
     assert!(readme.contains("`bright_red` (ANSI SGR 91)"));
     assert!(readme.contains("Notification colors are not configurable."));
@@ -2307,11 +2307,11 @@ fn test_readme_command_and_configuration_documentation_contract() {
 /// @brief CTN-013 (TST-029): the launcher delegates through `cargo run --frozen`.
 #[test]
 fn test_launcher_static_contract_uses_frozen_delegation() {
-    let launcher = fixture("scripts/githubtemplaterust.sh");
+    let launcher = fixture("scripts/eastronsdmmonitor.sh");
     assert!(launcher.contains("CARGO_TOOL=\"cargo\""));
     assert!(launcher.contains("command -v \"${CARGO_TOOL}\""));
     assert!(launcher.contains("run --frozen --manifest-path"));
-    assert!(launcher.contains("--bin githubtemplaterust -- \"$@\""));
+    assert!(launcher.contains("--bin eastronsdmmonitor -- \"$@\""));
 }
 
 /// @brief Proxy URL used to block every cargo network access deterministically.
@@ -2338,7 +2338,7 @@ fn run_launcher_with_fresh_cache(repo: &Path, sandbox: &TempDir, block_network: 
     fs::create_dir_all(&cargo_home).expect("create fresh cargo home");
     let mut command = Command::new(locate("bash"));
     command
-        .arg(repo.join("scripts").join("githubtemplaterust.sh"))
+        .arg(repo.join("scripts").join("eastronsdmmonitor.sh"))
         .arg("--help")
         .current_dir(sandbox.path())
         .env("HOME", &home)
@@ -2406,7 +2406,7 @@ fn test_launcher_reports_recovery_when_locked_dependencies_cannot_be_prefetched(
         "",
         "Cargo.lock must stay unchanged"
     );
-    let launcher = fs::read_to_string(repo.join("scripts").join("githubtemplaterust.sh"))
+    let launcher = fs::read_to_string(repo.join("scripts").join("eastronsdmmonitor.sh"))
         .expect("read sandbox launcher");
     let offline_probe = launcher
         .find("fetch --frozen --manifest-path")
@@ -2422,7 +2422,7 @@ fn test_launcher_reports_recovery_when_locked_dependencies_cannot_be_prefetched(
 
 /// @brief Reproducer (PRJ-002, CTN-013, TST-029): the launcher recovers from an
 ///        empty cargo home by prefetching the locked dependency set.
-/// @details Defect: the user scenario `scripts/githubtemplaterust.sh` on a fresh
+/// @details Defect: the user scenario `scripts/eastronsdmmonitor.sh` on a fresh
 ///          machine failed with `error: no matching package named ... found`
 ///          (exit 101). expected_output = exit status `0`, stdout equal to the
 ///          REQ-001 help screen (launcher progress goes to stderr only), stderr
@@ -2487,8 +2487,8 @@ fn test_launcher_missing_cargo_exits_nonzero() {
     let repo = sandbox.path().join("project");
     fs::create_dir_all(repo.join("scripts")).unwrap();
     fs::copy(
-        Path::new(REPO_ROOT).join("scripts/githubtemplaterust.sh"),
-        repo.join("scripts/githubtemplaterust.sh"),
+        Path::new(REPO_ROOT).join("scripts/eastronsdmmonitor.sh"),
+        repo.join("scripts/eastronsdmmonitor.sh"),
     )
     .unwrap();
     let init = Command::new("git")
@@ -2499,7 +2499,7 @@ fn test_launcher_missing_cargo_exits_nonzero() {
     assert!(init.status.success());
     let path = OsString::from(bin.as_os_str());
     let output = Command::new(locate("bash"))
-        .arg(repo.join("scripts/githubtemplaterust.sh"))
+        .arg(repo.join("scripts/eastronsdmmonitor.sh"))
         .arg("--help")
         .env_clear()
         .env("PATH", &path)
@@ -2590,7 +2590,7 @@ fn test_clean_script_removes_generated_paths_and_preserves_content() {
     init_git_repo(&repo);
     for relative in [
         "target/release/app",
-        "dist/githubtemplaterust-0.0.0.crate",
+        "dist/eastronsdmmonitor-0.0.0.crate",
         "vendor/a/target/debug/x",
         "vendor/a/target/keep",
         "coverage/run.profraw",
@@ -2642,7 +2642,7 @@ fn test_clean_script_removes_generated_paths_and_preserves_content() {
             "tracked.txt",
             "notes.txt",
             "vendor/target/keep.txt",
-            "dist/githubtemplaterust-0.0.0.crate",
+            "dist/eastronsdmmonitor-0.0.0.crate",
             ".gitignore",
             "scripts/clean.sh",
         ] {
@@ -2786,9 +2786,9 @@ fn test_build_script_double_run_is_clean_and_idempotent() {
             .filter(|name| name.ends_with(".crate"))
             .collect();
         assert_eq!(crates.len(), 1, "run {run_index}: {crates:?}");
-        assert!(crates[0].starts_with("githubtemplaterust-"));
-        assert!(repo.join("target/release/githubtemplaterust").is_file());
-        assert!(repo.join("target/release/templaterust").is_file());
+        assert!(crates[0].starts_with("eastronsdmmonitor-"));
+        assert!(repo.join("target/release/eastronsdmmonitor").is_file());
+        assert!(repo.join("target/release/sdm").is_file());
         assert!(stdout.contains("artifacts in dist/:"));
         assert!(!repo.join("target/dist-stage").exists(), "staging removed");
         if run_index == 2 {
@@ -2808,7 +2808,7 @@ fn test_build_script_double_run_is_clean_and_idempotent() {
 
         // DES-076 to DES-081: three flat artifacts sharing one version.
         let version = crates[0]
-            .strip_prefix("githubtemplaterust-")
+            .strip_prefix("eastronsdmmonitor-")
             .unwrap()
             .strip_suffix(".crate")
             .unwrap();
@@ -2822,7 +2822,7 @@ fn test_build_script_double_run_is_clean_and_idempotent() {
             .find_map(|line| line.strip_prefix("host: "))
             .unwrap()
             .to_owned();
-        let bundle = format!("githubtemplaterust-{version}-{triple}.tar.gz");
+        let bundle = format!("eastronsdmmonitor-{version}-{triple}.tar.gz");
         let dist_dir = repo.join("dist");
         let mut dist_files: Vec<String> = fs::read_dir(&dist_dir)
             .unwrap()
@@ -2859,10 +2859,10 @@ fn test_build_script_double_run_is_clean_and_idempotent() {
             .output()
             .unwrap();
         let listing = String::from_utf8(listing.stdout).unwrap();
-        let bundle_root = format!("githubtemplaterust-{version}-{triple}");
+        let bundle_root = format!("eastronsdmmonitor-{version}-{triple}");
         for entry in [
-            format!("{bundle_root}/bin/githubtemplaterust"),
-            format!("{bundle_root}/bin/templaterust"),
+            format!("{bundle_root}/bin/eastronsdmmonitor"),
+            format!("{bundle_root}/bin/sdm"),
             format!("{bundle_root}/README.md"),
             format!("{bundle_root}/LICENSE"),
         ] {
@@ -3005,7 +3005,7 @@ fn test_tracked_shell_scripts_pass_shellcheck_when_installed() {
     let tracked_scripts = [
         "scripts/build.sh",
         "scripts/clean.sh",
-        "scripts/githubtemplaterust.sh",
+        "scripts/eastronsdmmonitor.sh",
         "scripts/pre-release-check.sh",
         "scripts/rename-me.sh",
     ];

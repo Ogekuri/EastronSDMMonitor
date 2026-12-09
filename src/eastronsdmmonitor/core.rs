@@ -1,5 +1,5 @@
 //! @file core.rs
-//! @brief Core command dispatch and `githubtemplaterust` CLI runtime orchestration.
+//! @brief Core command dispatch and `eastronsdmmonitor` CLI runtime orchestration.
 //! @details Runs the automatic online version check before argument
 //!          dispatch, then routes management and configuration commands to
 //!          dedicated handlers and propagates exit codes to the process
@@ -74,7 +74,7 @@ pub trait Runtime {
 ///          unset), detects the platform from the compile-time target
 ///          token, spawns children through `std::process::Command`, and
 ///          queries version sources through `HttpTransport` with the
-///          `User-Agent` identity `githubtemplaterust/<version>` (A-18).
+///          `User-Agent` identity `eastronsdmmonitor/<version>` (A-18).
 #[derive(Debug)]
 pub struct SystemRuntime {
     /// @brief Blocking HTTPS transport of the version queries.
@@ -84,7 +84,7 @@ pub struct SystemRuntime {
 impl SystemRuntime {
     /// @brief Build the production runtime with the application identity.
     /// @details The transport carries the hardcoded 2-second timeout and the
-    ///          `User-Agent` value `githubtemplaterust/<version>` (A-18).
+    ///          `User-Agent` value `eastronsdmmonitor/<version>` (A-18).
     /// @return Runtime instance.
     /// @satisfies A-08 A-18 CTN-006
     pub fn new() -> Self {

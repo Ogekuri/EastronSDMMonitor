@@ -4,7 +4,7 @@
 
 #/**
 # * @file build.sh
-# * @brief Reproducible pre-built distribution packager for githubtemplaterust.
+# * @brief Reproducible pre-built distribution packager for eastronsdmmonitor.
 # * @details Validates the mandatory toolchain (`git`, `cargo`, `tar`,
 # *          `sha256sum`, DES-021, DES-074), restores the canonical pre-build
 # *          startup state by delegating to `scripts/clean.sh` (DES-051,
@@ -16,8 +16,8 @@
 # *          (DES-022, A-20), verifies that at least one `.crate` file was
 # *          produced (DES-024), and assembles the GitHub distribution
 # *          directory `dist/`: the bundle archive
-# *          `githubtemplaterust-<version>-<triple>.tar.gz` holding
-# *          `bin/githubtemplaterust`, `bin/templaterust`, `README.md`, and
+# *          `eastronsdmmonitor-<version>-<triple>.tar.gz` holding
+# *          `bin/eastronsdmmonitor`, `bin/sdm`, `README.md`, and
 # *          `LICENSE` (DES-077, DES-078), the unmodified `.crate` copy
 # *          (DES-079), and the `SHA256SUMS` checksum file (DES-080). The
 # *          release workflow (`.github/workflows/release-cargo.yml`) executes
@@ -140,8 +140,8 @@ fi
 #/**
 # * @brief Build the release binaries with the project-native procedure.
 # * @details Runs `cargo build --release` from the repository root,
-# *          producing `target/release/githubtemplaterust` and
-# *          `target/release/templaterust`. A failing command aborts the
+# *          producing `target/release/eastronsdmmonitor` and
+# *          `target/release/sdm`. A failing command aborts the
 # *          script via `set -e`.
 # * @satisfies DES-022
 # */
@@ -150,7 +150,7 @@ cargo build --release
 #/**
 # * @brief Package the distributable crate archive.
 # * @details Runs `cargo package --no-verify` from the repository root,
-# *          producing `target/package/githubtemplaterust-<version>.crate`
+# *          producing `target/package/eastronsdmmonitor-<version>.crate`
 # *          (A-20); `--no-verify` skips the verification build because the
 # *          release binaries were built by the previous step. See the file
 # *          header for the rationale behind the absent `--release` flag.
@@ -203,7 +203,7 @@ mapfile -t CRATE_FILES < <(
 )
 CRATE_PATH="${CRATE_FILES[0]}"
 CRATE_NAME=$(basename -- "${CRATE_PATH}")
-PACKAGE_VERSION="${CRATE_NAME#githubtemplaterust-}"
+PACKAGE_VERSION="${CRATE_NAME#eastronsdmmonitor-}"
 PACKAGE_VERSION="${PACKAGE_VERSION%.crate}"
 VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)*$'
 if ! [[ "${PACKAGE_VERSION}" =~ ${VERSION_PATTERN} ]]; then
@@ -221,12 +221,12 @@ fi
 # *          Complexity: O(size of the bundled files).
 # * @satisfies DES-077 DES-081
 # */
-BUNDLE_NAME="githubtemplaterust-${PACKAGE_VERSION}-${TARGET_TRIPLE}"
+BUNDLE_NAME="eastronsdmmonitor-${PACKAGE_VERSION}-${TARGET_TRIPLE}"
 STAGE_DIR="${TARGET_DIR}/dist-stage"
 BUNDLE_DIR="${STAGE_DIR}/${BUNDLE_NAME}"
 rm -rf -- "${STAGE_DIR}"
 mkdir -p -- "${BUNDLE_DIR}/bin"
-for bundle_binary in githubtemplaterust templaterust; do
+for bundle_binary in eastronsdmmonitor sdm; do
     if [ ! -f "${TARGET_DIR}/release/${bundle_binary}" ]; then
         echo "ERROR: Release binary missing: target/release/${bundle_binary}" >&2
         exit 1
@@ -294,7 +294,7 @@ if [ "${DIST_COUNT}" -ne 3 ]; then
     exit 1
 fi
 BUNDLE_LISTING=$(tar -tzf "${DIST_DIR}/${BUNDLE_NAME}.tar.gz")
-for bundle_entry in "${BUNDLE_NAME}/bin/githubtemplaterust" "${BUNDLE_NAME}/bin/templaterust"; do
+for bundle_entry in "${BUNDLE_NAME}/bin/eastronsdmmonitor" "${BUNDLE_NAME}/bin/sdm"; do
     if ! grep -Fxq -- "${bundle_entry}" <<< "${BUNDLE_LISTING}"; then
         echo "ERROR: Distribution verification failed: bundle archive lacks ${bundle_entry}." >&2
         exit 1

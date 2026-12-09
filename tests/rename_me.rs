@@ -46,11 +46,11 @@ const TEMP_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/temp");
 ///        independent from the implementation constants.
 const SOURCE_STRINGS: [&str; 6] = [
     "Francesco Rolando",
-    "GitHub template for Rust app",
-    "githubtemplaterust",
-    "templaterust",
+    "Eastron SDM Monitor",
+    "eastronsdmmonitor",
+    "sdm",
     "Ogekuri",
-    "GitHub-Template-Rust",
+    "EastronSDMMonitor",
 ];
 
 /// @brief Optional-parameter source strings preserved on omission (DES-063).
@@ -355,7 +355,7 @@ fn test_rename_me_complete_rename_removes_all_source_strings() {
     )));
     assert!(manifest.contains(&format!("authors = [\"{RENAMED_AUTHOR}\"]")));
     assert!(manifest.contains(&format!("description = \"{RENAMED_DESCRIPTION}\"")));
-    assert!(!copy_root.join("src").join("githubtemplaterust").exists());
+    assert!(!copy_root.join("src").join("eastronsdmmonitor").exists());
     cleanup(&work_root);
 }
 
