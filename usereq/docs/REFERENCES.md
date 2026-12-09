@@ -1210,7 +1210,7 @@ exit code `1`. Complexity: O(argument count) plus dispatch cost.
 
 ---
 
-# management.rs | Rust | 321L | 18 symbols | 2 imports | 150 comments
+# management.rs | Rust | 327L | 18 symbols | 2 imports | 152 comments
 > Path: `src/eastronsdmmonitor/management.rs`
 
 ## Imports
@@ -1240,25 +1240,27 @@ use super::core::Runtime;
 - @details Pads the flag column to `FLAG_COLUMN_WIDTH` characters, then
 appends the dash separator and the description, matching the
 REQ-001 template alignment byte for byte. Complexity: O(n).
-- @param flag Command or option flag (for example `--upgrade`).
+- @param flag Command flag, option flag, or subcommand word (for example `--upgrade` or `service`).
 - @param description Description text placed after the dash.
-- @return Line shaped ` <flag padded to 10> - <description>`.
+- @return Line shaped ` <flag padded to 11> - <description>`.
 - @satisfies REQ-001 REQ-039
 
-### fn `pub fn build_help_text(version: &str) -> String` (L124-188)
+### fn `pub fn build_help_text(version: &str) -> String` (L126-194)
 - @brief Render the full help screen text (REQ-001 template).
 - @details The literal `(x.y.z)` slot of the template receives the
 installed version (A-01); the `Management Commands:` section
-lists every management command, the `Configuration Commands:`
-section lists every configuration command (A-02, REQ-039), and
-the `Options:` section documents the `--dev` and `--develop`
-source modifiers and the `--force` modifier of `--upgrade`
-(REQ-034). Complexity: O(1).
+lists every management command followed by the `service`
+subcommand word of the service mode (REQ-039, PRJ-010, A-30),
+the `Configuration Commands:` section lists every
+configuration command (A-02, REQ-039), and the `Options:`
+section documents the `--dev` and `--develop` source modifiers
+and the `--force` modifier of `--upgrade` (REQ-034). The entry
+order equals the REQ-001 template line order. Complexity: O(1).
 - @param version Installed version in `x.y.z` format.
 - @return Help text without trailing newline; the caller prints it.
-- @satisfies REQ-001 REQ-039 A-01 A-02
+- @satisfies REQ-001 REQ-039 A-01 A-02 A-30
 
-### fn `pub fn upgrade_command(develop: bool, force: bool) -> &'static [&'static str]` (L204-211)
+### fn `pub fn upgrade_command(develop: bool, force: bool) -> &'static [&'static str]` (L210-217)
 - @brief Select the exact upgrade argv for the requested variant.
 - @details Mapping mandated by the SRS: `(false, false)` yields
 `UPGRADE_COMMAND` (REQ-003); `(false, true)` yields
@@ -1274,7 +1276,7 @@ and `--develop` reach this selector as equivalent flags (REQ-034).
 - @return Exact argv of the requested upgrade variant.
 - @satisfies REQ-003 REQ-032 REQ-034 REQ-035 REQ-036 REQ-037 A-16
 
-### fn `pub fn print_help(version: &str, out: &mut dyn Write) -> io::Result<i32>` (L219-222)
+### fn `pub fn print_help(version: &str, out: &mut dyn Write) -> io::Result<i32>` (L225-228)
 - @brief Print the full help screen to the output writer.
 - @param version Installed version in `x.y.z` format.
 - @param out Writer receiving the help screen plus one trailing newline.
@@ -1282,7 +1284,7 @@ and `--develop` reach this selector as equivalent flags (REQ-034).
 - @exception io::Error When the writer fails.
 - @satisfies REQ-001 PRJ-005
 
-### fn `fn manual_fallback(flag: &str, command: &[&str]) -> String` `priv` (L230-235)
+### fn `fn manual_fallback(flag: &str, command: &[&str]) -> String` `priv` (L236-241)
 - @brief Render the non-Linux manual fallback of one management command.
 - @details Two lines: the warning naming the flag, then the exact manual
 command of the requested variant (REQ-004, REQ-006, REQ-033).
@@ -1290,7 +1292,7 @@ command of the requested variant (REQ-004, REQ-006, REQ-033).
 - @param command Exact argv whose space-joined form is printed as manual command.
 - @return Warning line and manual-command line, each newline-terminated.
 
-### fn `pub fn cmd_upgrade(` (L255-264)
+### fn `pub fn cmd_upgrade(` (L261-270)
 - @brief Upgrade the installed binary through `cargo install` on Linux.
 - @details On Linux the exact argv selected by `develop` and `force`
 executes as a child process with inherited standard streams
@@ -1310,7 +1312,7 @@ the child exit code, or `1` when the child cannot spawn.
 - @exception io::Error When a writer fails.
 - @satisfies REQ-003 REQ-004 REQ-032 REQ-033 REQ-034 REQ-035 REQ-036 REQ-037 CTN-009
 
-### fn `pub fn cmd_uninstall(` (L280-286)
+### fn `pub fn cmd_uninstall(` (L286-292)
 - @brief Uninstall the binary through `cargo uninstall` on Linux.
 - @details On Linux the exact `UNINSTALL_COMMAND` argv executes as a
 child process with inherited standard streams and its exit
@@ -1326,7 +1328,7 @@ the child exit code, or `1` when the child cannot spawn.
 - @exception io::Error When a writer fails.
 - @satisfies REQ-005 REQ-006 CTN-009
 
-### fn `fn run_management_command(` `priv` (L303-321)
+### fn `fn run_management_command(` `priv` (L309-327)
 - @brief Execute one management command through the platform gate.
 - @details Shared worker of `cmd_upgrade` and `cmd_uninstall`: non-Linux
 platforms print the manual fallback and return `0`; Linux
@@ -1357,13 +1359,13 @@ the child exit code, or `1` when the child cannot spawn.
 |`FLAG_COLUMN_WIDTH`|const|priv|87||
 |`is_linux`|fn|pub|97-99|pub fn is_linux() -> bool|
 |`help_entry`|fn|pub|109-111|pub fn help_entry(flag: &str, description: &str) -> String|
-|`build_help_text`|fn|pub|124-188|pub fn build_help_text(version: &str) -> String|
-|`upgrade_command`|fn|pub|204-211|pub fn upgrade_command(develop: bool, force: bool) -> &'s...|
-|`print_help`|fn|pub|219-222|pub fn print_help(version: &str, out: &mut dyn Write) -> ...|
-|`manual_fallback`|fn|priv|230-235|fn manual_fallback(flag: &str, command: &[&str]) -> String|
-|`cmd_upgrade`|fn|pub|255-264|pub fn cmd_upgrade(|
-|`cmd_uninstall`|fn|pub|280-286|pub fn cmd_uninstall(|
-|`run_management_command`|fn|priv|303-321|fn run_management_command(|
+|`build_help_text`|fn|pub|126-194|pub fn build_help_text(version: &str) -> String|
+|`upgrade_command`|fn|pub|210-217|pub fn upgrade_command(develop: bool, force: bool) -> &'s...|
+|`print_help`|fn|pub|225-228|pub fn print_help(version: &str, out: &mut dyn Write) -> ...|
+|`manual_fallback`|fn|priv|236-241|fn manual_fallback(flag: &str, command: &[&str]) -> String|
+|`cmd_upgrade`|fn|pub|261-270|pub fn cmd_upgrade(|
+|`cmd_uninstall`|fn|pub|286-292|pub fn cmd_uninstall(|
+|`run_management_command`|fn|priv|309-327|fn run_management_command(|
 
 
 ---

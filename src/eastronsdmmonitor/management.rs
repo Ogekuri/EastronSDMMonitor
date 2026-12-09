@@ -102,9 +102,9 @@ pub fn is_linux() -> bool {
 /// @details Pads the flag column to `FLAG_COLUMN_WIDTH` characters, then
 ///          appends the dash separator and the description, matching the
 ///          REQ-001 template alignment byte for byte. Complexity: O(n).
-/// @param flag Command or option flag (for example `--upgrade`).
+/// @param flag Command flag, option flag, or subcommand word (for example `--upgrade` or `service`).
 /// @param description Description text placed after the dash.
-/// @return Line shaped `  <flag padded to 10> - <description>`.
+/// @return Line shaped `  <flag padded to 11> - <description>`.
 /// @satisfies REQ-001 REQ-039
 pub fn help_entry(flag: &str, description: &str) -> String {
     format!("  {flag:<FLAG_COLUMN_WIDTH$} - {description}")
@@ -113,14 +113,16 @@ pub fn help_entry(flag: &str, description: &str) -> String {
 /// @brief Render the full help screen text (REQ-001 template).
 /// @details The literal `(x.y.z)` slot of the template receives the
 ///          installed version (A-01); the `Management Commands:` section
-///          lists every management command, the `Configuration Commands:`
-///          section lists every configuration command (A-02, REQ-039), and
-///          the `Options:` section documents the `--dev` and `--develop`
-///          source modifiers and the `--force` modifier of `--upgrade`
-///          (REQ-034). Complexity: O(1).
+///          lists every management command followed by the `service`
+///          subcommand word of the service mode (REQ-039, PRJ-010, A-30),
+///          the `Configuration Commands:` section lists every
+///          configuration command (A-02, REQ-039), and the `Options:`
+///          section documents the `--dev` and `--develop` source modifiers
+///          and the `--force` modifier of `--upgrade` (REQ-034). The entry
+///          order equals the REQ-001 template line order. Complexity: O(1).
 /// @param version Installed version in `x.y.z` format.
 /// @return Help text without trailing newline; the caller prints it.
-/// @satisfies REQ-001 REQ-039 A-01 A-02
+/// @satisfies REQ-001 REQ-039 A-01 A-02 A-30
 pub fn build_help_text(version: &str) -> String {
     let management_entries = [
         help_entry(
@@ -134,6 +136,10 @@ pub fn build_help_text(version: &str) -> String {
         help_entry("--ver", "Print the eastronsdmmonitor version."),
         help_entry("--version", "Print the eastronsdmmonitor version."),
         help_entry("--help", "Print the full help screen."),
+        help_entry(
+            "service",
+            "Run the long-running service mode until SIGTERM (systemd: eastronsdmmonitor.service).",
+        ),
     ];
     let configuration_entries = [
         help_entry("--get", "Print the value at Path as one JSON document."),

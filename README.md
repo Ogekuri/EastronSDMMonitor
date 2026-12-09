@@ -150,6 +150,7 @@ Management Commands:
   --ver       - Print the eastronsdmmonitor version.
   --version   - Print the eastronsdmmonitor version.
   --help      - Print the full help screen.
+  service     - Run the long-running service mode until SIGTERM (systemd: eastronsdmmonitor.service).
 
 Configuration Commands:
   --get       - Print the value at Path as one JSON document.

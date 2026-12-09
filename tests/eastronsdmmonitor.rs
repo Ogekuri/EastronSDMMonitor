@@ -391,6 +391,8 @@ fn run(args: &[&str], runtime: &mut dyn Runtime) -> Outcome {
 }
 
 /// @brief Byte-exact REQ-001 template with the current version substituted.
+/// @details Golden fixture of the help screen: the `service` subcommand
+///          entry follows `--help` in `Management Commands:` (REQ-039, A-30).
 /// @return Help screen text including the trailing newline.
 fn expected_help() -> String {
     [
@@ -404,6 +406,8 @@ fn expected_help() -> String {
         "  --ver       - Print the eastronsdmmonitor version.".to_owned(),
         "  --version   - Print the eastronsdmmonitor version.".to_owned(),
         "  --help      - Print the full help screen.".to_owned(),
+        "  service     - Run the long-running service mode until SIGTERM (systemd: eastronsdmmonitor.service)."
+            .to_owned(),
         String::new(),
         "Configuration Commands:".to_owned(),
         "  --get       - Print the value at Path as one JSON document.".to_owned(),

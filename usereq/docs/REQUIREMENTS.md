@@ -62,7 +62,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **A-27**: `TimeoutStopSec=20` exceeds the REQ-056 grace period so systemd never sends `SIGKILL` before the soft shutdown completes.
 - **A-28**: Under systemd the service stdout and stderr reach the journal and the syslog stream reaches the same journal through `/dev/log`; outside a user manager the logger echoes to a terminal stderr only.
 - **A-29**: The effective configuration exposed by the REST service equals the persisted schema configuration (`version_check:disable-version-check`); future service slots add their parameters to the same reload pipeline.
-- **A-30**: The subcommand word `service` is not a command flag; the REQ-001 help template and the REQ-039 flag listing stay unchanged.
+- **A-30**: The subcommand word `service` is a subcommand, not a command flag; it is listed in the `Management Commands:` section of the REQ-001 help template next to the management flags.
 
 ## 2. Project Requirements
 
@@ -279,6 +279,7 @@ Management Commands:
   --ver       - Print the eastronsdmmonitor version.
   --version   - Print the eastronsdmmonitor version.
   --help      - Print the full help screen.
+  service     - Run the long-running service mode until SIGTERM (systemd: eastronsdmmonitor.service).
 
 Configuration Commands:
   --get       - Print the value at Path as one JSON document.
@@ -329,7 +330,7 @@ Options:
 - **REQ-036**: MUST execute `cargo install --force --git https://github.com/Ogekuri/EastronSDMMonitor --branch develop` when `--upgrade --dev` or `--upgrade --develop` runs on Linux with `--force`.
 - **REQ-037**: MUST apply the full forcing behavior only to the `--force` variants of `--upgrade`; non-forced variants MUST execute their upgrading argv without additional forcing flags.
 - **REQ-038**: MUST interpret `--force` exclusively as an auxiliary modifier of `--upgrade`, leaving every other argument combination to the existing dispatch behavior.
-- **REQ-039**: MUST list every implemented command flag in the `--help` screen under Management Commands or Configuration Commands, each with a one-line English description.
+- **REQ-039**: MUST list every implemented command flag and subcommand word in the `--help` screen under Management Commands or Configuration Commands, each with a one-line English description.
 - **REQ-040**: MUST hold every notification color name and its ANSI SGR prefix in one embedded JSON document inside the dedicated module `src/eastronsdmmonitor/colors.rs`.
 - **REQ-041**: MUST assign the embedded JSON new-version color `bright_green` and error color `bright_red`, exposing both ANSI prefixes via `colors.notification_colors`.
 - **REQ-042**: MUST define the canonical schema parameter `version_check:disable-version-check` as a Selection parameter with allowed values `no` and `yes` and schema default `no`.
