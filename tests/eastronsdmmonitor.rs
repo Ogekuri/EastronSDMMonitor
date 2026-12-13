@@ -1,6 +1,6 @@
 //! @file eastronsdmmonitor.rs
 //! @brief HDT integration suite (Generator mode) covering TST-001 to
-//!        TST-032 and TST-042 for the `eastronsdmmonitor` CLI, its release
+//!        TST-032, TST-037, TST-042, TST-043, TST-055, and TST-056 for the `eastronsdmmonitor` CLI, its release
 //!        workflow, its packaging metadata, and its repository tooling scripts.
 //! @details HDT static-analysis artifact (Generator mode, section 7.1):
 //!          - UUTs and levels: L0 = `version_check::parse_version`,
@@ -365,6 +365,24 @@ fn older_installed_version() -> String {
         .rsplit_once('.')
         .expect("VERSION is a dotted semver release");
     stem.to_owned()
+}
+
+/// @brief Derive a strictly newer release version string from the compiled `VERSION`.
+/// @details Splits `VERSION` at the last dot and increments the patch component;
+///          `parse_version` maps the result to a component vector that compares
+///          lexicographically above `parse_version(VERSION)` for every `x.y.z`
+///          release, so the newer-release scenarios stay valid across galias
+///          release bumps (DES-070).
+/// @return Next patch release (for example `0.1.4` when `VERSION` is `0.1.3`).
+/// @exception Panics when `VERSION` carries no dot or a non-numeric patch; semver
+///            guarantees both.
+/// @satisfies TST-037
+fn newer_installed_version() -> String {
+    let (stem, patch) = VERSION
+        .rsplit_once('.')
+        .expect("VERSION is a dotted semver release");
+    let patch: u64 = patch.parse().expect("VERSION ends with a numeric patch");
+    format!("{stem}.{}", patch + 1)
 }
 
 /// @brief Build a GitHub release JSON payload for one tag.
@@ -1163,17 +1181,18 @@ fn test_develop_or_force_alone_falls_back_to_help_without_upgrade() {
 fn test_absent_cache_triggers_request_and_writes_cache_3600() {
     let sandbox = TempDir::new("check-newer");
     let home = sandbox.home();
+    let newer = newer_installed_version();
     let mut runtime = FakeRuntime {
         now_epoch: 1_700_000_000,
         home: Some(home.clone()),
-        crates: Some(Ok(crates_body("0.2.0"))),
+        crates: Some(Ok(crates_body(&newer))),
         ..FakeRuntime::default()
     };
     let outcome = run(&["--help"], &mut runtime);
     assert_eq!(
         outcome.stdout,
         format!(
-            "{BRIGHT_GREEN}New version available: 0.2.0 (installed version: {VERSION}){ANSI_RESET}\n{}",
+            "{BRIGHT_GREEN}New version available: {newer} (installed version: {VERSION}){ANSI_RESET}\n{}",
             expected_help()
         )
     );
@@ -1279,7 +1298,8 @@ fn test_failed_check_prints_red_and_backs_off_86400() {
 fn test_mocked_version_with_non_integer_suffix_uses_leading_integers() {
     let sandbox = TempDir::new("check-rc");
     let home = sandbox.home();
-    let body = r#"{"crate":{"max_version":"9.9.9rc1"}}"#;
+    let newer = format!("{}rc1", newer_installed_version());
+    let body = format!(r#"{{"crate":{{"max_version":"{newer}"}}}}"#);
     let mut runtime = FakeRuntime {
         now_epoch: 1_700_000_000,
         home: Some(home.clone()),
@@ -1290,7 +1310,7 @@ fn test_mocked_version_with_non_integer_suffix_uses_leading_integers() {
     assert_eq!(
         outcome.stdout,
         format!(
-            "{BRIGHT_GREEN}New version available: 9.9.9rc1 (installed version: {VERSION}){ANSI_RESET}\n{}",
+            "{BRIGHT_GREEN}New version available: {newer} (installed version: {VERSION}){ANSI_RESET}\n{}",
             expected_help()
         )
     );
@@ -1401,10 +1421,11 @@ fn test_cache_write_failure_does_not_abort_dispatch() {
             return;
         }
     }
+    let newer = newer_installed_version();
     let mut runtime = FakeRuntime {
         now_epoch: 1_700_000_000,
         home: Some(home.clone()),
-        crates: Some(Ok(crates_body("0.2.0"))),
+        crates: Some(Ok(crates_body(&newer))),
         ..FakeRuntime::default()
     };
     let outcome = run(&["--help"], &mut runtime);
@@ -1412,7 +1433,7 @@ fn test_cache_write_failure_does_not_abort_dispatch() {
     assert_eq!(
         outcome.stdout,
         format!(
-            "{BRIGHT_GREEN}New version available: 0.2.0 (installed version: {VERSION}){ANSI_RESET}\n{}",
+            "{BRIGHT_GREEN}New version available: {newer} (installed version: {VERSION}){ANSI_RESET}\n{}",
             expected_help()
         )
     );
@@ -1793,6 +1814,71 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         assert_eq!((outcome.code, outcome.stdout.as_str()), (1, ""));
         assert!(outcome.stderr.starts_with(diagnostic), "args: {args:?}: {}", outcome.stderr);
     }
+}
+
+/// @brief REQ-087, REQ-088 (TST-056): the capture parameters round-trip through the
+///        configuration CLI and reject invalid values.
+/// @details expected_output = `--get` prints the schema defaults `""`, `"5"`, `"300"`, and
+///          `"12"` without persisting them; `--set capture:devices` persists an ordered
+///          two-meter list that `--get` returns verbatim; broadcast units, zero ports,
+///          duplicates, host names, missing units, zero or negative periods, and non-numeric
+///          values exit 1 with a diagnostic and leave the file untouched; `--unset capture`
+///          restores the defaults; expected_exception = none.
+#[test]
+fn test_capture_parameters_config_cli_round_trip() {
+    let sandbox = TempDir::new("capture-config");
+    let home = sandbox.home();
+    for (path, value) in [
+        ("capture:devices", "\"\"\n"),
+        ("capture:poll-seconds", "\"5\"\n"),
+        ("capture:save-seconds", "\"300\"\n"),
+        ("capture:retention-months", "\"12\"\n"),
+    ] {
+        let outcome = run(&["--get", path], &mut gated_runtime(&home));
+        assert_eq!(
+            (outcome.code, outcome.stdout.as_str(), outcome.stderr.as_str()),
+            (0, value, ""),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(config_file(&home)).unwrap(),
+        "{}\n",
+        "REQ-051: schema defaults are not persisted"
+    );
+    let meters = "192.0.2.10:1470/1,192.0.2.11:1470/3";
+    let outcome = run(&["--set", "capture:devices", meters], &mut gated_runtime(&home));
+    assert_eq!((outcome.code, outcome.stderr.as_str()), (0, ""));
+    let outcome = run(&["--get", "capture:devices"], &mut gated_runtime(&home));
+    assert_eq!(outcome.stdout, format!("\"{meters}\"\n"));
+    for (path, raw) in [
+        ("capture:devices", "192.0.2.10:1470/0"),
+        ("capture:devices", "192.0.2.10:1470/248"),
+        ("capture:devices", "192.0.2.10:0/1"),
+        ("capture:devices", "192.0.2.10:1470/1,192.0.2.10:1470/1"),
+        ("capture:devices", "meter.local:1470/1"),
+        ("capture:devices", "192.0.2.10:1470"),
+        ("capture:poll-seconds", "0"),
+        ("capture:poll-seconds", "abc"),
+        ("capture:retention-months", "-1"),
+    ] {
+        let before = fs::read_to_string(config_file(&home)).unwrap();
+        let outcome = run(&["--set", path, raw], &mut gated_runtime(&home));
+        assert_eq!((outcome.code, outcome.stdout.as_str()), (1, ""), "{path} {raw}");
+        assert!(
+            outcome.stderr.starts_with("Error: invalid value for"),
+            "{path} {raw}: {}",
+            outcome.stderr
+        );
+        assert_eq!(
+            fs::read_to_string(config_file(&home)).unwrap(),
+            before,
+            "{path} {raw}: a rejected write leaves the file untouched"
+        );
+    }
+    let outcome = run(&["--unset", "capture"], &mut gated_runtime(&home));
+    assert_eq!((outcome.code, outcome.stderr.as_str()), (0, ""));
+    assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), "{}\n");
 }
 
 /// @brief REQ-023: malformed, non-object, and unreadable configuration files
@@ -2986,6 +3072,116 @@ fn test_pre_release_check_failing_tool_reports_phase_and_cleans() {
     assert!(!repo.join("target").exists());
 }
 
+/// @brief Build a search path from the inherited `PATH` without any `cli-usereq` program.
+/// @details Drops every directory holding a `cli-usereq` entry so the pre-release check
+///          observes the missing-tool condition while `git`, `cargo`, and the POSIX tools
+///          stay reachable.
+/// @return Directory list to join into a `PATH` value.
+fn path_without_cli_usereq() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|paths| {
+            std::env::split_paths(&paths)
+                .filter(|directory| !directory.join("cli-usereq").exists())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// @brief TST-043 (DES-039, DES-104): a `cli-usereq`-less `PATH` aborts the pre-release
+///        check non-zero, naming the static-source-check phase, before any later phase.
+/// @details expected_output = exit status `1`, the `static-source-check` banner as the only
+///          phase banner, stderr naming the missing tool, the failed phase, and the failed
+///          summary, no `target/` directory, status equal to the pre-execution baseline;
+///          expected_exception = none.
+#[test]
+fn test_pre_release_check_without_cli_usereq_names_static_source_phase() {
+    let (sandbox, repo) = sandbox_repository("pre-release without static checker");
+    let baseline = git_status(&repo, true);
+    let path = std::env::join_paths(path_without_cli_usereq()).unwrap();
+    let output = Command::new(locate("bash"))
+        .arg(repo.join("scripts/pre-release-check.sh"))
+        .env_clear()
+        .env("PATH", path)
+        .current_dir(sandbox.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("==> [CHECK] static-source-check"), "{stdout}");
+    assert!(!stdout.contains("==> [CHECK] shell-script-syntax"), "{stdout}");
+    assert!(
+        stderr.contains("ERROR: Required tool not found: cli-usereq"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("ERROR: pre-release check failed: static-source-check"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("==> [SUMMARY] pre-release verification FAILED"),
+        "{stderr}"
+    );
+    assert!(!repo.join("target").exists());
+    assert_eq!(git_status(&repo, true), baseline);
+}
+
+/// @brief TST-043 (DES-103, DES-104): a `cli-usereq` stub exiting non-zero aborts the
+///        pre-release check non-zero, naming the static-source-check phase, after receiving
+///        the mandated argv.
+/// @details expected_output = the stub records `static-check --prj-base <repository root>`
+///          exactly (DES-103), exit status `1`, stderr naming the failed phase and the failed
+///          summary, no `target/` directory, status equal to the pre-execution baseline;
+///          expected_exception = none.
+#[test]
+fn test_pre_release_check_failing_cli_usereq_stub_names_static_source_phase() {
+    let (sandbox, repo) = sandbox_repository("pre-release failing static checker");
+    let fake_bin = sandbox.path().join("fake bin");
+    fs::create_dir_all(&fake_bin).unwrap();
+    let argv_log = sandbox.path().join("cli-usereq argv");
+    let stub = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nexit 1\n",
+        argv_log.display()
+    );
+    let stub_path = fake_bin.join("cli-usereq");
+    fs::write(&stub_path, stub).unwrap();
+    #[cfg(unix)]
+    {
+        fs::set_permissions(&stub_path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let baseline = git_status(&repo, true);
+    let inherited: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect())
+        .unwrap_or_default();
+    let mut search_paths = vec![fake_bin.clone()];
+    search_paths.extend(inherited);
+    let output = Command::new(locate("bash"))
+        .arg(repo.join("scripts/pre-release-check.sh"))
+        .env_clear()
+        .env("PATH", std::env::join_paths(search_paths).unwrap())
+        .current_dir(sandbox.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ERROR: pre-release check failed: static-source-check"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("==> [SUMMARY] pre-release verification FAILED"),
+        "{stderr}"
+    );
+    let expected_repo = fs::canonicalize(&repo).unwrap();
+    assert_eq!(
+        fs::read_to_string(&argv_log).unwrap(),
+        format!("static-check\n--prj-base\n{}\n", expected_repo.display()),
+        "DES-103: exact argv with the resolved repository base"
+    );
+    assert!(!repo.join("target").exists());
+    assert_eq!(git_status(&repo, true), baseline);
+}
+
 /// @brief Locate one executable on `PATH` without failing when absent.
 /// @param tool Executable file name to search for.
 /// @return First matching path on `PATH`, or `None` when the tool is not
@@ -3048,4 +3244,57 @@ fn test_tracked_shell_scripts_pass_shellcheck_when_installed() {
         output.status.success(),
         "ShellCheck reported findings on the tracked scripts:\n{report}"
     );
+}
+
+/// @brief DES-125 (TST-055): the self-contained ESLint flat configuration lints `src` and
+///        `tests` with no message when ESLint 9 or later is installed.
+/// @details expected_output = exit status `0`, one JSON result per JavaScript file with empty
+///          `messages`, zero error and warning counts, and the tracked configuration carrying
+///          the recommended rules and the declared globals; expected_exception = none. Mirrors
+///          the installed-only condition of the ShellCheck phase: ESLint absent prints `SKIP:`.
+#[test]
+fn test_eslint_flat_config_lints_sources_without_findings_when_installed() {
+    let eslint = match optional_tool("eslint") {
+        Some(path) => path,
+        None => {
+            eprintln!("SKIP: eslint not installed; the static-check phase would report it.");
+            return;
+        }
+    };
+    let config_path = Path::new(REPO_ROOT).join("eslint.config.js");
+    assert!(config_path.is_file(), "DES-125: eslint.config.js at the repository root");
+    let output = Command::new(&eslint)
+        .args(["--format", "json", "--no-color", "src", "tests"])
+        .current_dir(REPO_ROOT)
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "eslint failed:\n{report}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = serde_json::from_str(&report).expect("eslint JSON report");
+    let linted: Vec<&str> = results
+        .iter()
+        .map(|result| result["filePath"].as_str().expect("filePath"))
+        .collect();
+    assert_eq!(linted.len(), 2, "app.js and its Node test: {linted:?}");
+    for result in &results {
+        assert_eq!(result["errorCount"], 0, "{}", result["filePath"]);
+        assert_eq!(result["warningCount"], 0, "{}", result["filePath"]);
+        assert!(result["messages"].as_array().expect("messages").is_empty());
+    }
+    let config = fs::read_to_string(&config_path).unwrap();
+    for token in [
+        "files: [\"src/**/*.js\"]",
+        "files: [\"tests/**/*.js\"]",
+        "sourceType: \"script\"",
+        "window: \"readonly\"",
+        "document: \"readonly\"",
+        "\"no-undef\": \"error\"",
+        "\"no-unused-vars\": \"error\"",
+    ] {
+        assert!(config.contains(token), "eslint.config.js lacks {token}");
+    }
 }

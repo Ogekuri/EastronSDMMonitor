@@ -12,8 +12,11 @@
     │   ├── management.rs
     │   ├── mod.rs
     │   ├── service
+    │   │   ├── capture.rs
+    │   │   ├── history.rs
     │   │   ├── http.rs
     │   │   ├── lifecycle.rs
+    │   │   ├── meter.rs
     │   │   ├── mod.rs
     │   │   ├── pid_file.rs
     │   │   ├── rest_api.rs
@@ -96,7 +99,7 @@ values need no I/O and cannot fail (REQ-026). Complexity: O(1).
 
 ---
 
-# config.rs | Rust | 1256L | 68 symbols | 8 imports | 445 comments
+# config.rs | Rust | 1323L | 70 symbols | 8 imports | 450 comments
 > Path: `src/eastronsdmmonitor/config.rs`
 
 ## Imports
@@ -132,46 +135,54 @@ use super::management::PROGRAM_NAME;
 - @brief Canonical CLI path token of the parameter.
 - @brief Schema type label rendered in `--info` headings.
 
-### impl `impl ParamSpec` `priv` (L77-97)
+### impl `impl ParamSpec` `priv` (L77-109)
 - @brief Render the constraints fragment placed after the type label.
 - @details Counts the allowed values of the Selection parameter.
 - @return Constraint summary, for example `2 allowed values`.
-- fn `pub fn constraints(&self) -> String` (L81-83)
+- fn `pub fn constraints(&self) -> String` (L81-87)
   - @brief Render the constraints fragment placed after the type label.
   - @details Counts the allowed values of the Selection parameter.
   - @return Constraint summary, for example `2 allowed values`.
-- fn `pub fn allowed_values(&self) -> String` (L87-89)
+- fn `pub fn allowed_values(&self) -> String` (L91-97)
   - @brief Render the comma-separated list of allowed values.
   - @return Allowed values joined by `, `.
-- fn `pub fn allows(&self, value: &str) -> bool` (L94-96)
+- fn `pub fn allows(&self, value: &str) -> bool` (L102-108)
   - @brief Report whether one raw value is an allowed enum token.
   - @param value Raw value to test (case-sensitive).
   - @return `true` when `value` equals one allowed token.
 
-### struct `pub struct SectionSpec` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L104-111)
+### struct `pub struct SectionSpec` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L116-123)
 - @brief Canonical CLI path token of the section.
 - @brief Concise English description rendered in `--print` and `--info`.
 
-### impl `impl SectionSpec` `priv` (L113-123)
+### impl `impl SectionSpec` `priv` (L125-135)
 - @brief Look up a parameter descriptor by canonical token.
 - @details Case-sensitive comparison (REQ-022). Complexity: O(number of parameters).
 - @param token Exact parameter path token.
-- fn `pub fn param(&self, token: &str) -> Option<&'static ParamSpec>` (L118-122)
+- fn `pub fn param(&self, token: &str) -> Option<&'static ParamSpec>` (L130-134)
   - @brief Look up a parameter descriptor by canonical token.
   - @details Case-sensitive comparison (REQ-022). Complexity: O(number of parameters).
   - @param token Exact parameter path token.
   - @return Matching descriptor, or `None` when absent.
 
-- const `pub const DISABLE_VERSION_CHECK_PARAM: ParamSpec = ParamSpec {` (L126)
+- const `pub const DISABLE_VERSION_CHECK_PARAM: ParamSpec = ParamSpec {` (L138)
 - @brief Schema descriptor of the automatic-check suppression parameter (REQ-042).
-- const `pub const VERSION_CHECK_SECTION: SectionSpec = SectionSpec {` (L135)
+- const `pub const VERSION_CHECK_SECTION: SectionSpec = SectionSpec {` (L147)
 - @brief Schema descriptor of the version-check section.
-- const `pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION];` (L148)
-### fn `pub fn schema() -> &'static [SectionSpec]` (L152-154)
+### fn `pub fn parse_meters(text: &str) -> Option<Vec<(std::net::SocketAddr, u8)>>` (L156-171)
+- @brief Decode unique meter identities; reject broadcast units, zero ports and duplicate aliases.
+- @param text Comma-separated socket/unit pairs; empty denotes no meters.
+- @return Canonical socket addresses and unit numbers in configuration order.
+
+- const `pub const CAPTURE: SectionSpec = SectionSpec {` (L175)
+- @brief Capture settings stored as schema-validated string operands.
+- @satisfies REQ-087 REQ-088 REQ-092 REQ-093
+- const `pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION, CAPTURE];` (L217)
+### fn `pub fn schema() -> &'static [SectionSpec]` (L221-223)
 - @brief Access the canonical configuration schema.
 - @return Ordered slice of section descriptors.
 
-### fn `pub fn section(token: &str) -> Option<&'static SectionSpec>` (L165-167)
+### fn `pub fn section(token: &str) -> Option<&'static SectionSpec>` (L234-236)
 - @brief Look up one schema section descriptor by canonical token.
 - @details Public schema access point (DES-058): cross-module consumers
 (renderers, documentation builders) resolve sections through
@@ -182,29 +193,29 @@ O(number of sections).
 - @return Matching descriptor, or `None` when absent.
 - @satisfies DES-010 DES-058
 
-### struct `pub struct ConfigError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L174-177)
+### struct `pub struct ConfigError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L243-246)
 - @brief Diagnostic message printed on stderr.
 
-### impl `impl ConfigError` `priv` (L179-188)
+### impl `impl ConfigError` `priv` (L248-257)
 - @brief Build one configuration error from a diagnostic message.
 - @param message Diagnostic message (English, single line).
 - @return Error value carrying `message`.
-- fn `pub fn new(message: impl Into<String>) -> Self` (L183-187)
+- fn `pub fn new(message: impl Into<String>) -> Self` (L252-256)
   - @brief Build one configuration error from a diagnostic message.
   - @param message Diagnostic message (English, single line).
   - @return Error value carrying `message`.
 
-### impl `impl fmt::Display for ConfigError` `priv` (L190-197)
+### impl `impl fmt::Display for ConfigError` `priv` (L259-266)
 - @brief Render the diagnostic message.
 - @param f Output formatter.
 - @return `fmt::Result` of the formatter.
-- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L194-196)
+- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L263-265)
   - @brief Render the diagnostic message.
   - @param f Output formatter.
   - @return `fmt::Result` of the formatter.
 
-- impl `impl std::error::Error for ConfigError {}` `priv` (L199)
-### fn `pub fn config_path(home: &Path) -> PathBuf` (L208-213)
+- impl `impl std::error::Error for ConfigError {}` `priv` (L268)
+### fn `pub fn config_path(home: &Path) -> PathBuf` (L277-282)
 - @brief Resolve the absolute global configuration file path.
 - @details Joins the home directory (derived from `$HOME` by the caller,
 CTN-008) with `CONFIG_DIR_SEGMENTS` and `CONFIG_FILE_NAME`.
@@ -213,9 +224,9 @@ No project-local configuration layer exists. Complexity: O(1).
 - @return Absolute path of the global configuration JSON file.
 - @satisfies CTN-008 DES-011
 
-### fn `pub fn default_config() -> Value` (L223-246)
+### fn `pub fn default_config() -> Value` (L292-315)
 
-### fn `pub fn prune_default_values(payload: &Value) -> Value` (L260-287)
+### fn `pub fn prune_default_values(payload: &Value) -> Value` (L329-356)
 - @brief Prune schema-default values from a configuration payload.
 - @details Schema-driven normalization (DES-101): every schema parameter
 stored with a value equal to its schema default is removed,
@@ -229,7 +240,7 @@ O(number of schema parameters).
 - @return Pruned copy holding only values differing from the schema defaults.
 - @satisfies REQ-049 REQ-050 REQ-051 DES-101
 
-### fn `pub fn json_document(value: &Value) -> String` (L298-302)
+### fn `pub fn json_document(value: &Value) -> String` (L367-371)
 - @brief Serialize one JSON value as one compact JSON document.
 - @details Mirrors the default separators of the reference implementation
 (`, ` between members and `: ` after keys), so `--get` output
@@ -240,33 +251,33 @@ emitted literally. Complexity: O(value size).
 - @return Compact JSON document text.
 - @satisfies REQ-016 REQ-021
 
-### fn `fn write_json(value: &Value, text: &mut String)` `priv` (L309-339)
+### fn `fn write_json(value: &Value, text: &mut String)` `priv` (L378-408)
 - @brief Recursive worker of `json_document`.
 - @details Appends the serialized form of `value` to `text`. Complexity:
 O(value size).
 - @param value JSON value to serialize.
 - @param text Output accumulator, mutated in place.
 
-### fn `pub fn json_type_name(value: &Value) -> &'static str` (L344-353)
+### fn `pub fn json_type_name(value: &Value) -> &'static str` (L413-422)
 - @brief Name the JSON type of one value for diagnostics.
 - @param value JSON value to name.
 - @return One of `object`, `array`, `string`, `number`, `boolean`, `null`.
 
-### fn `fn quoted(token: &str) -> String` `priv` (L358-360)
+### fn `fn quoted(token: &str) -> String` `priv` (L427-429)
 - @brief Wrap one token in single quotes for diagnostics.
 - @param token Token to quote.
 - @return `'<token>'`.
 
-### fn `fn bracketed(tokens: &[&str]) -> String` `priv` (L365-368)
+### fn `fn bracketed(tokens: &[&str]) -> String` `priv` (L434-437)
 - @brief Render a sorted token list in bracketed form for diagnostics.
 - @param tokens Tokens to quote and join.
 - @return `['a', 'b']`-shaped list text.
 
-### fn `fn sorted(tokens: &mut Vec<&str>)` `priv` (L372-375)
+### fn `fn sorted(tokens: &mut Vec<&str>)` `priv` (L441-444)
 - @brief Sort and deduplicate a mutable token vector in place.
 - @param tokens Token vector to order (byte order, as Python `sorted` for ASCII).
 
-### fn `fn unknown_keys_message(prefix: &str, label: &str, unknown: &[&str]) -> String` `priv` (L384-386)
+### fn `fn unknown_keys_message(prefix: &str, label: &str, unknown: &[&str]) -> String` `priv` (L453-455)
 - @brief Build an unknown-key diagnostic.
 - @details Absent schema members are valid sparse storage (REQ-053), so
 only unknown keys produce mismatch diagnostics.
@@ -275,7 +286,7 @@ only unknown keys produce mismatch diagnostics.
 - @param unknown Unknown keys.
 - @return Diagnostic naming the unknown keys.
 
-### fn `pub fn validate_config(payload: &Value) -> Result<(), ConfigError>` (L401-461)
+### fn `pub fn validate_config(payload: &Value) -> Result<(), ConfigError>` (L470-530)
 - @brief Validate a configuration payload against the schema (sparse form).
 - @details JSON object root; unknown section and parameter keys are
 rejected; schema sections and parameters absent from the
@@ -290,7 +301,7 @@ number of schema parameters).
 enum-membership mismatch; the message names the offending path.
 - @satisfies DES-010 REQ-017 REQ-018 REQ-022 REQ-042 REQ-049 REQ-053
 
-### fn `fn open_temporary(path: &Path) -> io::Result<File>` `priv` (L470-476)
+### fn `fn open_temporary(path: &Path) -> io::Result<File>` `priv` (L539-545)
 - @brief Open the same-directory temporary file used by the atomic write.
 - @details `create_new` guarantees exclusivity (never truncates an
 existing file); on Unix the file is created with mode `0600`
@@ -299,7 +310,7 @@ like `mkstemp`. Complexity: O(1).
 - @return Opened write-only file handle.
 - @exception io::Error When the file exists or cannot be created.
 
-### fn `fn read_prior_mode(path: &Path) -> Option<u32>` `priv` (L484-496)
+### fn `fn read_prior_mode(path: &Path) -> Option<u32>` `priv` (L553-565)
 - @brief Read the permission bits of an existing target file.
 - @details On Unix returns the `0o777` mask of the current file mode, or
 `None` when the target does not exist; other platforms always
@@ -307,7 +318,7 @@ return `None` (no mode preservation).
 - @param path Target file path.
 - @return Permission bits, or `None`.
 
-### fn `fn apply_prior_mode(temporary_path: &Path, mode: Option<u32>) -> io::Result<()>` `priv` (L504-512)
+### fn `fn apply_prior_mode(temporary_path: &Path, mode: Option<u32>) -> io::Result<()>` `priv` (L573-581)
 - @brief Apply prior permission bits to the temporary file.
 - @details No-op without prior bits or on non-Unix platforms. Complexity: O(1).
 - @param temporary_path Temporary file path.
@@ -315,7 +326,7 @@ return `None` (no mode preservation).
 - @return `Ok(())` after applying the mode.
 - @exception io::Error When the mode cannot be applied.
 
-### fn `fn commit_temporary(` `priv` (L525-538)
+### fn `fn commit_temporary(` `priv` (L594-607)
 - @brief Write, fsync, and atomically move the temporary file onto the target.
 - @details Sequence of the atomic replace (DES-014): write all bytes,
 flush, fsync, close, apply the prior permission bits, then
@@ -328,9 +339,9 @@ flush, fsync, close, apply the prior permission bits, then
 - @return `Ok(())` after the rename.
 - @exception io::Error When the write, fsync, mode application, or rename fails.
 
-- const `static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);` `priv` (L541)
+- const `static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);` `priv` (L610)
 - @brief Monotonic counter keeping temporary file names unique per process.
-### fn `pub fn atomic_write_json(path: &Path, payload: &Value) -> Result<(), ConfigError>` (L561-596)
+### fn `pub fn atomic_write_json(path: &Path, payload: &Value) -> Result<(), ConfigError>` (L630-665)
 - @brief Persist a validated payload atomically (DES-014).
 - @details Serializes the payload with two-space indentation and a
 trailing newline, creates missing parent directories, writes a
@@ -350,7 +361,7 @@ original file stays untouched.
 - @post On success the file holds exactly the serialized payload with
 two-space indentation and a trailing newline.
 
-### fn `pub fn ensure_bootstrapped(path: &Path) -> Result<(), ConfigError>` (L610-625)
+### fn `pub fn ensure_bootstrapped(path: &Path) -> Result<(), ConfigError>` (L679-694)
 - @brief Create missing directories and bootstrap an absent file.
 - @details Applicable configuration commands call this before executing.
 The absent file initializes as an empty JSON object (REQ-052):
@@ -364,7 +375,7 @@ surface invalid files as errors. Complexity: O(1).
 bootstrap file cannot be written.
 - @satisfies REQ-049 REQ-051 REQ-052
 
-### fn `pub fn read_payload(path: &Path) -> Result<Value, ConfigError>` (L634-645)
+### fn `pub fn read_payload(path: &Path) -> Result<Value, ConfigError>` (L703-714)
 - @brief Read and parse the persisted configuration JSON document.
 - @details Requires an existing file, reads it as UTF-8 text, and parses
 the JSON document; every failure raises without returning a
@@ -373,7 +384,7 @@ partial result (REQ-023). Complexity: O(file length).
 - @return Parsed JSON payload.
 - @exception ConfigError When the file is absent, unreadable, or malformed JSON.
 
-### fn `pub fn load_strict(path: &Path) -> Result<Value, ConfigError>` (L659-663)
+### fn `pub fn load_strict(path: &Path) -> Result<Value, ConfigError>` (L728-732)
 - @brief Load and strictly validate the global configuration.
 - @details Reads the file at `path`, parses JSON, and applies the sparse
 `validate_config`: absent schema members are valid defaults
@@ -387,7 +398,7 @@ REQ-049).
 JSON, or schema-invalid.
 - @satisfies REQ-049 REQ-053
 
-### fn `pub fn load_display(path: &Path) -> Result<Value, ConfigError>` (L682-704)
+### fn `pub fn load_display(path: &Path) -> Result<Value, ConfigError>` (L751-773)
 - @brief Load the schema-shaped display view of the configuration.
 - @details Read-only loader of the schema-driven `--print` and `--info`
 renderers (DES-010, DES-012): requires a JSON-object root,
@@ -406,7 +417,7 @@ current value (schema default when absent from the file).
 JSON, or its root is not a JSON object.
 - @satisfies DES-010 TST-008 REQ-019 REQ-023
 
-### fn `pub fn effective_config(payload: &Value) -> Value` (L717-742)
+### fn `pub fn effective_config(payload: &Value) -> Value` (L786-809)
 - @brief Materialize the effective configuration from a sparse payload.
 - @details Starts from the schema defaults (`default_config`) and overlays
 every schema member present in the sparse payload (REQ-049),
@@ -419,7 +430,7 @@ parameters).
 - @return Full-schema payload holding the effective values.
 - @satisfies REQ-016 REQ-049 REQ-053
 
-### fn `pub fn version_check_disabled(path: &Path) -> bool` (L756-763)
+### fn `pub fn version_check_disabled(path: &Path) -> bool` (L823-830)
 - @brief Report whether the automatic version check is disabled.
 - @details Tolerant runtime reader (REQ-044): loads the schema-shaped
 display view and compares the `disable-version-check` value
@@ -433,25 +444,25 @@ the suppression (REQ-042, TST-008). Complexity: O(file length).
 the enabling enum token; `false` otherwise.
 - @satisfies REQ-042 REQ-043 REQ-044
 
-### enum `pub enum ConfigPath` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L769-779)
+### enum `pub enum ConfigPath` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L836-846)
 - @brief Whole-section path `Section`.
 - @brief Parameter path `Section:Parameter`.
 
-### impl `impl ConfigPath` `priv` (L781-801)
+### impl `impl ConfigPath` `priv` (L848-868)
 - @brief Access the owning section descriptor.
 - @return Section descriptor of the resolved path.
-- const `pub const fn section(&self) -> &'static SectionSpec` (L784)
+- const `pub const fn section(&self) -> &'static SectionSpec` (L851)
   - @brief Access the owning section descriptor.
   - @return Section descriptor of the resolved path.
-- fn `pub fn canonical_path(&self) -> String` (L793-800)
+- fn `pub fn canonical_path(&self) -> String` (L860-867)
   - @brief Render the canonical path text.
   - @return `Section` or `Section:Parameter`.
 
-### fn `fn valid_sections() -> String` `priv` (L805-812)
+### fn `fn valid_sections() -> String` `priv` (L872-879)
 - @brief Render the comma-separated list of valid section tokens.
 - @return Valid sections, or the empty-schema explanation.
 
-### fn `pub fn resolve_path(path: &str) -> Result<ConfigPath, ConfigError>` (L826-866)
+### fn `pub fn resolve_path(path: &str) -> Result<ConfigPath, ConfigError>` (L893-933)
 - @brief Resolve a canonical configuration path against the schema.
 - @details Case-sensitive colon-separated tokens (REQ-022). This schema
 defines exactly two depths: `Section` and `Section:Parameter`;
@@ -465,7 +476,7 @@ parameter tokens, and excessive depth; messages list valid
 alternatives.
 - @satisfies REQ-022 REQ-023
 
-### fn `pub fn get_value<'a>(payload: &'a Value, path: &ConfigPath) -> &'a Value` (L876-882)
+### fn `pub fn get_value<'a>(payload: &'a Value, path: &ConfigPath) -> &'a Value` (L943-949)
 - @brief Extract the JSON value stored at a resolved path.
 - @details Depth 1 yields the section object; depth 2 yields the
 parameter value; the caller serializes it with `json_document`.
@@ -475,7 +486,7 @@ Complexity: O(1).
 - @return Reference to the stored value.
 - @pre `payload` holds the section and parameter keys of `path`.
 
-### fn `pub fn parse_value(spec: &ParamSpec, raw: &str) -> Result<String, ConfigError>` (L894-904)
+### fn `pub fn parse_value(spec: &ParamSpec, raw: &str) -> Result<String, ConfigError>` (L961-971)
 - @brief Parse a raw CLI operand into the schema type of one parameter.
 - @details Selection parameters accept exactly one enum token; JSON
 quoting is not stripped, so quoted input is rejected (REQ-017
@@ -487,7 +498,7 @@ typed parsing before write). Complexity: O(operand length).
 enumerates the valid values.
 - @satisfies REQ-017 REQ-022
 
-### fn `fn root_mut(payload: &mut Value) -> Result<&mut Map<String, Value>, ConfigError>` `priv` (L912-919)
+### fn `fn root_mut(payload: &mut Value) -> Result<&mut Map<String, Value>, ConfigError>` `priv` (L979-986)
 - @brief Borrow the mutable root object of a payload.
 - @details Panic-free replacement for `Value` index mutation: a non-object
 root yields a `ConfigError` instead of a panic.
@@ -495,7 +506,7 @@ root yields a `ConfigError` instead of a panic.
 - @return Mutable reference to the root object.
 - @exception ConfigError When the root is not a JSON object.
 
-### fn `pub fn set_value(payload: &Value, path: &str, raw: &str) -> Result<Value, ConfigError>` (L938-968)
+### fn `pub fn set_value(payload: &Value, path: &str, raw: &str) -> Result<Value, ConfigError>` (L1005-1035)
 - @brief Apply a validated `--set` mutation and return the sparse result.
 - @details Depth 1 replaces the whole section with a parsed
 schema-compatible JSON object; depth 2 parses the operand into
@@ -514,7 +525,7 @@ O(payload size).
 validation failure; no mutation occurs.
 - @satisfies REQ-017 REQ-023 REQ-049 REQ-050 REQ-051 DES-101
 
-### fn `pub fn unset_value(payload: &Value, path: &str) -> Result<Value, ConfigError>` (L984-1003)
+### fn `pub fn unset_value(payload: &Value, path: &str) -> Result<Value, ConfigError>` (L1051-1070)
 - @brief Apply an `--unset` restore-to-default mutation.
 - @details Depth 1 removes the whole section from the payload; depth 2
 removes the parameter member from its section (REQ-018):
@@ -530,9 +541,9 @@ Complexity: O(payload size).
 - @exception ConfigError On path resolution or validation failure.
 - @satisfies REQ-018 REQ-023 REQ-049 REQ-051 DES-101
 
-### fn `pub fn operand_values(` (L1017-1040)
+### fn `pub fn operand_values(` (L1084-1107)
 
-### fn `pub fn usage_examples(flag: &str) -> String` (L1050-1095)
+### fn `pub fn usage_examples(flag: &str) -> String` (L1117-1162)
 - @brief Build schema-valid usage examples for one configuration flag.
 - @details Examples derive from the first schema section so they always
 carry complete canonical paths and real schema-valid values
@@ -542,7 +553,7 @@ Complexity: O(1).
 - @param flag Exact flag token (for example `--set`).
 - @return ` or `-joined example command operands.
 
-### fn `pub fn fail(error: &ConfigError, err: &mut dyn Write) -> io::Result<i32>` (L1105-1108)
+### fn `pub fn fail(error: &ConfigError, err: &mut dyn Write) -> io::Result<i32>` (L1172-1175)
 - @brief Report a configuration failure and yield the exit status.
 - @details Diagnostics go to the error writer with an `Error:` prefix; the
 success writer stays untouched so no partial output exists
@@ -552,12 +563,12 @@ success writer stays untouched so no partial output exists
 - @return `Ok(1)` after the write (exit status 1, REQ-023).
 - @exception io::Error When the writer fails.
 
-### fn `fn single(operands: Vec<String>) -> String` `priv` (L1113-1115)
+### fn `fn single(operands: Vec<String>) -> String` `priv` (L1180-1182)
 - @brief Pop the single operand of a validated one-operand list.
 - @param operands Operand list validated to hold exactly one token.
 - @return The operand.
 
-### fn `pub fn handle_get(` (L1133-1153)
+### fn `pub fn handle_get(` (L1200-1220)
 - @brief Execute `--get Path` (REQ-016).
 - @details Bootstraps storage, loads and strictly validates the sparse
 file (REQ-053), materializes the effective configuration
@@ -575,7 +586,7 @@ Complexity: O(file length).
 - @exception io::Error When a writer fails.
 - @satisfies REQ-016 REQ-022 REQ-023 REQ-049 REQ-053
 
-### fn `pub fn handle_set(` (L1168-1190)
+### fn `pub fn handle_set(` (L1235-1257)
 - @brief Execute `--set Path Value` (REQ-017, DES-014).
 - @details Parses `Value` into the schema type, normalizes the resulting
 configuration by pruning default-valued members (DES-101,
@@ -590,7 +601,7 @@ Complexity: O(file length).
 - @exception io::Error When a writer fails.
 - @satisfies REQ-017 REQ-022 REQ-023 REQ-049 REQ-050 REQ-051 DES-014 DES-101
 
-### fn `pub fn handle_unset(` (L1204-1222)
+### fn `pub fn handle_unset(` (L1271-1289)
 - @brief Execute `--unset Path` (REQ-018, DES-014).
 - @details Restores the targeted parameter or section to its schema
 default by removing the stored members (sparse storage,
@@ -604,7 +615,7 @@ Complexity: O(file length).
 - @exception io::Error When a writer fails.
 - @satisfies REQ-018 REQ-022 REQ-023 REQ-049 REQ-051 DES-014 DES-101
 
-### fn `pub fn handle_print_raw(` (L1236-1256)
+### fn `pub fn handle_print_raw(` (L1303-1323)
 - @brief Execute `--print-raw` (REQ-021).
 - @details Emits the exact bytes of the global configuration JSON file
 without parsing, reformatting, headings, or trailing text; no
@@ -629,71 +640,73 @@ Complexity: O(file length).
 |`DISABLE_VERSION_CHECK_ENABLED_VALUE`|const|pub|54||
 |`DISABLE_VERSION_CHECK_DEFAULT_VALUE`|const|pub|57||
 |`ParamSpec`|struct|pub|64-75|pub struct ParamSpec|
-|`ParamSpec`|impl|priv|77-97|impl ParamSpec|
-|`ParamSpec.constraints`|fn|pub|81-83|pub fn constraints(&self) -> String|
-|`ParamSpec.allowed_values`|fn|pub|87-89|pub fn allowed_values(&self) -> String|
-|`ParamSpec.allows`|fn|pub|94-96|pub fn allows(&self, value: &str) -> bool|
-|`SectionSpec`|struct|pub|104-111|pub struct SectionSpec|
-|`SectionSpec`|impl|priv|113-123|impl SectionSpec|
-|`SectionSpec.param`|fn|pub|118-122|pub fn param(&self, token: &str) -> Option<&'static Param...|
-|`DISABLE_VERSION_CHECK_PARAM`|const|pub|126||
-|`VERSION_CHECK_SECTION`|const|pub|135||
-|`SCHEMA`|const|pub|148||
-|`schema`|fn|pub|152-154|pub fn schema() -> &'static [SectionSpec]|
-|`section`|fn|pub|165-167|pub fn section(token: &str) -> Option<&'static SectionSpec>|
-|`ConfigError`|struct|pub|174-177|pub struct ConfigError|
-|`ConfigError`|impl|priv|179-188|impl ConfigError|
-|`ConfigError.new`|fn|pub|183-187|pub fn new(message: impl Into<String>) -> Self|
-|`fmt`|impl|priv|190-197|impl fmt::Display for ConfigError|
-|`fmt.fmt`|fn|priv|194-196|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
-|`std`|impl|priv|199|impl std::error::Error for ConfigError {}|
-|`config_path`|fn|pub|208-213|pub fn config_path(home: &Path) -> PathBuf|
-|`default_config`|fn|pub|223-246|pub fn default_config() -> Value|
-|`prune_default_values`|fn|pub|260-287|pub fn prune_default_values(payload: &Value) -> Value|
-|`json_document`|fn|pub|298-302|pub fn json_document(value: &Value) -> String|
-|`write_json`|fn|priv|309-339|fn write_json(value: &Value, text: &mut String)|
-|`json_type_name`|fn|pub|344-353|pub fn json_type_name(value: &Value) -> &'static str|
-|`quoted`|fn|priv|358-360|fn quoted(token: &str) -> String|
-|`bracketed`|fn|priv|365-368|fn bracketed(tokens: &[&str]) -> String|
-|`sorted`|fn|priv|372-375|fn sorted(tokens: &mut Vec<&str>)|
-|`unknown_keys_message`|fn|priv|384-386|fn unknown_keys_message(prefix: &str, label: &str, unknow...|
-|`validate_config`|fn|pub|401-461|pub fn validate_config(payload: &Value) -> Result<(), Con...|
-|`open_temporary`|fn|priv|470-476|fn open_temporary(path: &Path) -> io::Result<File>|
-|`read_prior_mode`|fn|priv|484-496|fn read_prior_mode(path: &Path) -> Option<u32>|
-|`apply_prior_mode`|fn|priv|504-512|fn apply_prior_mode(temporary_path: &Path, mode: Option<u...|
-|`commit_temporary`|fn|priv|525-538|fn commit_temporary(|
-|`TEMPORARY_COUNTER`|const|priv|541||
-|`atomic_write_json`|fn|pub|561-596|pub fn atomic_write_json(path: &Path, payload: &Value) ->...|
-|`ensure_bootstrapped`|fn|pub|610-625|pub fn ensure_bootstrapped(path: &Path) -> Result<(), Con...|
-|`read_payload`|fn|pub|634-645|pub fn read_payload(path: &Path) -> Result<Value, ConfigE...|
-|`load_strict`|fn|pub|659-663|pub fn load_strict(path: &Path) -> Result<Value, ConfigEr...|
-|`load_display`|fn|pub|682-704|pub fn load_display(path: &Path) -> Result<Value, ConfigE...|
-|`effective_config`|fn|pub|717-742|pub fn effective_config(payload: &Value) -> Value|
-|`version_check_disabled`|fn|pub|756-763|pub fn version_check_disabled(path: &Path) -> bool|
-|`ConfigPath`|enum|pub|769-779|pub enum ConfigPath|
-|`ConfigPath`|impl|priv|781-801|impl ConfigPath|
-|`ConfigPath.fn`|const|pub|784||
-|`ConfigPath.canonical_path`|fn|pub|793-800|pub fn canonical_path(&self) -> String|
-|`valid_sections`|fn|priv|805-812|fn valid_sections() -> String|
-|`resolve_path`|fn|pub|826-866|pub fn resolve_path(path: &str) -> Result<ConfigPath, Con...|
-|`get_value`|fn|pub|876-882|pub fn get_value<'a>(payload: &'a Value, path: &ConfigPat...|
-|`parse_value`|fn|pub|894-904|pub fn parse_value(spec: &ParamSpec, raw: &str) -> Result...|
-|`root_mut`|fn|priv|912-919|fn root_mut(payload: &mut Value) -> Result<&mut Map<Strin...|
-|`set_value`|fn|pub|938-968|pub fn set_value(payload: &Value, path: &str, raw: &str) ...|
-|`unset_value`|fn|pub|984-1003|pub fn unset_value(payload: &Value, path: &str) -> Result...|
-|`operand_values`|fn|pub|1017-1040|pub fn operand_values(|
-|`usage_examples`|fn|pub|1050-1095|pub fn usage_examples(flag: &str) -> String|
-|`fail`|fn|pub|1105-1108|pub fn fail(error: &ConfigError, err: &mut dyn Write) -> ...|
-|`single`|fn|priv|1113-1115|fn single(operands: Vec<String>) -> String|
-|`handle_get`|fn|pub|1133-1153|pub fn handle_get(|
-|`handle_set`|fn|pub|1168-1190|pub fn handle_set(|
-|`handle_unset`|fn|pub|1204-1222|pub fn handle_unset(|
-|`handle_print_raw`|fn|pub|1236-1256|pub fn handle_print_raw(|
+|`ParamSpec`|impl|priv|77-109|impl ParamSpec|
+|`ParamSpec.constraints`|fn|pub|81-87|pub fn constraints(&self) -> String|
+|`ParamSpec.allowed_values`|fn|pub|91-97|pub fn allowed_values(&self) -> String|
+|`ParamSpec.allows`|fn|pub|102-108|pub fn allows(&self, value: &str) -> bool|
+|`SectionSpec`|struct|pub|116-123|pub struct SectionSpec|
+|`SectionSpec`|impl|priv|125-135|impl SectionSpec|
+|`SectionSpec.param`|fn|pub|130-134|pub fn param(&self, token: &str) -> Option<&'static Param...|
+|`DISABLE_VERSION_CHECK_PARAM`|const|pub|138||
+|`VERSION_CHECK_SECTION`|const|pub|147||
+|`parse_meters`|fn|pub|156-171|pub fn parse_meters(text: &str) -> Option<Vec<(std::net::...|
+|`CAPTURE`|const|pub|175||
+|`SCHEMA`|const|pub|217||
+|`schema`|fn|pub|221-223|pub fn schema() -> &'static [SectionSpec]|
+|`section`|fn|pub|234-236|pub fn section(token: &str) -> Option<&'static SectionSpec>|
+|`ConfigError`|struct|pub|243-246|pub struct ConfigError|
+|`ConfigError`|impl|priv|248-257|impl ConfigError|
+|`ConfigError.new`|fn|pub|252-256|pub fn new(message: impl Into<String>) -> Self|
+|`fmt`|impl|priv|259-266|impl fmt::Display for ConfigError|
+|`fmt.fmt`|fn|priv|263-265|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`std`|impl|priv|268|impl std::error::Error for ConfigError {}|
+|`config_path`|fn|pub|277-282|pub fn config_path(home: &Path) -> PathBuf|
+|`default_config`|fn|pub|292-315|pub fn default_config() -> Value|
+|`prune_default_values`|fn|pub|329-356|pub fn prune_default_values(payload: &Value) -> Value|
+|`json_document`|fn|pub|367-371|pub fn json_document(value: &Value) -> String|
+|`write_json`|fn|priv|378-408|fn write_json(value: &Value, text: &mut String)|
+|`json_type_name`|fn|pub|413-422|pub fn json_type_name(value: &Value) -> &'static str|
+|`quoted`|fn|priv|427-429|fn quoted(token: &str) -> String|
+|`bracketed`|fn|priv|434-437|fn bracketed(tokens: &[&str]) -> String|
+|`sorted`|fn|priv|441-444|fn sorted(tokens: &mut Vec<&str>)|
+|`unknown_keys_message`|fn|priv|453-455|fn unknown_keys_message(prefix: &str, label: &str, unknow...|
+|`validate_config`|fn|pub|470-530|pub fn validate_config(payload: &Value) -> Result<(), Con...|
+|`open_temporary`|fn|priv|539-545|fn open_temporary(path: &Path) -> io::Result<File>|
+|`read_prior_mode`|fn|priv|553-565|fn read_prior_mode(path: &Path) -> Option<u32>|
+|`apply_prior_mode`|fn|priv|573-581|fn apply_prior_mode(temporary_path: &Path, mode: Option<u...|
+|`commit_temporary`|fn|priv|594-607|fn commit_temporary(|
+|`TEMPORARY_COUNTER`|const|priv|610||
+|`atomic_write_json`|fn|pub|630-665|pub fn atomic_write_json(path: &Path, payload: &Value) ->...|
+|`ensure_bootstrapped`|fn|pub|679-694|pub fn ensure_bootstrapped(path: &Path) -> Result<(), Con...|
+|`read_payload`|fn|pub|703-714|pub fn read_payload(path: &Path) -> Result<Value, ConfigE...|
+|`load_strict`|fn|pub|728-732|pub fn load_strict(path: &Path) -> Result<Value, ConfigEr...|
+|`load_display`|fn|pub|751-773|pub fn load_display(path: &Path) -> Result<Value, ConfigE...|
+|`effective_config`|fn|pub|786-809|pub fn effective_config(payload: &Value) -> Value|
+|`version_check_disabled`|fn|pub|823-830|pub fn version_check_disabled(path: &Path) -> bool|
+|`ConfigPath`|enum|pub|836-846|pub enum ConfigPath|
+|`ConfigPath`|impl|priv|848-868|impl ConfigPath|
+|`ConfigPath.fn`|const|pub|851||
+|`ConfigPath.canonical_path`|fn|pub|860-867|pub fn canonical_path(&self) -> String|
+|`valid_sections`|fn|priv|872-879|fn valid_sections() -> String|
+|`resolve_path`|fn|pub|893-933|pub fn resolve_path(path: &str) -> Result<ConfigPath, Con...|
+|`get_value`|fn|pub|943-949|pub fn get_value<'a>(payload: &'a Value, path: &ConfigPat...|
+|`parse_value`|fn|pub|961-971|pub fn parse_value(spec: &ParamSpec, raw: &str) -> Result...|
+|`root_mut`|fn|priv|979-986|fn root_mut(payload: &mut Value) -> Result<&mut Map<Strin...|
+|`set_value`|fn|pub|1005-1035|pub fn set_value(payload: &Value, path: &str, raw: &str) ...|
+|`unset_value`|fn|pub|1051-1070|pub fn unset_value(payload: &Value, path: &str) -> Result...|
+|`operand_values`|fn|pub|1084-1107|pub fn operand_values(|
+|`usage_examples`|fn|pub|1117-1162|pub fn usage_examples(flag: &str) -> String|
+|`fail`|fn|pub|1172-1175|pub fn fail(error: &ConfigError, err: &mut dyn Write) -> ...|
+|`single`|fn|priv|1180-1182|fn single(operands: Vec<String>) -> String|
+|`handle_get`|fn|pub|1200-1220|pub fn handle_get(|
+|`handle_set`|fn|pub|1235-1257|pub fn handle_set(|
+|`handle_unset`|fn|pub|1271-1289|pub fn handle_unset(|
+|`handle_print_raw`|fn|pub|1303-1323|pub fn handle_print_raw(|
 
 
 ---
 
-# config_render.rs | Rust | 619L | 30 symbols | 6 imports | 223 comments
+# config_render.rs | Rust | 632L | 30 symbols | 6 imports | 223 comments
 > Path: `src/eastronsdmmonitor/config_render.rs`
 
 ## Imports
@@ -856,7 +869,7 @@ not a string. Complexity: O(1).
 - @return Section node carrying parameter child nodes.
 - @satisfies REQ-019
 
-### fn `pub fn build_print_parameter(section: &SectionSpec, param: &ParamSpec, value: &str) -> ConfigNode` (L368-386)
+### fn `pub fn build_print_parameter(section: &SectionSpec, param: &ParamSpec, value: &str) -> ConfigNode` (L368-390)
 - @brief Build a `--print` node for one selection parameter.
 - @details Heading shows `Token = <JSON value>` plus `(default)` or
 `(custom | default: <JSON default>)`; the attached `Sel` and
@@ -867,7 +880,7 @@ not a string. Complexity: O(1).
 - @return Parameter node with table detail lines.
 - @satisfies REQ-019
 
-### fn `pub fn build_info_section(section: &SectionSpec) -> ConfigNode` (L395-417)
+### fn `pub fn build_info_section(section: &SectionSpec) -> ConfigNode` (L399-421)
 - @brief Build an `--info` node for one fixed-schema section.
 - @details Metadata precedes real children: a complete `Full overwrite`
 command with a schema-valid sample object and a complete
@@ -876,7 +889,7 @@ command with a schema-valid sample object and a complete
 - @return Section node with metadata details and children.
 - @satisfies REQ-020
 
-### fn `pub fn build_info_parameter(section: &SectionSpec, param: &ParamSpec) -> ConfigNode` (L429-474)
+### fn `pub fn build_info_parameter(section: &SectionSpec, param: &ParamSpec) -> ConfigNode` (L433-487)
 - @brief Build an `--info` node for one selection parameter.
 - @details Heading reads `Token - [Type: constraints] description`;
 attached details are the `Default` line with its restore
@@ -888,7 +901,7 @@ schema-valid example value, and the `Allowed Values` table
 - @return Parameter node with documentation details.
 - @satisfies REQ-020
 
-### fn `pub fn build_print_root(payload: &Value, path: Option<&str>) -> Result<ConfigNode, ConfigError>` (L487-509)
+### fn `pub fn build_print_root(payload: &Value, path: Option<&str>) -> Result<ConfigNode, ConfigError>` (L500-522)
 - @brief Build the display root for `--print`.
 - @details Without a path the virtual `Application_Configuration` root
 carries the schema sections as children; with a canonical path
@@ -901,7 +914,7 @@ followed by its real descendants, without invented ancestors
 - @exception ConfigError When `config::resolve_path` rejects the path (REQ-022).
 - @satisfies REQ-019 REQ-022 DES-058
 
-### fn `pub fn build_info_root(path: Option<&str>) -> Result<ConfigNode, ConfigError>` (L519-534)
+### fn `pub fn build_info_root(path: Option<&str>) -> Result<ConfigNode, ConfigError>` (L532-547)
 - @brief Build the display root for `--info`.
 - @details Same node set as `--print` with documentation headings and
 detail formatters; a requested path renders that node as the
@@ -911,7 +924,7 @@ unconnected display root with its descendants (REQ-020).
 - @exception ConfigError When `config::resolve_path` rejects the path (REQ-022).
 - @satisfies REQ-020 REQ-022 DES-058
 
-### fn `fn render_tree_command(` `priv` (L548-559)
+### fn `fn render_tree_command(` `priv` (L561-572)
 - @brief Load the display payload and render one configuration tree.
 - @details Shared prologue of `--print` and `--info`: validates the
 operand count against `flag`, bootstraps storage, loads the
@@ -925,7 +938,7 @@ length + output length).
 - @return Rendered tree text without trailing newline.
 - @exception ConfigError On operand, file, path, or rendering failures.
 
-### fn `pub fn handle_print(` (L577-590)
+### fn `pub fn handle_print(` (L590-603)
 - @brief Execute `--print [Path]` (REQ-019).
 - @details Bootstraps storage, loads the schema-shaped display view via
 `config::load_display` so content persisted by an older schema
@@ -943,7 +956,7 @@ the success writer and report one diagnostic with exit 1
 - @exception io::Error When a writer fails.
 - @satisfies REQ-019 REQ-023
 
-### fn `pub fn handle_info(` (L606-619)
+### fn `pub fn handle_info(` (L619-632)
 - @brief Execute `--info [Path]` (REQ-020).
 - @details Shares the renderer with `--print` and loads the same
 schema-shaped display view so content persisted by an older
@@ -984,14 +997,14 @@ and report one diagnostic with exit 1 (REQ-023).
 |`current_value`|fn|priv|319-323|fn current_value<'a>(payload: &'a Value, section_token: &...|
 |`section_heading`|fn|priv|329-334|fn section_heading(section: &SectionSpec) -> String|
 |`build_print_section`|fn|pub|341-357|pub fn build_print_section(section: &SectionSpec, payload...|
-|`build_print_parameter`|fn|pub|368-386|pub fn build_print_parameter(section: &SectionSpec, param...|
-|`build_info_section`|fn|pub|395-417|pub fn build_info_section(section: &SectionSpec) -> Confi...|
-|`build_info_parameter`|fn|pub|429-474|pub fn build_info_parameter(section: &SectionSpec, param:...|
-|`build_print_root`|fn|pub|487-509|pub fn build_print_root(payload: &Value, path: Option<&st...|
-|`build_info_root`|fn|pub|519-534|pub fn build_info_root(path: Option<&str>) -> Result<Conf...|
-|`render_tree_command`|fn|priv|548-559|fn render_tree_command(|
-|`handle_print`|fn|pub|577-590|pub fn handle_print(|
-|`handle_info`|fn|pub|606-619|pub fn handle_info(|
+|`build_print_parameter`|fn|pub|368-390|pub fn build_print_parameter(section: &SectionSpec, param...|
+|`build_info_section`|fn|pub|399-421|pub fn build_info_section(section: &SectionSpec) -> Confi...|
+|`build_info_parameter`|fn|pub|433-487|pub fn build_info_parameter(section: &SectionSpec, param:...|
+|`build_print_root`|fn|pub|500-522|pub fn build_print_root(payload: &Value, path: Option<&st...|
+|`build_info_root`|fn|pub|532-547|pub fn build_info_root(path: Option<&str>) -> Result<Conf...|
+|`render_tree_command`|fn|priv|561-572|fn render_tree_command(|
+|`handle_print`|fn|pub|590-603|pub fn handle_print(|
+|`handle_info`|fn|pub|619-632|pub fn handle_info(|
 
 
 ---
@@ -1416,6 +1429,247 @@ the child exit code, or `1` when the child cannot spawn.
 
 ---
 
+# capture.rs | Rust | 247L | 12 symbols | 9 imports | 78 comments
+> Path: `src/eastronsdmmonitor/service/capture.rs`
+
+## Imports
+```
+use super::history::{cutoff, Device, History, Values};
+use super::meter::{read_metric, METRICS};
+use super::supervisor::{Service, ServiceContext, ServiceError, StopToken};
+use crate::eastronsdmmonitor::{config, version_check};
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::io;
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+```
+
+## Definitions
+
+- const `pub const CONNECT_TIMEOUT: Duration = Duration::from_millis(650);` (L30)
+- @brief Connection budget of one endpoint session establishment.
+- @details Bounded so an unreachable gateway delays one sweep by less than one poll period.
+- const `pub const WRITE_TIMEOUT: Duration = Duration::from_millis(150);` (L32)
+- @brief Write budget of one request frame.
+- const `pub const TICK: Duration = Duration::from_millis(100);` (L34)
+- @brief Scheduler tick: the stop token is observed at least this often (DES-114).
+- const `pub const HISTORY_DIR: &str = ".local/share/eastronsdmmonitor/history";` (L36)
+- @brief Path of the history directory relative to the home directory.
+### struct `pub struct Capture` (L39-55)
+- @brief Runner of the `data-capture-monitoring` slot; stateless, every run rebuilds its sessions.
+- @brief Validated effective capture settings of one scheduler iteration.
+- @details Decoded from the full-schema configuration projection, so schema defaults apply
+
+### struct `struct Settings` `priv` `#[derive(PartialEq)]` (L46-55)
+- @brief Ordered endpoint and unit pairs (REQ-087).
+- @brief Monotonic polling period (REQ-088).
+
+### impl `impl Settings` `priv` (L57-88)
+- @brief Decode the capture settings from the effective configuration.
+- @details Reads the `capture` section of the full-schema projection under the
+- fn `fn load(context: &ServiceContext) -> Result<Self, ServiceError>` `priv` (L67-87)
+  - @brief Decode the capture settings from the effective configuration.
+  - @details Reads the `capture` section of the full-schema projection under the
+configuration lock; a missing or invalid member yields `ServiceError::Failure`
+(the schema validation upstream makes this unreachable for persisted files).
+Complexity: O(number of devices).
+  - @param context Execution context holding the configuration handle.
+  - @return Decoded settings.
+  - @exception ServiceError::Failure On a poisoned configuration lock or an invalid member.
+  - @satisfies REQ-087 REQ-088 REQ-092 REQ-093
+
+### fn `fn acquire(` `priv` (L101-129)
+- @brief Acquire the full metric sweep of one device on the shared session of its endpoint.
+- @details Connects on first use and keeps the session in `streams`; every metric is read in
+`METRICS` order, an unavailable quantity stays NaN, and the stop token is observed
+between transactions. A framing or transport failure removes the session so the next
+sweep reconnects (REQ-089). Complexity: O(metrics) per device.
+- @param device Endpoint and unit to read.
+- @param streams Session per endpoint, mutated on connect and on failure.
+- @param stop Cooperative stop token of the runner.
+- @return Raw values in `METRICS` order; NaN marks an unavailable quantity.
+- @exception io::Error `Interrupted` on a requested stop, or the first transaction failure.
+- @satisfies REQ-089 REQ-091
+
+### fn `fn publish(` `priv` (L144-179)
+- @brief Publish the REST projection of the retained readings on the shared board.
+- @details One row per configured device in configuration order: `id` (`endpoint/unit`),
+`epoch` of the latest sample (JSON `null` before the first sample), `error` text of
+the last failed sweep, and `values` in display units (JSON `null` for an unavailable
+quantity; a measured zero stays `0`). `totals` sums the additive quantities over the
+latest samples and yields `null` when any contributor is missing or no device is
+configured; `units` maps every quantity to its label (REQ-095, REQ-097). A poisoned
+board lock skips the publication. Complexity: O(devices x metrics).
+- @param context Execution context holding the board.
+- @param devices Configured devices in order.
+- @param history Retained readings.
+- @param errors Last acquisition error per device.
+- @satisfies REQ-095 REQ-097
+
+### impl `impl Service for Capture` `priv` (L181-247)
+- @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
+- @details Sequence: load the history under `$HOME/<HISTORY_DIR>`; expire and publish once
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L197-246)
+  - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
+  - @details Sequence: load the history under `$HOME/<HISTORY_DIR>`; expire and publish once
+before the loop; then every tick re-read the settings (a change drops the sessions
+and errors of removed endpoints and restarts the schedule), sweep all devices when
+the poll period elapsed, publish, and checkpoint when the save period elapsed
+(a checkpoint failure is logged and retried at the next period). The loop sleeps
+`TICK` between iterations, so the stop token is observed at least ten times per
+second (DES-114). On stop the remaining dirty shards are committed; a failure of
+the final commit or of the initial load is `ServiceError::Failure`.
+Complexity: O(process lifetime).
+  - @param context Execution context of the current run, consumed by the runner.
+  - @return `Ok(())` after a requested stop with a clean final checkpoint.
+  - @exception ServiceError::Failure On an unresolvable home directory, an unreadable or
+malformed history directory, an invalid configuration, or a failed final commit.
+  - @satisfies REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 DES-114
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`CONNECT_TIMEOUT`|const|pub|30||
+|`WRITE_TIMEOUT`|const|pub|32||
+|`TICK`|const|pub|34||
+|`HISTORY_DIR`|const|pub|36||
+|`Capture`|struct|pub|39-55|pub struct Capture|
+|`Settings`|struct|priv|46-55|struct Settings|
+|`Settings`|impl|priv|57-88|impl Settings|
+|`Settings.load`|fn|priv|67-87|fn load(context: &ServiceContext) -> Result<Self, Service...|
+|`acquire`|fn|priv|101-129|fn acquire(|
+|`publish`|fn|priv|144-179|fn publish(|
+|`Capture`|impl|priv|181-247|impl Service for Capture|
+|`Capture.run`|fn|priv|197-246|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+
+
+---
+
+# history.rs | Rust | 233L | 17 symbols | 7 imports | 75 comments
+> Path: `src/eastronsdmmonitor/service/history.rs`
+
+## Imports
+```
+use super::meter::METRICS;
+use crate::eastronsdmmonitor::version_check::civil_from_days;
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+```
+
+## Definitions
+
+- type `pub type Device = (SocketAddr, u8);` (L21)
+- @brief Stable device key: TCP endpoint of the gateway and Modbus unit, independent of order.
+- type `pub type Values = [f32; METRICS.len()];` (L23)
+- @brief Native register-pair floats in `METRICS` order; NaN denotes an unavailable channel.
+- type `pub type Sample = (i64, Values);` (L25)
+- @brief UTC epoch seconds and the unscaled measurements taken at that instant.
+- const `const DAY: i64 = 86400;` `priv` (L28)
+- @brief Seconds of one UTC day; the shard partition granularity.
+- const `const WIDTH: usize = 8 + METRICS.len() * 4;` `priv` (L30)
+- @brief Binary record width: eight epoch bytes plus one binary32 per collected quantity.
+- const `const SHARD_EXTENSION: &str = "v1";` `priv` (L32)
+- @brief File extension of a committed shard checkpoint.
+- const `const STAGING_EXTENSION: &str = "pending";` `priv` (L34)
+- @brief File extension of the staging sibling renamed over a committed checkpoint.
+### fn `pub fn cutoff(now: i64, months: u16) -> i64` (L45-61)
+- @brief Compute the retention cutoff `months` calendar months before `now`.
+- @details Subtracts whole UTC calendar months from the civil date of `now`, clamping the day
+to the last day of the target month (March 31 minus one month yields February 28
+or 29), and preserves the time of day; `months == 0` returns `now`. The target day
+is located by binary search over day numbers, so no month-length table exists
+(REQ-092). Complexity: O(log days).
+- @param now Current UTC epoch seconds.
+- @param months Retention width in calendar months.
+- @return Epoch seconds of the first instant still inside the window.
+
+### struct `struct Shard` `priv` `#[derive(Default)]` (L67-72)
+- @brief Chronologically ordered samples of the day.
+- @brief In-memory content differs from the committed checkpoint.
+
+### struct `pub struct History(BTreeMap<(Device, i64), Shard>)` `#[derive(Default)]` (L78-211)
+- @brief Load every committed shard checkpoint of one directory.
+- fn `pub fn load(dir: &Path) -> io::Result<Self>` (L90-137)
+  - @brief Load every committed shard checkpoint of one directory.
+  - @details A missing directory yields an empty history; any other read failure, a file
+name that does not parse as `<endpoint>_<unit>_<day>`, a length that is not a
+multiple of the record width, or a record whose epoch falls outside its day aborts
+with `InvalidData` so damaged history is never overwritten (REQ-094). Files with
+other extensions (staging siblings) are ignored. Complexity: O(records).
+  - @param dir History directory.
+  - @return Populated history with every shard marked clean.
+  - @exception io::Error On directory or file read failures and on malformed content.
+- fn `pub fn insert(&mut self, device: Device, sample: Sample)` (L144-152)
+  - @brief Insert one acquired sample into its device/day shard.
+  - @details Keeps the shard chronologically ordered (binary search, insert after equal
+epochs) and marks it dirty. Complexity: O(log records) plus the shift.
+  - @param device Device that produced the sample.
+  - @param sample Epoch and values to retain.
+- fn `pub fn expire(&mut self, cutoff: i64)` (L159-168)
+  - @brief Drop every sample older than the retention cutoff.
+  - @details Only shards of days at or before the cutoff day can hold expired samples; each
+touched shard is marked dirty so the next `save` rewrites or deletes its file
+(REQ-092). Complexity: O(discarded samples).
+  - @param cutoff First retained instant, as produced by `cutoff`.
+- fn `pub fn latest(&self, device: Device) -> Option<&Sample>` (L175-180)
+  - @brief Latest retained sample of one device.
+  - @details Reverse scan over the day shards of `device`; `None` before the first successful
+acquisition or after full expiry. Complexity: O(days of the device).
+  - @param device Device to look up.
+  - @return The newest sample, or `None` when nothing is retained.
+- fn `pub fn save(&mut self, dir: &Path) -> io::Result<()>` (L191-210)
+  - @brief Commit every dirty shard and drop emptied shards from memory.
+  - @details Creates the directory on demand, streams each dirty shard to a `.pending`
+sibling, fsyncs it, and renames it over the `.v1` checkpoint (REQ-093); a dirty
+shard without rows removes its checkpoint instead. A failure returns at once and
+leaves the remaining dirty flags set, so a later `save` retries the same work.
+Complexity: O(records of dirty shards).
+  - @param dir History directory.
+  - @return `Ok(())` after every dirty shard is committed.
+  - @exception io::Error On directory creation, staging write, fsync, rename, or removal failure.
+
+### impl `impl History` `priv` (L80-211)
+- @brief Load every committed shard checkpoint of one directory.
+- @details A missing directory yields an empty history; any other read failure, a file
+
+### fn `fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>` `priv` (L221-233)
+- @brief Stream one shard to a staging sibling, fsync it, and rename it over the checkpoint.
+- @details `File::create` truncates any leftover staging file; the rename is atomic within the
+directory, so a reader of `path` observes either the previous or the new content.
+Complexity: O(records).
+- @param path Committed checkpoint path.
+- @param shard Shard whose rows are written.
+- @return `Ok(())` after the rename.
+- @exception io::Error On staging creation, write, flush, fsync, or rename failure.
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`Device`|type|pub|21||
+|`Values`|type|pub|23||
+|`Sample`|type|pub|25||
+|`DAY`|const|priv|28||
+|`WIDTH`|const|priv|30||
+|`SHARD_EXTENSION`|const|priv|32||
+|`STAGING_EXTENSION`|const|priv|34||
+|`cutoff`|fn|pub|45-61|pub fn cutoff(now: i64, months: u16) -> i64|
+|`Shard`|struct|priv|67-72|struct Shard|
+|`History`|struct|pub|78-211|pub struct History(BTreeMap<(Device, i64), Shard>)|
+|`History`|impl|priv|80-211|impl History|
+|`History.load`|fn|pub|90-137|pub fn load(dir: &Path) -> io::Result<Self>|
+|`History.insert`|fn|pub|144-152|pub fn insert(&mut self, device: Device, sample: Sample)|
+|`History.expire`|fn|pub|159-168|pub fn expire(&mut self, cutoff: i64)|
+|`History.latest`|fn|pub|175-180|pub fn latest(&self, device: Device) -> Option<&Sample>|
+|`History.save`|fn|pub|191-210|pub fn save(&mut self, dir: &Path) -> io::Result<()>|
+|`checkpoint`|fn|priv|221-233|fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>|
+
+
+---
+
 # http.rs | Rust | 426L | 28 symbols | 8 imports | 146 comments
 > Path: `src/eastronsdmmonitor/service/http.rs`
 
@@ -1617,7 +1871,7 @@ size).
 
 ---
 
-# lifecycle.rs | Rust | 363L | 16 symbols | 13 imports | 100 comments
+# lifecycle.rs | Rust | 361L | 16 symbols | 13 imports | 98 comments
 > Path: `src/eastronsdmmonitor/service/lifecycle.rs`
 
 ## Imports
@@ -1672,9 +1926,9 @@ Complexity: O(process lifetime).
 
 ### fn `fn load_effective_configuration(logger: &Arc<SyslogLogger>) -> Result<EffectiveConfig, String>` `priv` `#[cfg(target_os = "linux")]` (L312-333)
 
-### fn `fn runners() -> [Option<Arc<dyn Service>>; 4]` `priv` `#[cfg(target_os = "linux")]` (L341-348)
+### fn `fn runners() -> [Option<Arc<dyn Service>>; 4]` `priv` `#[cfg(target_os = "linux")]` (L339-346)
 
-### fn `fn exit_label(exit: i32) -> &'static str` `priv` `#[must_use]` (L355-363)
+### fn `fn exit_label(exit: i32) -> &'static str` `priv` `#[must_use]` (L353-361)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -1693,18 +1947,80 @@ Complexity: O(process lifetime).
 |`event_loop`|fn|priv|235-274|fn event_loop(|
 |`reload_configuration`|fn|priv|284-302|fn reload_configuration(configuration: &Arc<RwLock<Effect...|
 |`load_effective_configuration`|fn|priv|312-333|fn load_effective_configuration(logger: &Arc<SyslogLogger...|
-|`runners`|fn|priv|341-348|fn runners() -> [Option<Arc<dyn Service>>; 4]|
-|`exit_label`|fn|priv|355-363|fn exit_label(exit: i32) -> &'static str|
+|`runners`|fn|priv|339-346|fn runners() -> [Option<Arc<dyn Service>>; 4]|
+|`exit_label`|fn|priv|353-361|fn exit_label(exit: i32) -> &'static str|
 
 
 ---
 
-# mod.rs | Rust | 37L | 9 symbols | 0 imports | 21 comments
+# meter.rs | Rust | 140L | 5 symbols | 3 imports | 50 comments
+> Path: `src/eastronsdmmonitor/service/meter.rs`
+
+## Imports
+```
+use std::io::{self, Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+```
+
+## Definitions
+
+- const `pub const METRICS: [(u16, &str, &str, f64, bool); 14] = [` (L23)
+- const `pub const TRANSACTION_TIMEOUT: Duration = Duration::from_millis(650);` (L43)
+### fn `pub fn crc(bytes: &[u8]) -> u16` (L50-63)
+- @brief Compute the CRC-16/MODBUS checksum of a frame.
+- @details Polynomial `0xA001` (reflected `0x8005`), initial value `0xFFFF`, no final XOR;
+the caller appends the result low byte first (REQ-090). Complexity: O(length).
+- @param bytes Frame bytes covered by the checksum (everything except the checksum itself).
+- @return Checksum value; the check value of the ASCII string `123456789` is `0x4B37`.
+
+### fn `fn receive(stream: &mut TcpStream, mut target: &mut [u8], deadline: Instant) -> io::Result<()>` `priv` (L75-95)
+- @brief Accumulate a possibly fragmented reply within one absolute transaction deadline.
+- @details Each read is bounded by the time left before `deadline`; the socket read timeout
+expires as `WouldBlock` on Linux and is normalized to `TimedOut` so every platform
+reports one deadline kind; a peer that closes the stream yields `UnexpectedEof`.
+Complexity: O(target length).
+- @param stream Session carrying the reply; its read timeout is updated per call.
+- @param target Destination buffer, consumed from the front as bytes arrive.
+- @param deadline Instant after which the incomplete reply is abandoned.
+- @return `Ok(())` once `target` is filled.
+- @exception io::Error `TimedOut` at the deadline, or the read failure of the stream.
+
+### fn `pub fn read_metric(stream: &mut TcpStream, unit: u8, register: u16) -> io::Result<Option<f32>>` (L112-140)
+- @brief Read one two-register quantity from one meter unit.
+- @details Sends `unit, 0x04, address, 0x0002, CRC16`, then validates the reply in order:
+echoed unit and function, byte count (`4`) or exception function (`0x84`), CRC16 over the
+whole frame, and finiteness of the big-endian binary32 value (REQ-090). A valid exception
+reply or a non-finite value yields `Ok(None)` (quantity unavailable); every other
+mismatch yields `Err(InvalidData)`, signalling that the session is desynchronized and
+must be discarded by the caller (REQ-089). Complexity: O(1) per transaction.
+- @param stream Persistent session of the endpoint carrying the unit.
+- @param unit Modbus slave address of the meter (1..=247).
+- @param register Input-register address of the quantity.
+- @return `Ok(Some(value))` in native register scale, `Ok(None)` when unavailable.
+- @exception io::Error `TimedOut` when the reply is incomplete at the deadline,
+`UnexpectedEof` when the peer closes, `InvalidData` on unit, function,
+or CRC16 mismatch.
+- @satisfies REQ-089 REQ-090
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`METRICS`|const|pub|23||
+|`TRANSACTION_TIMEOUT`|const|pub|43||
+|`crc`|fn|pub|50-63|pub fn crc(bytes: &[u8]) -> u16|
+|`receive`|fn|priv|75-95|fn receive(stream: &mut TcpStream, mut target: &mut [u8],...|
+|`read_metric`|fn|pub|112-140|pub fn read_metric(stream: &mut TcpStream, unit: u8, regi...|
+
+
+---
+
+# mod.rs | Rust | 43L | 12 symbols | 0 imports | 24 comments
 > Path: `src/eastronsdmmonitor/service/mod.rs`
 
 ## Definitions
 
-### mod `pub mod http` (L23-37)
+### mod `pub mod capture` (L26-43)
 - @brief Root of the service-mode module tree of `eastronsdmmonitor`.
 !
 - @details Declares the leaf modules held under
@@ -1722,40 +2038,52 @@ Complexity: O(process lifetime).
 ! - `pid_file`: exclusive PID file guard.
 ! - `syslog`: `syslog(3)` logger.
 ! - `http`: blocking HTTP/1.1 server used by both servers.
+! - `capture`: `data-capture-monitoring` slot; sessions, schedule, and REST projection.
+! - `meter`: RTU request/reply transactions and the collected quantity table.
+! - `history`: retained readings, retention window, and shard checkpoints.
 ! - `web_app`: `http-server` slot serving the status application.
 ! - `rest_api`: `rest-api` slot serving `/api/status`.
 ! - `system_metrics`: `/proc` sampler of CPU, load, and memory.
 !
 - @satisfies DES-111 PRJ-010
 
-### mod `pub mod lifecycle` (L24-37)
+### mod `pub mod history` (L27-43)
 
-### mod `pub mod pid_file` (L25-37)
+### mod `pub mod http` (L28-43)
 
-### mod `pub mod rest_api` (L26-37)
+### mod `pub mod lifecycle` (L29-43)
 
-### mod `pub mod signal_hub` `#[cfg(unix)]` (L28-37)
+### mod `pub mod meter` (L30-43)
 
-### mod `pub mod supervisor` (L29-37)
+### mod `pub mod pid_file` (L31-43)
 
-### mod `pub mod syslog` (L30-37)
+### mod `pub mod rest_api` (L32-43)
 
-### mod `pub mod system_metrics` (L31-37)
+### mod `pub mod signal_hub` `#[cfg(unix)]` (L34-43)
 
-### mod `pub mod web_app` (L32-37)
+### mod `pub mod supervisor` (L35-43)
+
+### mod `pub mod syslog` (L36-43)
+
+### mod `pub mod system_metrics` (L37-43)
+
+### mod `pub mod web_app` (L38-43)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`http`|mod|pub|23-37||
-|`lifecycle`|mod|pub|24-37||
-|`pid_file`|mod|pub|25-37||
-|`rest_api`|mod|pub|26-37||
-|`signal_hub`|mod|pub|28-37||
-|`supervisor`|mod|pub|29-37||
-|`syslog`|mod|pub|30-37||
-|`system_metrics`|mod|pub|31-37||
-|`web_app`|mod|pub|32-37||
+|`capture`|mod|pub|26-43||
+|`history`|mod|pub|27-43||
+|`http`|mod|pub|28-43||
+|`lifecycle`|mod|pub|29-43||
+|`meter`|mod|pub|30-43||
+|`pid_file`|mod|pub|31-43||
+|`rest_api`|mod|pub|32-43||
+|`signal_hub`|mod|pub|34-43||
+|`supervisor`|mod|pub|35-43||
+|`syslog`|mod|pub|36-43||
+|`system_metrics`|mod|pub|37-43||
+|`web_app`|mod|pub|38-43||
 
 
 ---
@@ -1868,7 +2196,7 @@ leading decimal integer. Complexity: O(file size).
 
 ---
 
-# rest_api.rs | Rust | 243L | 18 symbols | 9 imports | 68 comments
+# rest_api.rs | Rust | 244L | 18 symbols | 9 imports | 68 comments
 > Path: `src/eastronsdmmonitor/service/rest_api.rs`
 
 ## Imports
@@ -1924,33 +2252,33 @@ Complexity: O(requests) plus O(file size) per tick.
 - @brief Shared status board.
 - @brief Shared effective configuration.
 
-### impl `impl RestHandler` `priv` (L125-225)
+### impl `impl RestHandler` `priv` (L125-226)
 - @brief Build the status document (DES-124).
 - @details Member order: `application`, `threads`, `time`, `system`.
 - fn `fn status_document(&self) -> Value` `priv` (L131-138)
-- fn `fn application_document(&self) -> Value` `priv` (L143-161)
+- fn `fn application_document(&self) -> Value` `priv` (L143-162)
   - @brief Build the `application` member (REQ-073).
   - @details Complexity: O(configuration size).
   - @return JSON value of the application record.
-- fn `fn threads_document(&self) -> Value` `priv` (L167-184)
+- fn `fn threads_document(&self) -> Value` `priv` (L168-185)
   - @brief Build the `threads` member (REQ-072).
   - @details One entry per registry slot in registry order. Complexity:
 O(number of slots).
   - @return JSON array of the slot records.
-- fn `fn time_document(&self) -> Value` `priv` (L189-195)
+- fn `fn time_document(&self) -> Value` `priv` (L190-196)
   - @brief Build the `time` member.
   - @details Complexity: O(1).
   - @return JSON value holding the UTC timestamp and the epoch seconds.
-- fn `fn system_document(&self) -> Value` `priv` (L201-224)
+- fn `fn system_document(&self) -> Value` `priv` (L202-225)
   - @brief Build the `system` member (REQ-074).
   - @details Reads the latest published sample; a poisoned sampler
 publishes `Null` metrics. Complexity: O(1).
   - @return JSON value of the system metrics.
 
-### impl `impl http::Handler for RestHandler` `priv` (L227-243)
+### impl `impl http::Handler for RestHandler` `priv` (L228-244)
 - @brief Answer `GET /api/status` with the status document.
 - @details Every other path returns `404` (REQ-070); the cross-origin
-- fn `fn handle(&self, request: &Request) -> Response` `priv` (L234-242)
+- fn `fn handle(&self, request: &Request) -> Response` `priv` (L235-243)
   - @brief Answer `GET /api/status` with the status document.
   - @details Every other path returns `404` (REQ-070); the cross-origin
 flag marks every produced response (REQ-076). Complexity:
@@ -1971,14 +2299,14 @@ O(number of slots).
 |`RestApi`|impl|priv|70-110|impl Service for RestApi|
 |`RestApi.run`|fn|priv|80-109|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
 |`RestHandler`|struct|priv|114-123|struct RestHandler|
-|`RestHandler`|impl|priv|125-225|impl RestHandler|
+|`RestHandler`|impl|priv|125-226|impl RestHandler|
 |`RestHandler.status_document`|fn|priv|131-138|fn status_document(&self) -> Value|
-|`RestHandler.application_document`|fn|priv|143-161|fn application_document(&self) -> Value|
-|`RestHandler.threads_document`|fn|priv|167-184|fn threads_document(&self) -> Value|
-|`RestHandler.time_document`|fn|priv|189-195|fn time_document(&self) -> Value|
-|`RestHandler.system_document`|fn|priv|201-224|fn system_document(&self) -> Value|
-|`http`|impl|priv|227-243|impl http::Handler for RestHandler|
-|`http.handle`|fn|priv|234-242|fn handle(&self, request: &Request) -> Response|
+|`RestHandler.application_document`|fn|priv|143-162|fn application_document(&self) -> Value|
+|`RestHandler.threads_document`|fn|priv|168-185|fn threads_document(&self) -> Value|
+|`RestHandler.time_document`|fn|priv|190-196|fn time_document(&self) -> Value|
+|`RestHandler.system_document`|fn|priv|202-225|fn system_document(&self) -> Value|
+|`http`|impl|priv|228-244|impl http::Handler for RestHandler|
+|`http.handle`|fn|priv|235-243|fn handle(&self, request: &Request) -> Response|
 
 
 ---
@@ -2096,7 +2424,7 @@ thread. Complexity: O(1).
 
 ---
 
-# supervisor.rs | Rust | 694L | 56 symbols | 10 imports | 229 comments
+# supervisor.rs | Rust | 697L | 56 symbols | 10 imports | 230 comments
 > Path: `src/eastronsdmmonitor/service/supervisor.rs`
 
 ## Imports
@@ -2150,92 +2478,92 @@ use crate::eastronsdmmonitor::version_check;
 - @return Phase label.
 - const `pub const fn label(self) -> &'static str` (L181)
 
-### struct `pub struct ServiceBoard` `#[derive(Debug)]` (L198-209)
+### struct `pub struct ServiceBoard` `#[derive(Debug)]` (L198-211)
+- @brief Read-only REST projection of the latest capture cycle (REQ-095).
 - @brief Current process phase.
-- @brief Status record of every slot in registry order.
 
-### impl `impl ServiceBoard` `priv` (L211-325)
+### impl `impl ServiceBoard` `priv` (L213-328)
 - @brief Build the board in the `Starting` phase with every slot `Reserved`.
 - @details Complexity: O(number of slots).
 - @param started_epoch Epoch seconds of the process start.
-- fn `pub fn new(started_epoch: i64) -> Self` (L216-224)
+- fn `pub fn new(started_epoch: i64) -> Self` (L218-227)
   - @brief Build the board in the `Starting` phase with every slot `Reserved`.
   - @details Complexity: O(number of slots).
   - @param started_epoch Epoch seconds of the process start.
   - @return Board with the initial records.
-- fn `fn initial_states() -> Vec<ServiceStatus>` `priv` (L230-242)
+- fn `fn initial_states() -> Vec<ServiceStatus>` `priv` (L233-245)
   - @brief Build the initial slot records.
   - @details Every slot starts `Reserved` at the process start epoch with
 its default detail. Complexity: O(number of slots).
   - @return Records in registry order.
-- fn `pub fn set_phase(&self, phase: ProcessPhase)` (L247-251)
+- fn `pub fn set_phase(&self, phase: ProcessPhase)` (L250-254)
   - @brief Publish the process phase.
   - @details No-op on a poisoned lock. Complexity: O(1).
   - @param phase New phase.
-- fn `pub fn phase(&self) -> ProcessPhase` (L257-262)
-- fn `pub fn set_state(&self, slot: SlotId, state: ServiceState, detail: &str)` (L270-277)
+- fn `pub fn phase(&self) -> ProcessPhase` (L260-265)
+- fn `pub fn set_state(&self, slot: SlotId, state: ServiceState, detail: &str)` (L273-280)
   - @brief Publish the state of one slot.
   - @details Stamps the current epoch; the request counter is preserved.
 No-op on a poisoned lock. Complexity: O(1).
   - @param slot Target slot.
   - @param state New state.
   - @param detail New detail text.
-- fn `pub fn record_request(&self, slot: SlotId)` (L282-286)
+- fn `pub fn record_request(&self, slot: SlotId)` (L285-289)
   - @brief Count one served request of one slot.
   - @details No-op on a poisoned lock. Complexity: O(1).
   - @param slot Slot that served the request.
-- fn `pub fn record_reload(&self)` (L290-292)
+- fn `pub fn record_reload(&self)` (L293-295)
   - @brief Count one completed configuration reload.
   - @details Complexity: O(1).
-- fn `pub fn record_soft_restart(&self)` (L296-298)
+- fn `pub fn record_soft_restart(&self)` (L299-301)
   - @brief Count one completed soft restart.
   - @details Complexity: O(1).
-- fn `pub fn reloads(&self) -> u64` (L303-305)
-- fn `pub fn soft_restarts(&self) -> u64` (L310-312)
-- fn `pub fn snapshot(&self) -> Vec<ServiceStatus>` (L319-324)
+- fn `pub fn reloads(&self) -> u64` (L306-308)
+- fn `pub fn soft_restarts(&self) -> u64` (L313-315)
+- fn `pub fn snapshot(&self) -> Vec<ServiceStatus>` (L322-327)
 
-### struct `pub struct StopToken` `#[derive(Debug, Clone, Default)]` (L331-334)
+### struct `pub struct StopToken` `#[derive(Debug, Clone, Default)]` (L334-337)
 - @brief Shared flag.
 
-### impl `impl StopToken` `priv` (L336-355)
+### impl `impl StopToken` `priv` (L339-358)
 - @brief Build a token that is not stopped.
 - @return New token.
-- fn `pub fn new() -> Self` (L339-341)
+- fn `pub fn new() -> Self` (L342-344)
   - @brief Build a token that is not stopped.
   - @return New token.
-- fn `pub fn stop(&self)` (L345-347)
+- fn `pub fn stop(&self)` (L348-350)
   - @brief Request the stop.
   - @details Idempotent; visible to every clone.
-- fn `pub fn is_stopped(&self) -> bool` (L352-354)
+- fn `pub fn is_stopped(&self) -> bool` (L355-357)
 
-### struct `pub struct EffectiveConfig` `#[derive(Debug, Clone, PartialEq)]` (L361-368)
+### struct `pub struct EffectiveConfig` `#[derive(Debug, Clone, PartialEq)]` (L364-371)
 - @brief Full-schema configuration projection.
 - @brief Source file of the projection.
 
-- type `pub type ConfigHandle = Arc<RwLock<EffectiveConfig>>;` (L371)
+- type `pub type ConfigHandle = Arc<RwLock<EffectiveConfig>>;` (L374)
 - @brief Shared handle of the effective configuration.
-### enum `pub enum ServiceError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L375-380)
+### enum `pub enum ServiceError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L378-383)
 - @brief The slot is unusable; request the REQ-061 hard restart.
 - @brief The slot failed; keep the remaining slots running (REQ-066).
 
-### impl `impl fmt::Display for ServiceError` `priv` (L382-392)
+### impl `impl fmt::Display for ServiceError` `priv` (L385-395)
 - @brief Render the error text.
 - @param f Output formatter.
 - @return `fmt::Result` of the formatter.
-- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L386-391)
+- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L389-394)
   - @brief Render the error text.
   - @param f Output formatter.
   - @return `fmt::Result` of the formatter.
 
-### struct `pub struct ServiceContext` `#[derive(Debug, Clone)]` (L399-412)
+### struct `pub struct ServiceContext` `#[derive(Debug, Clone)]` (L402-415)
 - @brief Slot executed by the runner.
 - @brief Stop token of the current run.
 
-### trait `pub trait Service: Send + Sync` (L418-427)
+### trait `pub trait Service: Send + Sync` (L421-430)
 - @brief Execute the runner loop.
 - @details MUST poll `context.stop` at least once per second (DES-114)
 
-### fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L426-431)
+### fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L429-434)
 - @brief Execute the runner loop.
 - @brief Outcome of one `Supervisor::stop_all` execution.
 - @details MUST poll `context.stop` at least once per second (DES-114)
@@ -2245,23 +2573,23 @@ and MUST return promptly once it is set.
 - @exception ServiceError::Fatal When the slot cannot serve (REQ-067).
 - @exception ServiceError::Failure On any other failure (REQ-066).
 
-### struct `pub struct StopOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L431-436)
+### struct `pub struct StopOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L434-439)
 - @brief Threads that exited within the grace period.
 - @brief Slots whose thread was still alive at the deadline.
 
-### struct `struct RunningService` `priv` `#[derive(Debug)]` (L440-445)
+### struct `struct RunningService` `priv` `#[derive(Debug)]` (L443-448)
 - @brief Stop token handed to the thread.
 - @brief Join handle of the thread.
 
-### struct `pub struct Supervisor` (L451-464)
+### struct `pub struct Supervisor` (L454-467)
 - @brief Shared status board.
 - @brief Shared syslog logger.
 
-### impl `impl Supervisor` `priv` (L466-590)
+### impl `impl Supervisor` `priv` (L469-593)
 - @brief Build a supervisor over the four registry slots.
 - @details Complexity: O(number of slots).
 - @param board Shared status board.
-- fn `pub fn new(` (L475-490)
+- fn `pub fn new(` (L478-493)
   - @brief Build a supervisor over the four registry slots.
   - @details Complexity: O(number of slots).
   - @param board Shared status board.
@@ -2270,12 +2598,12 @@ and MUST return promptly once it is set.
   - @param metrics Shared system metrics sampler.
   - @param runners Runner of every slot in registry order; `None` marks a reserved slot.
   - @return Supervisor with no running thread.
-- fn `pub fn start_all(&mut self)` (L498-502)
-- fn `fn start(&mut self, slot: SlotId)` `priv` (L507-539)
+- fn `pub fn start_all(&mut self)` (L501-505)
+- fn `fn start(&mut self, slot: SlotId)` `priv` (L510-542)
   - @brief Start one slot.
   - @details Complexity: O(1) plus the thread spawn.
   - @param slot Slot to start.
-- fn `pub fn stop_all(&mut self, grace: Duration) -> StopOutcome` (L548-580)
+- fn `pub fn stop_all(&mut self, grace: Duration) -> StopOutcome` (L551-583)
   - @brief Stop every running slot within one shared grace period.
   - @details Sets every stop token, marks the slots `Stopping`, then joins
 each thread until the shared deadline; a thread still alive at
@@ -2283,9 +2611,9 @@ the deadline is detached and its slot is marked `Failed`.
 Complexity: O(number of slots) plus the grace period.
   - @param grace Maximum total time spent joining.
   - @return Number of joined threads and the slots that missed the deadline.
-- fn `pub fn is_running(&self, slot: SlotId) -> bool` (L587-589)
+- fn `pub fn is_running(&self, slot: SlotId) -> bool` (L590-592)
 
-### fn `fn supervise_runner(runner: Arc<dyn Service>, context: ServiceContext)` `priv` (L602-630)
+### fn `fn supervise_runner(runner: Arc<dyn Service>, context: ServiceContext)` `priv` (L605-633)
 - @brief Thread body of one runner.
 - @details Publishes `Running`, executes `Service::run`, and maps the
 outcome onto the board: `Ok` -> `Stopped`; `Failure` -> `Failed`
@@ -2297,16 +2625,16 @@ lifetime).
 - @param runner Shared runner of the slot.
 - @param context Execution context of the current run.
 
-### struct `struct UnreportedExit` `priv` `#[derive(Debug)]` (L635-644)
+### struct `struct UnreportedExit` `priv` `#[derive(Debug)]` (L638-647)
 - @brief Board receiving the `Failed` state.
 - @brief Logger receiving the error record.
 
-### impl `impl Drop for UnreportedExit` `priv` (L646-658)
+### impl `impl Drop for UnreportedExit` `priv` (L649-661)
 - @brief Publish the panic outcome when the guard is still armed.
-- fn `fn drop(&mut self)` `priv` (L648-657)
+- fn `fn drop(&mut self)` `priv` (L651-660)
   - @brief Publish the panic outcome when the guard is still armed.
 
-### fn `fn join_within(thread: JoinHandle<()>, timeout: Duration) -> bool` `priv` (L668-675)
+### fn `fn join_within(thread: JoinHandle<()>, timeout: Duration) -> bool` `priv` (L671-678)
 - @brief Join one thread within a timeout.
 - @details `JoinHandle` offers no timed join, so a waiter thread joins and
 signals completion through a channel; on timeout the waiter
@@ -2316,9 +2644,9 @@ runner exits. Complexity: O(timeout).
 - @param timeout Maximum wait.
 - @return `true` when the thread exited within the timeout.
 
-### fn `fn request_hard_restart()` `priv` `#[cfg(unix)]` (L682-688)
+### fn `fn request_hard_restart()` `priv` `#[cfg(unix)]` (L685-691)
 
-- fn `fn request_hard_restart() {}` `priv` (L694)
+- fn `fn request_hard_restart() {}` `priv` (L697)
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
@@ -2336,48 +2664,48 @@ runner exits. Complexity: O(timeout).
 |`ProcessPhase`|enum|pub|162-175|pub enum ProcessPhase|
 |`ProcessPhase`|impl|priv|177-191|impl ProcessPhase|
 |`ProcessPhase.fn`|const|pub|181||
-|`ServiceBoard`|struct|pub|198-209|pub struct ServiceBoard|
-|`ServiceBoard`|impl|priv|211-325|impl ServiceBoard|
-|`ServiceBoard.new`|fn|pub|216-224|pub fn new(started_epoch: i64) -> Self|
-|`ServiceBoard.initial_states`|fn|priv|230-242|fn initial_states() -> Vec<ServiceStatus>|
-|`ServiceBoard.set_phase`|fn|pub|247-251|pub fn set_phase(&self, phase: ProcessPhase)|
-|`ServiceBoard.phase`|fn|pub|257-262|pub fn phase(&self) -> ProcessPhase|
-|`ServiceBoard.set_state`|fn|pub|270-277|pub fn set_state(&self, slot: SlotId, state: ServiceState...|
-|`ServiceBoard.record_request`|fn|pub|282-286|pub fn record_request(&self, slot: SlotId)|
-|`ServiceBoard.record_reload`|fn|pub|290-292|pub fn record_reload(&self)|
-|`ServiceBoard.record_soft_restart`|fn|pub|296-298|pub fn record_soft_restart(&self)|
-|`ServiceBoard.reloads`|fn|pub|303-305|pub fn reloads(&self) -> u64|
-|`ServiceBoard.soft_restarts`|fn|pub|310-312|pub fn soft_restarts(&self) -> u64|
-|`ServiceBoard.snapshot`|fn|pub|319-324|pub fn snapshot(&self) -> Vec<ServiceStatus>|
-|`StopToken`|struct|pub|331-334|pub struct StopToken|
-|`StopToken`|impl|priv|336-355|impl StopToken|
-|`StopToken.new`|fn|pub|339-341|pub fn new() -> Self|
-|`StopToken.stop`|fn|pub|345-347|pub fn stop(&self)|
-|`StopToken.is_stopped`|fn|pub|352-354|pub fn is_stopped(&self) -> bool|
-|`EffectiveConfig`|struct|pub|361-368|pub struct EffectiveConfig|
-|`ConfigHandle`|type|pub|371||
-|`ServiceError`|enum|pub|375-380|pub enum ServiceError|
-|`fmt`|impl|priv|382-392|impl fmt::Display for ServiceError|
-|`fmt.fmt`|fn|priv|386-391|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
-|`ServiceContext`|struct|pub|399-412|pub struct ServiceContext|
-|`Service`|trait|pub|418-427|pub trait Service: Send + Sync|
-|`run`|fn|priv|426-431|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
-|`StopOutcome`|struct|pub|431-436|pub struct StopOutcome|
-|`RunningService`|struct|priv|440-445|struct RunningService|
-|`Supervisor`|struct|pub|451-464|pub struct Supervisor|
-|`Supervisor`|impl|priv|466-590|impl Supervisor|
-|`Supervisor.new`|fn|pub|475-490|pub fn new(|
-|`Supervisor.start_all`|fn|pub|498-502|pub fn start_all(&mut self)|
-|`Supervisor.start`|fn|priv|507-539|fn start(&mut self, slot: SlotId)|
-|`Supervisor.stop_all`|fn|pub|548-580|pub fn stop_all(&mut self, grace: Duration) -> StopOutcome|
-|`Supervisor.is_running`|fn|pub|587-589|pub fn is_running(&self, slot: SlotId) -> bool|
-|`supervise_runner`|fn|priv|602-630|fn supervise_runner(runner: Arc<dyn Service>, context: Se...|
-|`UnreportedExit`|struct|priv|635-644|struct UnreportedExit|
-|`UnreportedExit`|impl|priv|646-658|impl Drop for UnreportedExit|
-|`UnreportedExit.drop`|fn|priv|648-657|fn drop(&mut self)|
-|`join_within`|fn|priv|668-675|fn join_within(thread: JoinHandle<()>, timeout: Duration)...|
-|`request_hard_restart`|fn|priv|682-688|fn request_hard_restart()|
-|`request_hard_restart`|fn|priv|694|fn request_hard_restart() {}|
+|`ServiceBoard`|struct|pub|198-211|pub struct ServiceBoard|
+|`ServiceBoard`|impl|priv|213-328|impl ServiceBoard|
+|`ServiceBoard.new`|fn|pub|218-227|pub fn new(started_epoch: i64) -> Self|
+|`ServiceBoard.initial_states`|fn|priv|233-245|fn initial_states() -> Vec<ServiceStatus>|
+|`ServiceBoard.set_phase`|fn|pub|250-254|pub fn set_phase(&self, phase: ProcessPhase)|
+|`ServiceBoard.phase`|fn|pub|260-265|pub fn phase(&self) -> ProcessPhase|
+|`ServiceBoard.set_state`|fn|pub|273-280|pub fn set_state(&self, slot: SlotId, state: ServiceState...|
+|`ServiceBoard.record_request`|fn|pub|285-289|pub fn record_request(&self, slot: SlotId)|
+|`ServiceBoard.record_reload`|fn|pub|293-295|pub fn record_reload(&self)|
+|`ServiceBoard.record_soft_restart`|fn|pub|299-301|pub fn record_soft_restart(&self)|
+|`ServiceBoard.reloads`|fn|pub|306-308|pub fn reloads(&self) -> u64|
+|`ServiceBoard.soft_restarts`|fn|pub|313-315|pub fn soft_restarts(&self) -> u64|
+|`ServiceBoard.snapshot`|fn|pub|322-327|pub fn snapshot(&self) -> Vec<ServiceStatus>|
+|`StopToken`|struct|pub|334-337|pub struct StopToken|
+|`StopToken`|impl|priv|339-358|impl StopToken|
+|`StopToken.new`|fn|pub|342-344|pub fn new() -> Self|
+|`StopToken.stop`|fn|pub|348-350|pub fn stop(&self)|
+|`StopToken.is_stopped`|fn|pub|355-357|pub fn is_stopped(&self) -> bool|
+|`EffectiveConfig`|struct|pub|364-371|pub struct EffectiveConfig|
+|`ConfigHandle`|type|pub|374||
+|`ServiceError`|enum|pub|378-383|pub enum ServiceError|
+|`fmt`|impl|priv|385-395|impl fmt::Display for ServiceError|
+|`fmt.fmt`|fn|priv|389-394|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`ServiceContext`|struct|pub|402-415|pub struct ServiceContext|
+|`Service`|trait|pub|421-430|pub trait Service: Send + Sync|
+|`run`|fn|priv|429-434|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`StopOutcome`|struct|pub|434-439|pub struct StopOutcome|
+|`RunningService`|struct|priv|443-448|struct RunningService|
+|`Supervisor`|struct|pub|454-467|pub struct Supervisor|
+|`Supervisor`|impl|priv|469-593|impl Supervisor|
+|`Supervisor.new`|fn|pub|478-493|pub fn new(|
+|`Supervisor.start_all`|fn|pub|501-505|pub fn start_all(&mut self)|
+|`Supervisor.start`|fn|priv|510-542|fn start(&mut self, slot: SlotId)|
+|`Supervisor.stop_all`|fn|pub|551-583|pub fn stop_all(&mut self, grace: Duration) -> StopOutcome|
+|`Supervisor.is_running`|fn|pub|590-592|pub fn is_running(&self, slot: SlotId) -> bool|
+|`supervise_runner`|fn|priv|605-633|fn supervise_runner(runner: Arc<dyn Service>, context: Se...|
+|`UnreportedExit`|struct|priv|638-647|struct UnreportedExit|
+|`UnreportedExit`|impl|priv|649-661|impl Drop for UnreportedExit|
+|`UnreportedExit.drop`|fn|priv|651-660|fn drop(&mut self)|
+|`join_within`|fn|priv|671-678|fn join_within(thread: JoinHandle<()>, timeout: Duration)...|
+|`request_hard_restart`|fn|priv|685-691|fn request_hard_restart()|
+|`request_hard_restart`|fn|priv|697|fn request_hard_restart() {}|
 
 
 ---
@@ -2595,7 +2923,7 @@ size).
 
 ---
 
-# app.js | JavaScript | 162L | 15 symbols | 0 imports | 5 comments
+# app.js | JavaScript | 197L | 16 symbols | 0 imports | 6 comments
 > Path: `src/eastronsdmmonitor/service/web/app.js`
 
 ## Definitions
@@ -2614,17 +2942,21 @@ size).
 
 ### fn `function renderApplication(application)` (L53-74)
 
-### fn `function renderThreads(threads)` (L76-101)
+### fn `function renderMeters(view)` (L79-108)
+- @brief Render only cached measurements; null is unavailable and zero is a reading.
+- @param {object|null} view REST snapshot containing devices, totals and unit labels.
 
-### fn `function renderSystem(system)` (L103-119)
+### fn `function renderThreads(threads)` (L110-135)
 
-### fn `function renderClock(epoch)` (L121-131)
+### fn `function renderSystem(system)` (L137-153)
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L123-135)
+### fn `function renderClock(epoch)` (L155-165)
 
-### fn `async function fetchStatus()` (L135-144)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L157-169)
 
-### fn `async function poll()` (L146-158)
+### fn `async function fetchStatus()` (L169-178)
+
+### fn `async function poll()` (L180-193)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -2638,12 +2970,13 @@ size).
 |`formatUptime`|fn||44-51|function formatUptime(seconds)|
 |`pad`|fn||49-53|const pad = (value) => String(value).padStart(2, "0")|
 |`renderApplication`|fn||53-74|function renderApplication(application)|
-|`renderThreads`|fn||76-101|function renderThreads(threads)|
-|`renderSystem`|fn||103-119|function renderSystem(system)|
-|`renderClock`|fn||121-131|function renderClock(epoch)|
-|`pad`|fn||123-135|const pad = (value) => String(value).padStart(2, "0")|
-|`fetchStatus`|fn||135-144|async function fetchStatus()|
-|`poll`|fn||146-158|async function poll()|
+|`renderMeters`|fn||79-108|function renderMeters(view)|
+|`renderThreads`|fn||110-135|function renderThreads(threads)|
+|`renderSystem`|fn||137-153|function renderSystem(system)|
+|`renderClock`|fn||155-165|function renderClock(epoch)|
+|`pad`|fn||157-169|const pad = (value) => String(value).padStart(2, "0")|
+|`fetchStatus`|fn||169-178|async function fetchStatus()|
+|`poll`|fn||180-193|async function poll()|
 
 
 ---
@@ -2916,7 +3249,7 @@ equal to `idle_time_epoch`; otherwise it stays closed
 - @return `true` when an HTTPS request is permitted.
 - @satisfies REQ-008
 
-### fn `fn civil_from_days(days: i64) -> (i64, u32, u32)` `priv` (L388-408)
+### fn `pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32)` (L388-408)
 - @brief Convert a day count since the Unix epoch into a civil date.
 - @details Howard Hinnant's `civil_from_days` algorithm; year range is
 limited only by `i64`. Complexity: O(1).
@@ -3146,7 +3479,7 @@ becomes `unknown (<reason>)` (REQ-030). Complexity: O(body length).
 |`cache_path`|fn|pub|339-343|pub fn cache_path(home: &Path) -> PathBuf|
 |`read_cache`|fn|pub|352-359|pub fn read_cache(path: &Path) -> Option<Value>|
 |`gate_allows_request`|fn|pub|370-381|pub fn gate_allows_request(cache: Option<&Value>, now_epo...|
-|`civil_from_days`|fn|priv|388-408|fn civil_from_days(days: i64) -> (i64, u32, u32)|
+|`civil_from_days`|fn|pub|388-408|pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32)|
 |`human_timestamp`|fn|pub|416-428|pub fn human_timestamp(epoch_seconds: i64) -> String|
 |`cache_payload`|fn|pub|439-459|pub fn cache_payload(check_epoch: i64, idle_delay_seconds...|
 |`write_cache`|fn|pub|475-481|pub fn write_cache(path: &Path, check_epoch: i64, idle_de...|

@@ -940,9 +940,14 @@ fn test_service_pid_file_falls_back_to_home_cache_without_runtime_dir() {
     assert!(!service.pid_file.exists(), "fallback PID file removed at exit");
 }
 
-/// @brief Verify two addressed meters share one RTU session, publish scaled sums and restore after restart.
-/// @details One scripted sweep supplies fourteen responses per meter; a valid exception leaves one field unavailable.
-/// @satisfies REQ-089 REQ-090 REQ-091 REQ-094 REQ-095 REQ-097
+/// @brief TST-059 (REQ-089, REQ-091, REQ-095, REQ-097): two addressed meters share one RTU
+///        session, publish scaled sums, and the retained readings survive a restart.
+/// @details expected_output = one scripted sweep supplies fourteen responses per meter over a
+///          single accepted connection; a valid exception leaves one field unavailable; the
+///          totals equal the sum of the two meters; the checkpoint exists before the stop; after
+///          a restart without the gateway the restored totals equal the published ones and the
+///          error text appears; expected_exception = none.
+/// @satisfies REQ-089 REQ-090 REQ-091 REQ-094 REQ-095 REQ-097 TST-059
 #[test]
 #[cfg(target_os = "linux")]
 fn test_capture_two_meters_and_restore() {

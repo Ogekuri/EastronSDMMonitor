@@ -15,16 +15,19 @@
 //!          - `pid_file`: exclusive PID file guard.
 //!          - `syslog`: `syslog(3)` logger.
 //!          - `http`: blocking HTTP/1.1 server used by both servers.
+//!          - `capture`: `data-capture-monitoring` slot; sessions, schedule, and REST projection.
+//!          - `meter`: RTU request/reply transactions and the collected quantity table.
+//!          - `history`: retained readings, retention window, and shard checkpoints.
 //!          - `web_app`: `http-server` slot serving the status application.
 //!          - `rest_api`: `rest-api` slot serving `/api/status`.
 //!          - `system_metrics`: `/proc` sampler of CPU, load, and memory.
 //! @satisfies DES-111 PRJ-010
 
 pub mod capture;
-mod history;
-mod meter;
+pub mod history;
 pub mod http;
 pub mod lifecycle;
+pub mod meter;
 pub mod pid_file;
 pub mod rest_api;
 #[cfg(unix)]

@@ -20,7 +20,7 @@ Project `eastronsdmmonitor`: a Rust CLI application published on crates.io (`htt
 
 Interface: text-only CLI in English; no GUI functionality is requested for the CLI (the PRJ-013 status application is a served web page). Functional areas: management commands (`--help`, `--ver`, `--version`, `--upgrade`, `--uninstall`, with the `--dev` and `--develop` source modifiers and the `--force` modifier of `--upgrade`) independent from core logic; automatic online new-version check against crates.io throttled by an idle-time JSON cache; `--ver` dual-source report covering crates.io and GitHub; colored console notifications. Configurability: version-check parameters (endpoint, timeout, and idle-delays) remain hardcoded constants and stay unexposed (CTN-008); the automatic online check itself is switchable through the schema parameter `version_check:disable-version-check` (REQ-042..REQ-045); the cache location derives from the `$HOME` environment variable; notification colors are hardcoded in the embedded internal color JSON of the dedicated module `colors.rs` (REQ-040); a JSON configuration CLI (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) persists schema state at `$HOME/.config/eastronsdmmonitor/config.json`. No application project-local configuration layer exists. Performance constraints: HTTPS timeout of 2 seconds; cache gating avoids redundant network calls.
 
-Component model: the library in `src/lib.rs` and the module tree under `src/eastronsdmmonitor/` hold the shared CLI dispatch, management commands, and core logic; the binaries `src/main.rs` (`eastronsdmmonitor`) and `src/bin/sdm.rs` (`sdm`) invoke the identical dispatch; a dedicated version-check component performs the HTTPS queries (crates.io JSON API for the gated check and the report, GitHub releases API for the report), cache persistence, and notification rendering before argument parsing; `scripts/eastronsdmmonitor.sh` wraps local execution. Service mode: the subcommand word `service` runs the program as a long-running Linux user-level systemd unit (`eastronsdmmonitor.service`) whose supervisor launches the registry slots `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting` (runner threads exist for the first three slots, DES-113), handles the lifecycle signals `SIGTERM`/`SIGINT` (soft stop), `SIGHUP` (configuration reload), `SIGUSR1` (soft restart), and `SIGUSR2` (hard restart), holds an exclusive PID file, logs to syslog, and distributes a JavaScript status application that polls the REST service (PRJ-010, PRJ-013). Repository tooling: `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` activate and deactivate the unit from the tracked template `scripts/eastronsdmmonitor.service` (PRJ-011, PRJ-012, DES-120). `scripts/build.sh` packages the pre-built distribution artifacts (bundle archive, crate archive, `SHA256SUMS`) into `dist/`, `scripts/clean.sh` removes every repository-internal execution-generated artifact so consecutive builds start from the identical state, and `scripts/pre-release-check.sh` verifies release readiness. The repository-local `.galias.conf` configures the external galias CLI for release version-number management across `README.md`, script headers, `Cargo.toml`, and `Cargo.lock` (DES-070).
+Component model: the library in `src/lib.rs` and the module tree under `src/eastronsdmmonitor/` hold the shared CLI dispatch, management commands, and core logic; the binaries `src/main.rs` (`eastronsdmmonitor`) and `src/bin/sdm.rs` (`sdm`) invoke the identical dispatch; a dedicated version-check component performs the HTTPS queries (crates.io JSON API for the gated check and the report, GitHub releases API for the report), cache persistence, and notification rendering before argument parsing; `scripts/eastronsdmmonitor.sh` wraps local execution. Service mode: the subcommand word `service` runs the program as a long-running Linux user-level systemd unit (`eastronsdmmonitor.service`) whose supervisor launches the registry slots `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting` (runner threads exist for the first three slots, DES-113), handles the lifecycle signals `SIGTERM`/`SIGINT` (soft stop), `SIGHUP` (configuration reload), `SIGUSR1` (soft restart), and `SIGUSR2` (hard restart), holds an exclusive PID file, logs to syslog, and distributes a JavaScript status application that polls the REST service (PRJ-010, PRJ-013). Repository tooling: `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` activate and deactivate the unit from the tracked template `scripts/eastronsdmmonitor.service` (PRJ-011, PRJ-012, DES-120). `scripts/build.sh` packages the pre-built distribution artifacts (bundle archive, crate archive, `SHA256SUMS`) into `dist/`, `scripts/clean.sh` removes every repository-internal execution-generated artifact so consecutive builds start from the identical state, and `scripts/pre-release-check.sh` verifies release readiness; the self-contained ESLint flat config `eslint.config.js` lints the embedded JavaScript of the status application (DES-125). The repository-local `.galias.conf` configures the external galias CLI for release version-number management across `README.md`, script headers, `Cargo.toml`, and `Cargo.lock` (DES-070).
 
 Keyword substitution mapping (skeleton initialization):
 
@@ -120,6 +120,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 ├── README.md
 ├── Cargo.toml
 ├── Cargo.lock
+├── eslint.config.js
 ├── scripts/
 │   ├── build.sh
 │   ├── clean.sh
@@ -143,6 +144,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 │   │   ├── version_check.rs
 │   │   └── service/
 │   │       ├── mod.rs
+│   │       ├── capture.rs
+│   │       ├── history.rs
+│   │       ├── meter.rs
 │   │       ├── http.rs
 │   │       ├── lifecycle.rs
 │   │       ├── pid_file.rs
@@ -159,10 +163,15 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 │       ├── main.rs
 │       └── core.rs
 ├── tests/
-│   └── eastronsdmmonitor.rs
+│   ├── eastronsdmmonitor.rs
+│   ├── eastronsdmmonitor_capture.rs
+│   └── eastronsdmmonitor_service.rs
+│   └── status_application.test.js
 └── usereq/
     └── docs/
-        └── REQUIREMENTS.md
+        ├── REFERENCES.md
+        ├── REQUIREMENTS.md
+        └── WORKFLOW.md
 ```
 
 - **DES-010**: MUST define one canonical in-code configuration schema covering sections, parameters, types, constraints, defaults, and descriptions, driving validation, path resolution, display, and documentation output.
@@ -252,7 +261,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-103**: MUST invoke the static verification with the exact syntax `cli-usereq static-check --prj-base <project base> >/dev/null`, where the operand holds the resolved repository base path.
 - **DES-104**: MUST treat a `cli-usereq` program absent from `PATH` and a non-zero static-verification exit status as failed checks.
 - **DES-110**: MUST keep every tracked `dist/` artifact name derived per DES-076 to DES-078 from the current package version and program name, with no artifact of a superseded package name.
-- **DES-111**: MUST isolate the service mode in the module tree `src/eastronsdmmonitor/service/` with one leaf module per primary item: lifecycle, supervisor, signal hub, PID file, syslog logger, HTTP server, web application, REST API, and system metrics.
+- **DES-111**: MUST isolate the service mode in the module tree `src/eastronsdmmonitor/service/` with one leaf module per primary item: lifecycle, supervisor, signal hub, PID file, syslog logger, HTTP server, web application, REST API, system metrics, meter capture, meter protocol, and reading history.
 - **DES-112**: MUST declare exactly four registry slots in this order: `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting`.
 - **DES-113**: MUST implement runners for `http-server`, `rest-api`, and `data-capture-monitoring`, leaving `alerting` reserved.
 - **DES-114**: MUST implement every runner as a loop that polls its stop token at least once per second.
@@ -266,6 +275,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-122**: MUST resolve the binary path from an optional script argument, else from `PATH`, else from `$HOME/.cargo/bin/eastronsdmmonitor`, canonicalized through `readlink -f`.
 - **DES-123**: MUST validate `systemctl` availability and the reachability of the user manager through `systemctl --user show-environment` before any unit action, terminating non-zero with a diagnostic naming `systemctl`.
 - **DES-124**: MUST build the `/api/status` document with `serde_json`, preserving the member order `application`, `threads`, `time`, `system`.
+- **DES-125**: MUST provide the self-contained ESLint flat config `eslint.config.js` at the repository root, applying the recommended rule set with browser globals to `src/` scripts and Node globals to `tests/` scripts.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -443,3 +453,9 @@ Options:
 - **TST-052**: MUST verify REQ-078 to REQ-080 by parsing `scripts/eastronsdmmonitor.service` and running `systemd-analyze --user verify` on the rendered unit.
 - **TST-053**: MUST verify REQ-081, REQ-082, REQ-083, and REQ-084 by executing both scripts twice in a user session and asserting the unit becomes active, then absent.
 - **TST-054**: MUST verify DES-123 with a `systemctl`-less `PATH`: both scripts exit non-zero naming `systemctl` before any unit action.
+- **TST-055**: MUST verify DES-125 by executing `eslint --format json src tests` from the repository root when ESLint 9 or later is installed; pass iff the exit status is `0` and the report holds no message.
+- **TST-056**: MUST verify REQ-087 and REQ-088 in isolation: meter list parsing accepts ordered `IP:port/unit` entries and rejects malformed entries, broadcast units, zero ports, and duplicates; the capture schema defaults equal `5`, `300`, and `12`.
+- **TST-057**: MUST verify REQ-090 by driving the metric reader over a loopback stream with valid, fragmented, exception, corrupted, foreign-unit, non-finite, and silent replies.
+- **TST-058**: MUST verify REQ-092, REQ-093, and REQ-094 with a temporary directory: shard round trip, calendar-month cutoff, partial expiry, and deletion of emptied shards.
+- **TST-059**: MUST verify REQ-089, REQ-091, REQ-095, and REQ-097 through the running service against a scripted two-unit gateway sharing one TCP session, including restore after restart.
+- **TST-060**: MUST verify REQ-096, REQ-097, and REQ-077 by executing the embedded status application under Node with a stub DOM against cached REST documents: units, placeholders, totals, and no acquisition request.

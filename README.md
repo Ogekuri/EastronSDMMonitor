@@ -308,11 +308,14 @@ cargo test
 # Run the heavy repository-tooling sandbox tests
 cargo test -- --ignored
 
-# Full release-readiness verification (fail-fast, leaves no artifacts)
+# Lint the embedded JavaScript (self-contained flat config eslint.config.js; ESLint 9 or later)
+eslint src tests
+
+# Full release-readiness verification (fail-fast, leaves no artifacts; its static phase runs ESLint over src and tests)
 ./scripts/pre-release-check.sh
 ```
 
-The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, and the packaging metadata.
+The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, the meter list parsing, the Modbus RTU transaction validation, the reading history and its retention window, the capture runner against a scripted two-unit gateway, the status application rendering (`tests/status_application.test.js`, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
 
 # License
 

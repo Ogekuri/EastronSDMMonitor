@@ -27,6 +27,7 @@
 !uv.lock
 !package-lock.json
 !package.json
+!eslint.config.js
 !src/
 !src/**/*
 !docs/

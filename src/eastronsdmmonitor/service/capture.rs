@@ -1,5 +1,20 @@
-//! @brief Persistent endpoint sessions, scheduled capture and read-only publication.
-//! @satisfies DES-113 REQ-087 REQ-088 REQ-089 REQ-095 REQ-097
+//! @file capture.rs
+//! @brief `data-capture-monitoring` registry slot: persistent endpoint sessions, scheduled acquisition, and read-only publication.
+//! @details One runner thread (`Capture`) owns every sensor connection and the reading history:
+//!          at start it restores the committed shards (REQ-094), applies the retention window
+//!          (REQ-092), and publishes the latest known sample per configured meter so the REST
+//!          service answers before the first acquisition (REQ-095). Each scheduler iteration
+//!          re-reads the effective configuration, sweeps every configured device in order on one
+//!          persistent TCP session per endpoint (REQ-087, REQ-089), inserts the raw values, and
+//!          publishes a materialized JSON view on the shared board; a transport or framing failure
+//!          discards the session of that endpoint, records the error text, and leaves the last
+//!          sample in place. Checkpoints reach disk on the configured period and once more at a
+//!          cooperative stop (REQ-093). The view carries per-meter values in display units, the
+//!          additive totals across meters, and the unit labels consumed by the status
+//!          application (REQ-096, REQ-097). Complexity: O(devices x metrics) per sweep,
+//!          O(records of dirty shards) per checkpoint.
+//! @satisfies DES-113 REQ-087 REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-095 REQ-097
+
 use super::history::{cutoff, Device, History, Values};
 use super::meter::{read_metric, METRICS};
 use super::supervisor::{Service, ServiceContext, ServiceError, StopToken};
@@ -10,24 +25,45 @@ use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-/// @brief Registry runner owning all sensor I/O; REST receives only a materialized view.
+/// @brief Connection budget of one endpoint session establishment.
+/// @details Bounded so an unreachable gateway delays one sweep by less than one poll period.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_millis(650);
+/// @brief Write budget of one request frame.
+pub const WRITE_TIMEOUT: Duration = Duration::from_millis(150);
+/// @brief Scheduler tick: the stop token is observed at least this often (DES-114).
+pub const TICK: Duration = Duration::from_millis(100);
+/// @brief Path of the history directory relative to the home directory.
+pub const HISTORY_DIR: &str = ".local/share/eastronsdmmonitor/history";
+
+/// @brief Runner of the `data-capture-monitoring` slot; stateless, every run rebuilds its sessions.
 pub struct Capture;
 
-/// @brief Validated effective settings for one scheduler iteration.
+/// @brief Validated effective capture settings of one scheduler iteration.
+/// @details Decoded from the full-schema configuration projection, so schema defaults apply
+///          when the file omits a parameter (REQ-088). Equality drives the reconfiguration
+///          check of the loop.
 #[derive(PartialEq)]
 struct Settings {
-    /// @brief Ordered endpoint and unit pairs.
+    /// @brief Ordered endpoint and unit pairs (REQ-087).
     devices: Vec<Device>,
-    /// @brief Monotonic polling period.
+    /// @brief Monotonic polling period (REQ-088).
     poll: Duration,
-    /// @brief Monotonic checkpoint period.
+    /// @brief Monotonic checkpoint period (REQ-093).
     save: Duration,
-    /// @brief Retention width in calendar months.
+    /// @brief Retention width in calendar months (REQ-092).
     months: u16,
 }
 
 impl Settings {
-    /// @brief Decode the validated full-schema projection including schema defaults.
+    /// @brief Decode the capture settings from the effective configuration.
+    /// @details Reads the `capture` section of the full-schema projection under the
+    ///          configuration lock; a missing or invalid member yields `ServiceError::Failure`
+    ///          (the schema validation upstream makes this unreachable for persisted files).
+    ///          Complexity: O(number of devices).
+    /// @param context Execution context holding the configuration handle.
+    /// @return Decoded settings.
+    /// @exception ServiceError::Failure On a poisoned configuration lock or an invalid member.
+    /// @satisfies REQ-087 REQ-088 REQ-092 REQ-093
     fn load(context: &ServiceContext) -> Result<Self, ServiceError> {
         let config = context
             .configuration
@@ -51,7 +87,17 @@ impl Settings {
     }
 }
 
-/// @brief Acquire one sweep on a shared endpoint stream; discard desynchronized sessions on error.
+/// @brief Acquire the full metric sweep of one device on the shared session of its endpoint.
+/// @details Connects on first use and keeps the session in `streams`; every metric is read in
+///          `METRICS` order, an unavailable quantity stays NaN, and the stop token is observed
+///          between transactions. A framing or transport failure removes the session so the next
+///          sweep reconnects (REQ-089). Complexity: O(metrics) per device.
+/// @param device Endpoint and unit to read.
+/// @param streams Session per endpoint, mutated on connect and on failure.
+/// @param stop Cooperative stop token of the runner.
+/// @return Raw values in `METRICS` order; NaN marks an unavailable quantity.
+/// @exception io::Error `Interrupted` on a requested stop, or the first transaction failure.
+/// @satisfies REQ-089 REQ-091
 fn acquire(
     device: Device,
     streams: &mut BTreeMap<SocketAddr, TcpStream>,
@@ -59,8 +105,8 @@ fn acquire(
 ) -> io::Result<Values> {
     let (endpoint, unit) = device;
     if let std::collections::btree_map::Entry::Vacant(entry) = streams.entry(endpoint) {
-        let stream = TcpStream::connect_timeout(&endpoint, Duration::from_millis(650))?;
-        stream.set_write_timeout(Some(Duration::from_millis(150)))?;
+        let stream = TcpStream::connect_timeout(&endpoint, CONNECT_TIMEOUT)?;
+        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         stream.set_nodelay(true)?;
         entry.insert(stream);
     }
@@ -82,7 +128,19 @@ fn acquire(
     Ok(values)
 }
 
-/// @brief Build the bounded REST projection; missing contributors propagate null, never zero.
+/// @brief Publish the REST projection of the retained readings on the shared board.
+/// @details One row per configured device in configuration order: `id` (`endpoint/unit`),
+///          `epoch` of the latest sample (JSON `null` before the first sample), `error` text of
+///          the last failed sweep, and `values` in display units (JSON `null` for an unavailable
+///          quantity; a measured zero stays `0`). `totals` sums the additive quantities over the
+///          latest samples and yields `null` when any contributor is missing or no device is
+///          configured; `units` maps every quantity to its label (REQ-095, REQ-097). A poisoned
+///          board lock skips the publication. Complexity: O(devices x metrics).
+/// @param context Execution context holding the board.
+/// @param devices Configured devices in order.
+/// @param history Retained readings.
+/// @param errors Last acquisition error per device.
+/// @satisfies REQ-095 REQ-097
 fn publish(
     context: &ServiceContext,
     devices: &[Device],
@@ -121,11 +179,25 @@ fn publish(
 }
 
 impl Service for Capture {
-    /// @brief Restore, expire, poll, publish and checkpoint; flush once more before a cooperative stop.
+    /// @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
+    /// @details Sequence: load the history under `$HOME/<HISTORY_DIR>`; expire and publish once
+    ///          before the loop; then every tick re-read the settings (a change drops the sessions
+    ///          and errors of removed endpoints and restarts the schedule), sweep all devices when
+    ///          the poll period elapsed, publish, and checkpoint when the save period elapsed
+    ///          (a checkpoint failure is logged and retried at the next period). The loop sleeps
+    ///          `TICK` between iterations, so the stop token is observed at least ten times per
+    ///          second (DES-114). On stop the remaining dirty shards are committed; a failure of
+    ///          the final commit or of the initial load is `ServiceError::Failure`.
+    ///          Complexity: O(process lifetime).
+    /// @param context Execution context of the current run, consumed by the runner.
+    /// @return `Ok(())` after a requested stop with a clean final checkpoint.
+    /// @exception ServiceError::Failure On an unresolvable home directory, an unreadable or
+    ///            malformed history directory, an invalid configuration, or a failed final commit.
+    /// @satisfies REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 DES-114
     fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
         let home =
             std::env::home_dir().ok_or_else(|| ServiceError::Failure("home unavailable".into()))?;
-        let dir = home.join(".local/share/eastronsdmmonitor/history");
+        let dir = home.join(HISTORY_DIR);
         let failure = |e: io::Error| ServiceError::Failure(format!("meter history: {e}"));
         let mut settings = Settings::load(&context)?;
         let mut history = History::load(&dir).map_err(failure)?;
@@ -168,7 +240,7 @@ impl Service for Capture {
                 }
                 saved = Instant::now();
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(TICK);
         }
         history.save(&dir).map_err(failure)
     }
