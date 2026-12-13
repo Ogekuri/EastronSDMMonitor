@@ -20,6 +20,9 @@
 //!          - `system_metrics`: `/proc` sampler of CPU, load, and memory.
 //! @satisfies DES-111 PRJ-010
 
+pub mod capture;
+mod history;
+mod meter;
 pub mod http;
 pub mod lifecycle;
 pub mod pid_file;

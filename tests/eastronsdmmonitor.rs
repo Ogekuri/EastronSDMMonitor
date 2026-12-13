@@ -431,33 +431,53 @@ fn expected_help() -> String {
 
 /// @brief Golden `--print` whole-tree output with the schema default value (TST-008).
 const GOLDEN_PRINT: &str = r#"Application_Configuration - Current configuration
-└── version_check - [Path: version_check] Online version check executed before argument parsing.
-    └── disable-version-check = "no" (default)
-        ╭─────┬───────╮
-        │ Sel │ Value │
-        ╞═════╪═══════╡
-        │ [*] │ "no"  │
-        ├─────┼───────┤
-        │ [ ] │ "yes" │
-        ╰─────┴───────╯
+├── version_check - [Path: version_check] Online version check executed before argument parsing.
+│   └── disable-version-check = "no" (default)
+│       ╭─────┬───────╮
+│       │ Sel │ Value │
+│       ╞═════╪═══════╡
+│       │ [*] │ "no"  │
+│       ├─────┼───────┤
+│       │ [ ] │ "yes" │
+│       ╰─────┴───────╯
+└── capture - [Path: capture] Meter acquisition and history.
+    ├── devices = "" (default)
+    ├── poll-seconds = "5" (default)
+    ├── save-seconds = "300" (default)
+    └── retention-months = "12" (default)
 "#;
 
 /// @brief Golden `--info` whole-tree output (TST-008).
 const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema and command reference
-└── version_check - [Path: version_check] Online version check executed before argument parsing.
-    Full overwrite : --set version_check '{"disable-version-check":"no"}'
-    Reset block : --unset version_check
-    └── disable-version-check - [Selection: 2 allowed values] Disable the automatic online version check executed before argument parsing; --ver and --version stay active.
-        Default : "no" (restored via: --unset version_check:disable-version-check)
-        Set cmd : --set version_check:disable-version-check no
-        Allowed Values:
-        ╭───────┬─────────┬─────────╮
-        │ Value │ Default │ Meaning │
-        ╞═══════╪═════════╪═════════╡
-        │ no    │ default │ -       │
-        ├───────┼─────────┼─────────┤
-        │ yes   │         │ -       │
-        ╰───────┴─────────┴─────────╯
+├── version_check - [Path: version_check] Online version check executed before argument parsing.
+│   Full overwrite : --set version_check '{"disable-version-check":"no"}'
+│   Reset block : --unset version_check
+│   └── disable-version-check - [Selection: 2 allowed values] Disable the automatic online version check executed before argument parsing; --ver and --version stay active.
+│       Default : "no" (restored via: --unset version_check:disable-version-check)
+│       Set cmd : --set version_check:disable-version-check no
+│       Allowed Values:
+│       ╭───────┬─────────┬─────────╮
+│       │ Value │ Default │ Meaning │
+│       ╞═══════╪═════════╪═════════╡
+│       │ no    │ default │ -       │
+│       ├───────┼─────────┼─────────┤
+│       │ yes   │         │ -       │
+│       ╰───────┴─────────┴─────────╯
+└── capture - [Path: capture] Meter acquisition and history.
+    Full overwrite : --set capture '{"devices":"","poll-seconds":"5","save-seconds":"300","retention-months":"12"}'
+    Reset block : --unset capture
+    ├── devices - [Meters: comma-separated IP:port/unit entries] Meter addresses and unit numbers.
+    │   Default : "" (restored via: --unset capture:devices)
+    │   Set cmd : --set capture:devices 127.0.0.1:1470/1
+    ├── poll-seconds - [Positive integer: 1..65535] Acquisition period in seconds.
+    │   Default : "5" (restored via: --unset capture:poll-seconds)
+    │   Set cmd : --set capture:poll-seconds 5
+    ├── save-seconds - [Positive integer: 1..65535] History checkpoint period in seconds.
+    │   Default : "300" (restored via: --unset capture:save-seconds)
+    │   Set cmd : --set capture:save-seconds 300
+    └── retention-months - [Positive integer: 1..65535] Rolling UTC calendar months.
+        Default : "12" (restored via: --unset capture:retention-months)
+        Set cmd : --set capture:retention-months 12
 "#;
 
 /// @brief Golden `--print` output rooted at the `version_check` section (REQ-019).
@@ -1602,7 +1622,9 @@ fn test_print_and_info_tables_follow_glyph_contract() {
     for args in ["--print", "--info"] {
         let outcome = run(&[args], &mut runtime);
         assert_eq!(outcome.code, 0);
-        let lines: Vec<&str> = outcome.stdout.lines().collect();
+        // @brief Remove the root sibling marker before measuring table indentation.
+        let normalized = outcome.stdout.lines().map(|line| line.strip_prefix("│   ").map(|rest| format!("    {rest}")).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>();
+        let lines: Vec<&str> = normalized.iter().map(String::as_str).collect();
         let kinds: Vec<Option<bool>> = lines.iter().map(|line| table_line_kind(line)).collect();
         let first = kinds.iter().position(|kind| kind.is_some()).unwrap();
         let last = kinds.iter().rposition(|kind| kind.is_some()).unwrap();
@@ -1729,8 +1751,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
     write_config(&home, r#"{"version_check":{"disable-version-check":"no"}}"#);
     let before = fs::read_to_string(config_file(&home)).unwrap();
     let cases: [(&[&str], &str); 15] = [
-        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check\n"),
-        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check\n"),
+        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, capture\n"),
+        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, capture\n"),
         (&["--get", "version_check:nope"], "Error: unknown parameter 'nope' in section version_check; valid parameters: disable-version-check\n"),
         (&["--get", "version_check:disable-version-check:extra"], "Error: invalid configuration path 'version_check:disable-version-check:extra': the schema defines at most Section:Parameter; array, map, and index tokens are not part of this schema\n"),
         (&["--get", ""], "Error: configuration path must not be empty\n"),
@@ -1741,7 +1763,7 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         (&["--set", "version_check:disable-version-check"], "Error: --set expects exactly 2 operand(s); usage examples: '--set version_check:disable-version-check no' or '--set version_check {\"disable-version-check\":\"no\"}'\n"),
         (&["--set", "version_check", "nope"], "Error: value for section version_check is not valid JSON: "),
         (&["--set", "version_check", "{\"disable-version-check\":\"maybe\"}"], "Error: invalid value for version_check:disable-version-check: \"maybe\"; allowed values: no, yes\n"),
-        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check\n"),
+        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, capture\n"),
         (&["--print-raw", "extra"], "Error: --print-raw expects exactly 0 operand(s); usage examples: '--print-raw' or '--print-raw version_check'\n"),
         (&["--info", "x", "y"], "Error: --info expects 0 or 1 operand(s); usage examples: '--info' or '--info version_check'\n"),
     ];
@@ -1762,8 +1784,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), before);
     }
     for (args, diagnostic) in [
-        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check"),
-        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check"),
+        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, capture"),
+        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, capture"),
         (&["--info", "version_check:nope"][..], "Error: unknown parameter 'nope' in section version_check"),
         (&["--print", ""][..], "Error: configuration path must not be empty"),
     ] {

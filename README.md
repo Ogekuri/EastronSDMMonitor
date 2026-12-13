@@ -209,6 +209,17 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | --- | --- | --- | --- | --- | --- |
 | `version_check` | `disable-version-check` | Selection | `no`, `yes` | `no` | Disable the automatic online version check executed before argument parsing; `--ver` and `--version` stay active. |
 
+### Meter capture
+
+Configure the IP addresses, gateway ports and Modbus unit numbers for your installation (example addresses below), then start the service and open <http://127.0.0.1:18080/>.
+
+```sh
+sdm --set capture:devices '192.0.2.10:1470/1,192.0.2.11:1470/3'
+sdm service
+```
+
+The gateway must carry transparent RTU frames over TCP, not Modbus TCP with an MBAP header. Configure the gateway's downstream link to match its meter. The collector reuses each endpoint connection, reads supported metrics every five seconds and reconnects on the next sweep after a transport failure. Use `capture:poll-seconds`, `capture:save-seconds` (default 300), and `capture:retention-months` (default 12) to change the schedule. Reload a running service with SIGHUP. Raw history is restored from `$HOME/.local/share/eastronsdmmonitor/history/`; the dashboard reads only the cached sample and displays its timestamp, any transport error, and additive totals.
+
 ### Configuration commands
 
 Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check` section holding the `disable-version-check` Selection parameter.

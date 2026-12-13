@@ -380,7 +380,11 @@ pub fn build_print_parameter(section: &SectionSpec, param: &ParamSpec, value: &s
             param.token,
             value_json = json_string(value)
         ),
-        format_table(&["Sel", "Value"], &selection_rows(param, value)),
+        if param.enum_values.is_empty() {
+            Vec::new()
+        } else {
+            format_table(&["Sel", "Value"], &selection_rows(param, value))
+        },
         Vec::new(),
     )
 }
@@ -456,13 +460,22 @@ pub fn build_info_parameter(section: &SectionSpec, param: &ParamSpec) -> ConfigN
             "Default : {} (restored via: --unset {canonical_path})",
             json_string(param.default)
         ),
-        format!("Set cmd : --set {canonical_path} {}", param.default),
-        "Allowed Values:".to_owned(),
+        format!(
+            "Set cmd : --set {canonical_path} {}",
+            if param.type_label == "Meters" {
+                "127.0.0.1:1470/1"
+            } else {
+                param.default
+            }
+        ),
     ];
-    details.extend(format_table(
-        &["Value", "Default", "Meaning"],
-        &allowed_rows,
-    ));
+    if !param.enum_values.is_empty() {
+        details.push("Allowed Values:".to_owned());
+        details.extend(format_table(
+            &["Value", "Default", "Meaning"],
+            &allowed_rows,
+        ));
+    }
     ConfigNode::new(
         param.token,
         Some(canonical_path),

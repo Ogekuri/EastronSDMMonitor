@@ -43,7 +43,7 @@ pub enum SlotId {
     HttpServer,
     /// @brief `rest-api`: serves `/api/status` (REQ-071).
     RestApi,
-    /// @brief `data-capture-monitoring`: reserved for a future implementation.
+    /// @brief `data-capture-monitoring`: polls configured meter endpoints.
     DataCaptureMonitoring,
     /// @brief `alerting`: reserved for a future implementation.
     Alerting,
@@ -89,7 +89,7 @@ impl SlotId {
         match self {
             SlotId::HttpServer => "serves the status application",
             SlotId::RestApi => "serves /api/status",
-            SlotId::DataCaptureMonitoring => "reserved slot; no runner implemented",
+            SlotId::DataCaptureMonitoring => "polls configured meters",
             SlotId::Alerting => "reserved slot; no runner implemented",
         }
     }
@@ -196,6 +196,8 @@ impl ProcessPhase {
 ///          sections and poisoned operations degrade to no-ops.
 #[derive(Debug)]
 pub struct ServiceBoard {
+    /// @brief Read-only REST projection of the latest capture cycle (REQ-095).
+    pub(crate) meters: Mutex<Value>,
     /// @brief Current process phase.
     phase: Mutex<ProcessPhase>,
     /// @brief Status record of every slot in registry order.
@@ -215,6 +217,7 @@ impl ServiceBoard {
     /// @return Board with the initial records.
     pub fn new(started_epoch: i64) -> Self {
         Self {
+            meters: Mutex::new(Value::Null),
             phase: Mutex::new(ProcessPhase::Starting),
             states: Mutex::new(Self::initial_states()),
             reloads: AtomicU64::new(0),

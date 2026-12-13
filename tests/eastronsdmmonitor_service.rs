@@ -776,7 +776,7 @@ fn assert_status_document_shape(status: &Value, pid: u32, http_state: &str) {
         ids,
         ["http-server", "rest-api", "data-capture-monitoring", "alerting"]
     );
-    assert_eq!(states, [http_state, http_state, "reserved", "reserved"]);
+    assert_eq!(states, [http_state, http_state, http_state, "reserved"]);
     for thread in threads {
         for member in ["id", "name", "state", "since", "requests", "detail"] {
             assert!(thread.get(member).is_some(), "thread.{member} absent");
@@ -938,6 +938,64 @@ fn test_service_pid_file_falls_back_to_home_cache_without_runtime_dir() {
     service.send_signal(SIGTERM);
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
     assert!(!service.pid_file.exists(), "fallback PID file removed at exit");
+}
+
+/// @brief Verify two addressed meters share one RTU session, publish scaled sums and restore after restart.
+/// @details One scripted sweep supplies fourteen responses per meter; a valid exception leaves one field unavailable.
+/// @satisfies REQ-089 REQ-090 REQ-091 REQ-094 REQ-095 REQ-097
+#[test]
+#[cfg(target_os = "linux")]
+fn test_capture_two_meters_and_restore() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() { return; }
+    let sandbox = ServiceSandbox::new("capture");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = listener.local_addr().unwrap();
+    let mut config: Value = serde_json::from_str(VERSION_CHECK_DISABLED).unwrap();
+    config["capture"] = serde_json::json!({"devices":format!("{socket}/1,{socket}/3"), "poll-seconds":"60", "save-seconds":"1"});
+    write_config(sandbox.home(), &config.to_string());
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(CONNECTION_TIMEOUT)).unwrap();
+        for unit in [1, 3] {
+            for register in [0_u16, 6, 12, 18, 24, 30, 36, 70, 72, 74, 76, 78, 342, 344] {
+                let mut request = [0; 8];
+                stream.read_exact(&mut request).unwrap();
+                let [hi, lo] = register.to_be_bytes();
+                assert_eq!(request[..6], [unit, 4, hi, lo, 0, 2]);
+                let response: &[u8] = match (unit, register) {
+                    (1, _) => &[1, 4, 4, 63, 160, 0, 0, 247, 178],
+                    (3, 36) => &[3, 132, 2, 99, 1],
+                    _ => &[3, 4, 4, 64, 32, 0, 0, 204, 78],
+                };
+                stream.write_all(&response[..2]).unwrap();
+                stream.write_all(&response[2..]).unwrap();
+            }
+        }
+    });
+    service.wait_ready();
+    let status = service.wait_status(|s| s["application"]["meters"]["totals"]["Active power"] == 3.75);
+    let view = &status["application"]["meters"];
+    assert_eq!(view["devices"][0]["values"]["Current"], 1.25);
+    assert_eq!(view["devices"][1]["values"]["Current"], 2.5);
+    assert!(view["devices"][1]["values"]["Phase angle"].is_null());
+    assert_eq!(view["totals"]["Current"], 3.75);
+    assert_eq!(view["totals"]["Imported active energy"], 3750.0);
+    assert!(view["totals"].get("Voltage").is_none());
+    server.join().unwrap();
+    let dir = sandbox.home().join(".local/share/eastronsdmmonitor/history");
+    let deadline = Instant::now() + READY_TIMEOUT;
+    while !dir.exists() && Instant::now() < deadline { thread::sleep(POLL_INTERVAL); }
+    assert!(dir.exists(), "periodic save before shutdown");
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+    let restored = service.wait_status(|s| s["application"]["meters"]["devices"][0]["error"].is_string());
+    assert_eq!(restored["application"]["meters"]["totals"], view["totals"]);
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
 }
 
 /// @brief TST-047 (REQ-056): `SIGTERM` stops every runner thread softly.

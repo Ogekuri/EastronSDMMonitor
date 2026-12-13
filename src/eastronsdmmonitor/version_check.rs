@@ -385,7 +385,7 @@ pub fn gate_allows_request(cache: Option<&Value>, now_epoch: i64) -> bool {
 ///          limited only by `i64`. Complexity: O(1).
 /// @param days Days since 1970-01-01 (may be negative).
 /// @return Tuple `(year, month in 1..=12, day in 1..=31)`.
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let shifted = days + 719_468;
     let era = shifted.div_euclid(146_097);
     let day_of_era = shifted.rem_euclid(146_097);

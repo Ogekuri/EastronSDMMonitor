@@ -157,6 +157,7 @@ impl RestHandler {
             "reloads": self.board.reloads(),
             "soft_restarts": self.board.soft_restarts(),
             "configuration": configuration,
+            "meters": self.board.meters.lock().ok().map(|view| view.clone()),
         })
     }
 

@@ -79,20 +79,32 @@ impl ParamSpec {
     /// @details Counts the allowed values of the Selection parameter.
     /// @return Constraint summary, for example `2 allowed values`.
     pub fn constraints(&self) -> String {
-        format!("{} allowed values", self.enum_values.len())
+        match self.type_label {
+            "Meters" => "comma-separated IP:port/unit entries".to_owned(),
+            "Positive integer" => "1..65535".to_owned(),
+            _ => format!("{} allowed values", self.enum_values.len()),
+        }
     }
 
     /// @brief Render the comma-separated list of allowed values.
     /// @return Allowed values joined by `, `.
     pub fn allowed_values(&self) -> String {
-        self.enum_values.join(", ")
+        if self.enum_values.is_empty() {
+            self.constraints()
+        } else {
+            self.enum_values.join(", ")
+        }
     }
 
     /// @brief Report whether one raw value is an allowed enum token.
     /// @param value Raw value to test (case-sensitive).
     /// @return `true` when `value` equals one allowed token.
     pub fn allows(&self, value: &str) -> bool {
-        self.enum_values.contains(&value)
+        match self.type_label {
+            "Meters" => parse_meters(value).is_some(),
+            "Positive integer" => value.parse::<u16>().is_ok_and(|n| n > 0),
+            _ => self.enum_values.contains(&value),
+        }
     }
 }
 
@@ -138,6 +150,63 @@ pub const VERSION_CHECK_SECTION: SectionSpec = SectionSpec {
     params: &[DISABLE_VERSION_CHECK_PARAM],
 };
 
+/// @brief Decode unique meter identities; reject broadcast units, zero ports and duplicate aliases.
+/// @param text Comma-separated socket/unit pairs; empty denotes no meters.
+/// @return Canonical socket addresses and unit numbers in configuration order.
+pub fn parse_meters(text: &str) -> Option<Vec<(std::net::SocketAddr, u8)>> {
+    let mut meters = Vec::new();
+    if !text.is_empty() {
+        for entry in text.split(',') {
+            let (socket, unit) = entry.trim().rsplit_once('/')?;
+            let socket = socket.parse::<std::net::SocketAddr>().ok()?;
+            let unit = unit.parse::<u8>().ok()?;
+            if socket.port() == 0 || !(1..=247).contains(&unit) || meters.contains(&(socket, unit))
+            {
+                return None;
+            }
+            meters.push((socket, unit));
+        }
+    }
+    Some(meters)
+}
+
+/// @brief Capture settings stored as schema-validated string operands.
+/// @satisfies REQ-087 REQ-088 REQ-092 REQ-093
+pub const CAPTURE: SectionSpec = SectionSpec {
+    token: "capture",
+    description: "Meter acquisition and history.",
+    params: &[
+        ParamSpec {
+            token: "devices",
+            type_label: "Meters",
+            description: "Meter addresses and unit numbers.",
+            default: "",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "poll-seconds",
+            type_label: "Positive integer",
+            description: "Acquisition period in seconds.",
+            default: "5",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "save-seconds",
+            type_label: "Positive integer",
+            description: "History checkpoint period in seconds.",
+            default: "300",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "retention-months",
+            type_label: "Positive integer",
+            description: "Rolling UTC calendar months.",
+            default: "12",
+            enum_values: &[],
+        },
+    ],
+};
+
 /// @brief Canonical configuration schema (DES-010).
 /// @details Declaration order defines canonical display order. The schema
 ///          defines the `version_check` section holding the
@@ -145,7 +214,7 @@ pub const VERSION_CHECK_SECTION: SectionSpec = SectionSpec {
 ///          parameters stay hardcoded constants (CTN-008) and notification
 ///          colors stay hardcoded in the embedded internal color JSON
 ///          document of `colors.rs` (REQ-040).
-pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION];
+pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION, CAPTURE];
 
 /// @brief Access the canonical configuration schema.
 /// @return Ordered slice of section descriptors.
@@ -726,9 +795,7 @@ pub fn effective_config(payload: &Value) -> Value {
         let Some(branch) = source.get(section.token).and_then(Value::as_object) else {
             continue;
         };
-        let Some(target_branch) = target
-            .get_mut(section.token)
-            .and_then(Value::as_object_mut)
+        let Some(target_branch) = target.get_mut(section.token).and_then(Value::as_object_mut)
         else {
             continue;
         };

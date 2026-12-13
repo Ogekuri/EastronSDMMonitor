@@ -73,6 +73,40 @@ function renderApplication(application) {
   );
 }
 
+/** @brief Render only cached measurements; null is unavailable and zero is a reading.
+ * @param {object|null} view REST snapshot containing devices, totals and unit labels.
+ */
+function renderMeters(view) {
+  const panel = document.getElementById("meters");
+  if (!view || !view.devices.length) {
+    panel.textContent = view ? "No meters configured." : "Waiting for meter data…";
+    return;
+  }
+  const groups = [...view.devices, { id: "Combined", values: view.totals }];
+  panel.replaceChildren(...groups.map((group) => {
+    const section = document.createElement("article");
+    const title = document.createElement("h3");
+    title.textContent = group.id;
+    section.appendChild(title);
+    if ("epoch" in group) {
+      const status = document.createElement("p");
+      status.textContent = [group.epoch == null ? "Waiting for first sample" :
+        new Date(group.epoch * 1000).toISOString(), group.error].filter(Boolean).join(" — ");
+      section.appendChild(status);
+    }
+    const list = document.createElement("dl");
+    for (const [name, value] of Object.entries(group.values)) {
+      const term = document.createElement("dt");
+      const reading = document.createElement("dd");
+      term.textContent = name;
+      reading.textContent = value == null ? "—" : `${value.toLocaleString()} ${view.units[name]}`;
+      list.append(term, reading);
+    }
+    section.appendChild(list);
+    return section;
+  }));
+}
+
 function renderThreads(threads) {
   const rows = (threads || []).map((thread) => {
     const tr = document.createElement("tr");
@@ -148,6 +182,7 @@ async function poll() {
     const status = await fetchStatus();
     setConnection(`online (poll every ${POLL_INTERVAL_MS / 1000} s)`, true);
     renderApplication(status.application);
+    renderMeters(status.application.meters);
     renderThreads(status.threads);
     systemSampledAt = status.system && status.system.sampled_at ? status.system.sampled_at : "";
     renderSystem(status.system);

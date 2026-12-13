@@ -194,7 +194,7 @@ fn run_until_signal(
         return EXIT_INIT_FAILURE;
     }
     logger.notice(&format!(
-        "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}, rest {}; started slots: http-server, rest-api; reserved slots: data-capture-monitoring, alerting",
+        "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}, rest {}; started slots: http-server, rest-api, data-capture-monitoring; reserved slot: alerting",
         std::process::id(),
         VERSION,
         pid_path.display(),
@@ -333,16 +333,14 @@ fn load_effective_configuration(logger: &Arc<SyslogLogger>) -> Result<EffectiveC
 }
 
 /// @brief Build the runner of every registry slot (DES-112, DES-113).
-/// @details `http-server` and `rest-api` hold runners;
-///          `data-capture-monitoring` and `alerting` are reserved slots
-///          without runner. Complexity: O(1).
+/// @details Only the alerting slot is reserved. Complexity: O(1).
 /// @return Runner array in registry order.
 #[cfg(target_os = "linux")]
 fn runners() -> [Option<Arc<dyn Service>>; 4] {
     [
         Some(Arc::new(WebApp::new())),
         Some(Arc::new(RestApi::new())),
-        None,
+        Some(Arc::new(super::capture::Capture)),
         None,
     ]
 }
