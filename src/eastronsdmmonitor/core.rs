@@ -312,12 +312,15 @@ pub fn dispatch(
 
 /// @brief Execute the CLI with the process arguments and the real I/O boundary.
 /// @details Collects the process arguments (non-UTF-8 arguments are
-///          converted lossily), binds `SystemRuntime`, locks the process
-///          stdout and stderr, and runs `dispatch`; an I/O failure of the
-///          output writers prints `Error: <cause>` on stderr and yields
-///          exit code `1`. Complexity: O(argument count) plus dispatch cost.
+///          converted lossily), binds `SystemRuntime`, passes unlocked
+///          `io::stdout()` and `io::stderr()` handles (per-write locking, so
+///          long-running `service` mode never holds the global stderr mutex
+///          while worker threads echo syslog messages to a TTY stderr), and
+///          runs `dispatch`; an I/O failure of the output writers prints
+///          `Error: <cause>` on stderr and yields exit code `1`. Complexity:
+///          O(argument count) plus dispatch cost.
 /// @return Process exit code.
-/// @satisfies REQ-001 REQ-002 REQ-007 PRJ-003 PRJ-006
+/// @satisfies REQ-001 REQ-002 REQ-007 REQ-056 REQ-067 PRJ-003 PRJ-006
 pub fn run() -> i32 {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -327,8 +330,8 @@ pub fn run() -> i32 {
                 .unwrap_or_else(|raw| raw.to_string_lossy().into_owned())
         })
         .collect();
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
+    let mut stdout = io::stdout();
+    let mut stderr = io::stderr();
     match dispatch(&args, &mut SystemRuntime::new(), &mut stdout, &mut stderr) {
         Ok(code) => code,
         Err(error) => {

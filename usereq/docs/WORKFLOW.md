@@ -40,7 +40,8 @@ scripts with no `src/` code and no threads.
   `std::process::exit(eastronsdmmonitor::core::run())`, so the two
   deployed binaries share one dispatch (`run`, `dispatch`).
 - Lifecycle/trigger: starts on CLI invocation; reads the process
-  arguments, locks stdout and stderr, binds the production
+  arguments, binds unlocked stdout and stderr handles (per-write locking,
+  avoiding holding the stderr mutex across `service` mode), binds the production
   `SystemRuntime`, and runs `dispatch`: the gated online version check
   executes before argument parsing unless the configuration switch
   `version_check:disable-version-check` equals `yes` (`--ver` and
@@ -59,7 +60,7 @@ scripts with no `src/` code and no threads.
     - `SystemRuntime::new(...)`: builds the production runtime with the `User-Agent` identity [`src/eastronsdmmonitor/core.rs`]
       - `HttpTransport::new(...)`: blocking HTTPS transport with the hardcoded 2 s global timeout [`src/eastronsdmmonitor/version_check.rs`]
     - `dispatch(args, runtime, out, err)`: gated check, then command routing [`src/eastronsdmmonitor/core.rs`]
-      - external boundaries: process arguments, stdout and stderr locks
+      - external boundaries: process arguments, unlocked stdout and stderr handles
       - `SystemRuntime::home_dir(...)`: `$HOME` lookup with account-home fallback [`src/eastronsdmmonitor/core.rs`]
       - `config::config_path(home)`: `$HOME/.config/eastronsdmmonitor/config.json` [`src/eastronsdmmonitor/config.rs`]
       - `config::version_check_disabled(path)`: tolerant switch reader; absent, unreadable, malformed, or non-object files keep the check enabled [`src/eastronsdmmonitor/config.rs`]

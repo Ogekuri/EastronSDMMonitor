@@ -1093,7 +1093,7 @@ and report one diagnostic with exit 1 (REQ-023).
 
 ---
 
-# core.rs | Rust | 339L | 27 symbols | 7 imports | 134 comments
+# core.rs | Rust | 342L | 27 symbols | 7 imports | 137 comments
 > Path: `src/eastronsdmmonitor/core.rs`
 
 ## Imports
@@ -1263,15 +1263,18 @@ failures (REQ-023).
 - @exception io::Error When a writer fails.
 - @satisfies REQ-001 REQ-002 REQ-007 REQ-016 REQ-017 REQ-018 REQ-019 REQ-020 REQ-021 REQ-027 REQ-028 REQ-029 REQ-030 REQ-031 REQ-032 REQ-033 REQ-034 REQ-035 REQ-036 REQ-037 REQ-038 REQ-042 REQ-043 REQ-044 REQ-045 REQ-054 A-06 PRJ-006 PRJ-010
 
-### fn `pub fn run() -> i32` (L321-339)
+### fn `pub fn run() -> i32` (L324-342)
 - @brief Execute the CLI with the process arguments and the real I/O boundary.
 - @details Collects the process arguments (non-UTF-8 arguments are
-converted lossily), binds `SystemRuntime`, locks the process
-stdout and stderr, and runs `dispatch`; an I/O failure of the
-output writers prints `Error: <cause>` on stderr and yields
-exit code `1`. Complexity: O(argument count) plus dispatch cost.
+converted lossily), binds `SystemRuntime`, passes unlocked
+`io::stdout()` and `io::stderr()` handles (per-write locking, so
+long-running `service` mode never holds the global stderr mutex
+while worker threads echo syslog messages to a TTY stderr), and
+runs `dispatch`; an I/O failure of the output writers prints
+`Error: <cause>` on stderr and yields exit code `1`. Complexity:
+O(argument count) plus dispatch cost.
 - @return Process exit code.
-- @satisfies REQ-001 REQ-002 REQ-007 PRJ-003 PRJ-006
+- @satisfies REQ-001 REQ-002 REQ-007 REQ-056 REQ-067 PRJ-003 PRJ-006
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -1302,7 +1305,7 @@ exit code `1`. Complexity: O(argument count) plus dispatch cost.
 |`RuntimeTransport.fetch`|fn|priv|187-189|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
 |`check_environment`|fn|priv|198-206|fn check_environment<'a>(transport: &'a mut RuntimeTransp...|
 |`dispatch`|fn|pub|242-311|pub fn dispatch(|
-|`run`|fn|pub|321-339|pub fn run() -> i32|
+|`run`|fn|pub|324-342|pub fn run() -> i32|
 
 
 ---

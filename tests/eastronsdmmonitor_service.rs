@@ -70,11 +70,15 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "linux")]
+use std::fs::File;
+#[cfg(target_os = "linux")]
 use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
 use std::net::{TcpListener, TcpStream};
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::io::FromRawFd;
 #[cfg(target_os = "linux")]
 use std::process::{Child, ExitStatus, Output, Stdio};
 
@@ -1988,6 +1992,139 @@ fn test_systemctl_scripts_without_systemctl_exit_nonzero_naming_it() {
     uninstall.assert_exit(1);
     assert!(uninstall.stderr().contains(diagnostic), "{}", uninstall.stderr());
     assert!(!log.exists(), "the shim log stays absent without any systemctl call");
+}
+
+/// @brief Open one POSIX pseudo-terminal pair `(master, slave)` for TTY stderr testing.
+/// @details Uses `posix_openpt`, `grantpt`, `unlockpt`, `ptsname`, and `open`
+///          so a child process inherits a real TTY descriptor on `stderr`
+///          (`isatty(STDERR_FILENO) == 1`). Complexity: O(1).
+/// @return `(master, slave)` file handles; closing both releases the PTY.
+#[cfg(target_os = "linux")]
+fn open_pty_pair() -> (File, File) {
+    // SAFETY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname`, and `open` are
+    // called sequentially on a freshly opened master descriptor whose validity
+    // is checked before every subsequent call and before wrapping into `File`.
+    unsafe {
+        let master_fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(master_fd >= 0, "posix_openpt failed: {}", io::Error::last_os_error());
+        let master = File::from_raw_fd(master_fd);
+        assert_eq!(
+            libc::grantpt(master_fd),
+            0,
+            "grantpt failed: {}",
+            io::Error::last_os_error()
+        );
+        assert_eq!(
+            libc::unlockpt(master_fd),
+            0,
+            "unlockpt failed: {}",
+            io::Error::last_os_error()
+        );
+        let slave_name = libc::ptsname(master_fd);
+        assert!(
+            !slave_name.is_null(),
+            "ptsname failed: {}",
+            io::Error::last_os_error()
+        );
+        let slave_fd = libc::open(slave_name, libc::O_RDWR | libc::O_NOCTTY);
+        assert!(
+            slave_fd >= 0,
+            "open PTY slave failed: {}",
+            io::Error::last_os_error()
+        );
+        let slave = File::from_raw_fd(slave_fd);
+        (master, slave)
+    }
+}
+
+/// @brief Regression (REQ-056, REQ-067, REQ-111, REQ-113): running `service`
+///        with a TTY `stderr` and debug logging enabled must not deadlock
+///        worker threads on the process-global stderr lock.
+/// @details Attaches a real POSIX PTY slave to the child `stderr` so
+///          `SyslogLogger::open` enables stderr echoing (`isatty == 1`),
+///          enables `logging:debug = "yes"`, verifies `GET /api/status`
+///          answers `200 OK` within 5 s, confirms echoed debug/lifecycle lines
+///          appear on the PTY master, and verifies clean `SIGTERM` exit `0`.
+///          expected_output = HTTP `200` status document, non-empty PTY stderr
+///          echo, and `SIGTERM` exit code `0`; expected_exception = none.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_with_tty_stderr_and_debug_logging_does_not_deadlock() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+
+    let sandbox = ServiceSandbox::new("tty-stderr-deadlock");
+    write_config(
+        sandbox.home(),
+        r#"{"version_check": {"disable-version-check": "yes"}, "logging": {"debug": "yes", "debug-sections": "all"}}"#,
+    );
+
+    let (mut pty_master, pty_slave) = open_pty_pair();
+    let drain_handle = thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let mut captured = Vec::new();
+        while let Ok(read) = pty_master.read(&mut buf) {
+            if read == 0 {
+                break;
+            }
+            captured.extend_from_slice(&buf[..read]);
+        }
+        String::from_utf8_lossy(&captured).into_owned()
+    });
+
+    let child = {
+        let mut command = Command::new(SERVICE_BINARY);
+        command
+            .arg(SERVICE_SUBCOMMAND)
+            .env_clear()
+            .env("HOME", sandbox.home())
+            .env("XDG_RUNTIME_DIR", sandbox.runtime_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(pty_slave));
+        command.spawn().expect("spawn service with TTY stderr")
+    };
+    let mut process = ServiceProcess {
+        child,
+        pid_file: sandbox.pid_file(PidFileLocation::RuntimeDir),
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Ok(response) = http_request(REST_ENDPOINT, "GET", STATUS_PATH) {
+            if response.status == 200 {
+                break response.json();
+            }
+        }
+        if let Ok(Some(exited)) = process.child.try_wait() {
+            panic!("service exited early with {exited}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "service deadlocked on TTY stderr within 5 s"
+        );
+        thread::sleep(POLL_INTERVAL);
+    };
+
+    assert_eq!(
+        status["application"]["configuration"]["logging"]["debug"],
+        "yes"
+    );
+
+    process.send_signal(SIGTERM);
+    let exit_status = process.wait_exit(EXIT_TIMEOUT);
+    assert_eq!(exit_status.code(), Some(EXIT_OK));
+    drop(process);
+
+    let echoed = drain_handle.join().expect("join PTY drain thread");
+    assert!(
+        echoed.contains("NOTICE service started:") && echoed.contains("DEBUG [debug:alerting]"),
+        "expected echoed syslog notice and debug lines on TTY stderr, got: {echoed}"
+    );
 }
 
 /// @brief TST-053 (REQ-081 to REQ-084, real user session): the scripts manage
