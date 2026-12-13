@@ -22,7 +22,7 @@ Interface: text-only CLI in English; no GUI functionality is requested for the C
 
 Component model: the library in `src/lib.rs` and the module tree under `src/eastronsdmmonitor/` hold the shared CLI dispatch, management commands, and core logic; the binaries `src/main.rs` (`eastronsdmmonitor`) and `src/bin/sdm.rs` (`sdm`) invoke the identical dispatch; a dedicated version-check component performs the HTTPS queries (crates.io JSON API for the gated check and the report, GitHub releases API for the report), cache persistence, and notification rendering before argument parsing; `scripts/eastronsdmmonitor.sh` wraps local execution. Service mode: the subcommand word `service` runs the program as a long-running Linux user-level systemd unit (`eastronsdmmonitor.service`) whose supervisor launches the registry slots `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting` (runner threads exist for the first three slots, DES-113), handles the lifecycle signals `SIGTERM`/`SIGINT` (soft stop), `SIGHUP` (configuration reload), `SIGUSR1` (soft restart), and `SIGUSR2` (hard restart), holds an exclusive PID file, logs to syslog, and distributes a JavaScript status application that polls the REST service (PRJ-010, PRJ-013). Repository tooling: `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` activate and deactivate the unit from the tracked template `scripts/eastronsdmmonitor.service` (PRJ-011, PRJ-012, DES-120). `scripts/build.sh` packages the pre-built distribution artifacts (bundle archive, crate archive, `SHA256SUMS`) into `dist/`, `scripts/clean.sh` removes every repository-internal execution-generated artifact so consecutive builds start from the identical state, and `scripts/pre-release-check.sh` verifies release readiness; the self-contained ESLint flat config `eslint.config.js` lints the embedded JavaScript of the status application (DES-125). The repository-local `.galias.conf` configures the external galias CLI for release version-number management across `README.md`, script headers, `Cargo.toml`, and `Cargo.lock` (DES-070).
 
-Keyword substitution mapping (skeleton initialization):
+Keyword substitution mapping (historical template instantiation):
 
 | Keyword | Resolved value |
 | --- | --- |
@@ -82,10 +82,10 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-013**: MUST provide an HTTP server service distributing a JavaScript status application and a REST service delivering the status data that the application loads.
 
 ### 2.2 Project Constraints
-- **CTN-001**: MUST initialize the repository by extracting `../skell.tgz` into the working directory, overwriting existing files and preserving empty directories.
-- **CTN-002**: MUST replace all seven keywords mapped in Section 1.2 with their resolved values in: `README.md`, `Cargo.toml`, `Cargo.lock`, `src/skell/main.rs`, `src/skell/core.rs`, `scripts/skell.sh`.
-- **CTN-003**: MUST rename `scripts/skell.sh` to `scripts/eastronsdmmonitor.sh` after keyword substitution.
-- **CTN-004**: MUST rename the `src/skell` directory to `src/sdm` after keyword substitution.
+- **CTN-001**: MUST treat the initialization of the repository as completed by the GitHub template `Ogekuri/GitHub-Template-Rust`, whose pre-rename identity `githubtemplaterust`/`templaterust` is held by commits `83ec88b` and `c8456a4`.
+- **CTN-002**: MUST treat the Section 1.2 keyword values as in force since commit `30ea5fd` (`new: Template renamed.`), which replaced the template identity strings among `README.md`, `Cargo.toml`, `Cargo.lock`, scripts, sources, and tests.
+- **CTN-003**: MUST keep the launcher at `scripts/eastronsdmmonitor.sh`, the rename of `scripts/githubtemplaterust.sh` performed by commit `30ea5fd` after the identity substitution (PRJ-002).
+- **CTN-004**: MUST keep the skeleton copy under `src/sdm/`, the rename of `src/templaterust/main.rs` and `src/templaterust/core.rs` performed by commit `30ea5fd` after the identity substitution (A-12).
 - **CTN-005**: MUST generate application source files under `src/eastronsdmmonitor` following the pre-imposed skeleton schema.
 - **CTN-006**: MUST hardcode the version-check HTTPS timeout to 2 seconds.
 - **CTN-007**: MUST hardcode the standard idle-delay to 3600 seconds and the failure backoff idle-delay to 86400 seconds.
