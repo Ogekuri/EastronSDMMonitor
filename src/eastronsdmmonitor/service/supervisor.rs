@@ -7,11 +7,10 @@
 //!          through its `StopToken`, a slot without a runner stays
 //!          `Reserved` (DES-113). `Supervisor::start_all` spawns one thread
 //!          per runner; `Supervisor::stop_all` sets every stop token, marks
-//!          the slots `Stopping`, and joins each thread within one shared
-//!          grace period (a thread still alive at the deadline is detached
-//!          and marked `Failed`). The wrapper `supervise_runner` publishes
+//!          the slots `Stopping`, and joins every thread; a thread still
+//!          alive at the grace deadline is reported in the outcome, logged,
+//!          and joined afterwards (REQ-056). The wrapper `supervise_runner` publishes
 //!          `Running` on entry, `Stopped` on a normal return, `Failed` with
-//!          the error text on `ServiceError` (REQ-066), and `Failed` on a
 //!          panic through the drop of an arming guard; a `ServiceError::Fatal`
 //!          additionally requests the REQ-061 hard restart by sending
 //!          `SIGUSR2` to the own process, which only the main thread
@@ -25,6 +24,7 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -430,11 +430,13 @@ pub trait Service: Send + Sync {
 }
 
 /// @brief Outcome of one `Supervisor::stop_all` execution.
+/// @details Every runner thread is joined before `stop_all` returns (REQ-056);
+///          the members split the threads around the grace deadline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StopOutcome {
     /// @brief Threads that exited within the grace period.
     pub joined: usize,
-    /// @brief Slots whose thread was still alive at the deadline.
+    /// @brief Slots whose thread was still alive at the deadline and was joined after it.
     pub timed_out: Vec<SlotId>,
 }
 
@@ -541,13 +543,18 @@ impl Supervisor {
         }
     }
 
-    /// @brief Stop every running slot within one shared grace period.
-    /// @details Sets every stop token, marks the slots `Stopping`, then joins
-    ///          each thread until the shared deadline; a thread still alive at
-    ///          the deadline is detached and its slot is marked `Failed`.
-    ///          Complexity: O(number of slots) plus the grace period.
-    /// @param grace Maximum total time spent joining.
-    /// @return Number of joined threads and the slots that missed the deadline.
+    /// @brief Stop every running slot, joining every runner thread.
+    /// @details Sets every stop token and marks the slots `Stopping`. Each thread
+    ///          is joined by its own waiter (`JoinWaiter`) and the supervisor
+    ///          waits for the completions until the shared deadline. A thread
+    ///          still alive at the deadline violates DES-114: its slot is
+    ///          listed in `timed_out`, the violation is logged, and the
+    ///          supervisor still waits for its exit, so `stop_all` never
+    ///          returns while a runner thread runs (REQ-056). The final slot
+    ///          state is published by the exiting runner (`supervise_runner`).
+    ///          Complexity: O(number of slots) plus the longest runner exit.
+    /// @param grace Shared deadline of the expected runner exits.
+    /// @return Threads joined within the grace period and the slots joined after it.
     pub fn stop_all(&mut self, grace: Duration) -> StopOutcome {
         let deadline = Instant::now() + grace;
         for slot in SlotId::ALL {
@@ -565,18 +572,17 @@ impl Supervisor {
             let Some(running) = self.handles[slot.index()].take() else {
                 continue;
             };
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() || !join_within(running.thread, remaining) {
-                outcome.timed_out.push(slot);
-                let detail = format!(
-                    "runner thread did not stop within the {} second grace period",
-                    grace.as_secs()
-                );
-                self.board.set_state(slot, ServiceState::Failed, &detail);
-                self.logger
-                    .error(&format!("service {} {detail}", slot.id()));
-            } else {
+            let waiter = JoinWaiter::start(running.thread);
+            if waiter.wait_until(deadline) {
                 outcome.joined += 1;
+            } else {
+                outcome.timed_out.push(slot);
+                self.logger.error(&format!(
+                    "service {} runner thread exceeded the {} second grace period; waiting for its exit",
+                    slot.id(),
+                    grace.as_secs()
+                ));
+                waiter.join();
             }
         }
         outcome
@@ -660,21 +666,47 @@ impl Drop for UnreportedExit {
     }
 }
 
-/// @brief Join one thread within a timeout.
-/// @details `JoinHandle` offers no timed join, so a waiter thread joins and
-///          signals completion through a channel; on timeout the waiter
-///          thread stays detached and completes on its own when the
-///          runner exits. Complexity: O(timeout).
-/// @param thread Handle of the runner thread, consumed.
-/// @param timeout Maximum wait.
-/// @return `true` when the thread exited within the timeout.
-fn join_within(thread: JoinHandle<()>, timeout: Duration) -> bool {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let _ = thread.join();
-        let _ = sender.send(());
-    });
-    matches!(receiver.recv_timeout(timeout), Ok(()))
+/// @brief Waiter joining one runner thread and signalling its completion.
+/// @details `JoinHandle` offers no timed join, so a detached waiter thread owns
+///          the handle, joins it, and signals through a channel; the supervisor
+///          waits on the channel with the shared deadline and, after the
+///          deadline, without any bound.
+#[derive(Debug)]
+struct JoinWaiter {
+    /// @brief Receiver of the completion signal.
+    completed: Receiver<()>,
+}
+
+impl JoinWaiter {
+    /// @brief Start the waiter of one runner thread.
+    /// @details Spawns a detached thread joining `thread`; the runner is joined
+    ///          exactly once, whatever the supervisor decides afterwards.
+    ///          Complexity: O(1).
+    /// @param thread Handle of the runner thread, consumed.
+    /// @return Waiter of the completion.
+    fn start(thread: JoinHandle<()>) -> Self {
+        let (sender, completed) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = thread.join();
+            let _ = sender.send(());
+        });
+        Self { completed }
+    }
+
+    /// @brief Wait for the completion until one deadline.
+    /// @details Complexity: O(remaining time).
+    /// @param deadline Instant after which the wait ends without a completion.
+    /// @return `true` when the thread exited before the deadline.
+    fn wait_until(&self, deadline: Instant) -> bool {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        matches!(self.completed.recv_timeout(remaining), Ok(()))
+    }
+
+    /// @brief Wait for the completion without any bound.
+    /// @details Complexity: O(exit delay of the runner).
+    fn join(&self) {
+        let _ = self.completed.recv();
+    }
 }
 
 /// @brief Request the hard restart by sending `SIGUSR2` to the own process.

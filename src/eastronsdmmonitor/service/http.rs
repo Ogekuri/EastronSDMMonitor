@@ -6,8 +6,12 @@
 //!          token is observed within one poll (DES-114), and invokes
 //!          `ServeHooks::on_tick` whenever `ServeHooks::tick_interval`
 //!          elapsed since the previous tick. Each accepted connection is
-//!          served synchronously: the request head is read with
-//!          `CONNECTION_TIMEOUT` and bounded by `MAX_REQUEST_HEAD_BYTES`,
+//!          served on its own detached thread, so a slow or stalled peer
+//!          never delays the accept loop, the tick, or the stop poll
+//!          (DES-114, REQ-075); connection threads inherit the blocked
+//!          lifecycle signal mask of the runner thread (DES-116) and end with
+//!          the process. The request head is read under the total deadline
+//!          `CONNECTION_TIMEOUT`, bounded by `MAX_REQUEST_HEAD_BYTES`,
 //!          parsed by `parse_request` (strict request line and header
 //!          fields, CRLF or LF line endings), and routed; `GET` and `HEAD`
 //!          reach the handler, `OPTIONS` yields `204`, every other method
@@ -16,10 +20,11 @@
 //!          `Connection: close`; servers enabled through
 //!          `ServeHooks::cross_origin` add `Access-Control-Allow-Origin: *`
 //!          to every response (REQ-076). Per-connection I/O failures are
-//!          client-side and dropped; an accept failure streak reports
-//!          `ServeError::Failure` so the slot stops spinning on a dead
-//!          listener. Complexity: O(request head size) per request.
-//! @satisfies DES-114 DES-115 REQ-070 REQ-076
+//!          client-side and dropped; an accept or connection-thread spawn
+//!          failure streak reports `ServeError::Failure` so the slot stops
+//!          spinning on a dead listener. Complexity: O(1) per accepted
+//!          connection plus O(request head size) on its connection thread.
+//! @satisfies DES-114 DES-115 DES-116 REQ-070 REQ-076
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
@@ -35,8 +40,12 @@ use crate::eastronsdmmonitor::service::supervisor::StopToken;
 /// @brief Maximum accepted size of one request head in bytes.
 pub const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;
 
-/// @brief Read and write timeout of one connection.
+/// @brief Total budget of one connection: deadline of the request head read and timeout of the response write.
+/// @details Bounds the lifetime of one connection thread to about twice this budget (DES-114).
 pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// @brief Name of the thread serving one accepted connection.
+pub const CONNECTION_THREAD_NAME: &str = "eastronsdmmonitor/connection";
 
 /// @brief Sleep between two non-blocking accept attempts while idle.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -177,7 +186,7 @@ impl Response {
 
 /// @brief Request handler of one server.
 /// @details Implemented by the web application and by the REST API; called
-///          synchronously on the server thread for `GET` and `HEAD`.
+///          on the connection thread of the request for `GET` and `HEAD`.
 pub trait Handler: Send + Sync {
     /// @brief Answer one request.
     /// @param request Parsed request head.
@@ -213,17 +222,21 @@ pub enum ServeError {
 /// @details Switches the listener to non-blocking mode, then loops:
 ///          returns when the stop token is set; calls `on_tick` when the tick
 ///          interval elapsed; accepts one connection, counts it through
-///          `on_request`, and serves it synchronously; sleeps
+///          `on_request`, and hands it to a detached connection thread
+///          (named `CONNECTION_THREAD_NAME`, inheriting the blocked
+///          lifecycle signal mask of the calling runner thread) running
+///          `handle_connection`, so the loop never waits for a peer; sleeps
 ///          `POLL_INTERVAL` when no connection is pending or when `accept`
-///          fails; reports `ServeError::Failure` after
-///          `MAX_ACCEPT_FAILURES` consecutive accept failures. Complexity:
-///          O(1) per poll plus O(request head size) per request.
+///          fails; reports `ServeError::Failure` after `MAX_ACCEPT_FAILURES`
+///          consecutive accept or spawn failures. Connection threads still
+///          running when the loop returns are terminated by the process exit.
+///          Complexity: O(1) per poll plus one thread spawn per connection.
 /// @param listener Bound listener owned by the loop; closed when the loop returns.
-/// @param handler Handler invoked for `GET` and `HEAD` requests.
+/// @param handler Handler invoked for `GET` and `HEAD` requests on the connection threads.
 /// @param hooks Stop token, counters, tick callback, and cross-origin policy.
 /// @return `Ok(())` when the stop token ended the loop.
 /// @exception ServeError::Fatal When the non-blocking mode cannot be set.
-/// @exception ServeError::Failure When the accept failure streak exceeds `MAX_ACCEPT_FAILURES`.
+/// @exception ServeError::Failure When the accept or spawn failure streak exceeds `MAX_ACCEPT_FAILURES`.
 pub fn serve(
     listener: TcpListener,
     handler: Arc<dyn Handler>,
@@ -235,7 +248,8 @@ pub fn serve(
         ))
     })?;
     let mut last_tick = Instant::now();
-    let mut failures = 0_u32;
+    let mut accept_failures = 0_u32;
+    let mut spawn_failures = 0_u32;
     loop {
         if hooks.stop.is_stopped() {
             return Ok(());
@@ -246,14 +260,30 @@ pub fn serve(
         }
         match listener.accept() {
             Ok((stream, _)) => {
-                failures = 0;
+                accept_failures = 0;
                 (hooks.on_request)();
-                let _ = handle_connection(stream, handler.as_ref(), hooks.cross_origin);
+                let connection = Arc::clone(&handler);
+                let cross_origin = hooks.cross_origin;
+                let spawned = thread::Builder::new()
+                    .name(CONNECTION_THREAD_NAME.to_owned())
+                    .spawn(move || {
+                        let _ = handle_connection(stream, connection.as_ref(), cross_origin);
+                    });
+                if let Err(error) = spawned {
+                    spawn_failures += 1;
+                    if spawn_failures >= MAX_ACCEPT_FAILURES {
+                        return Err(ServeError::Failure(format!(
+                            "cannot spawn {CONNECTION_THREAD_NAME}: {error}"
+                        )));
+                    }
+                } else {
+                    spawn_failures = 0;
+                }
             }
             Err(error) => {
                 if error.kind() != io::ErrorKind::WouldBlock {
-                    failures += 1;
-                    if failures >= MAX_ACCEPT_FAILURES {
+                    accept_failures += 1;
+                    if accept_failures >= MAX_ACCEPT_FAILURES {
                         return Err(ServeError::Failure(format!(
                             "accept failed {MAX_ACCEPT_FAILURES} times in a row: {error}"
                         )));
@@ -265,24 +295,26 @@ pub fn serve(
     }
 }
 
-/// @brief Serve one accepted connection.
-/// @details Applies the connection timeouts, reads the request head, parses
-///          and routes it, writes the response, and closes the connection;
-///          every I/O failure is client-side and discarded. Complexity:
+/// @brief Serve one accepted connection on its own thread.
+/// @details Applies the response write timeout, reads the request head under
+///          the total deadline `CONNECTION_TIMEOUT` (a peer dripping bytes
+///          cannot hold the thread longer), parses and routes it, writes the
+///          response, and closes the connection; every I/O failure and every
+///          expired deadline is client-side and discarded. Complexity:
 ///          O(request head size).
 /// @param stream Accepted connection.
 /// @param handler Handler invoked for `GET` and `HEAD`.
 /// @param cross_origin Whether responses carry the cross-origin header.
-/// @return `Ok(())` when the response was written; `Err` on a local setup failure.
+/// @return `Ok(())` when the response was written or the peer was dropped; `Err` on a local setup failure.
 fn handle_connection(
     stream: TcpStream,
     handler: &dyn Handler,
     cross_origin: bool,
 ) -> io::Result<()> {
-    stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
+    let deadline = Instant::now() + CONNECTION_TIMEOUT;
     let mut reader = BufReader::new(&stream);
-    let head = match read_request_head(&mut reader) {
+    let head = match read_request_head(&stream, &mut reader, deadline) {
         Ok(Some(head)) => head,
         _ => return Ok(()),
     };
@@ -299,18 +331,44 @@ fn handle_connection(
     Ok(())
 }
 
-/// @brief Read one request head up to the blank line.
-/// @details Reads line by line until a blank line ends the head; `None`
-///          results when the peer closes first, when the head exceeds
-///          `MAX_REQUEST_HEAD_BYTES`, or when the read fails or times out.
+/// @brief Read one request head up to the blank line under one total deadline.
+/// @details Reads line by line until a blank line ends the head; every read is
+///          bounded by the time left before `deadline`, so a peer that keeps
+///          sending bytes without completing the head cannot hold the
+///          connection thread longer than the budget. `None` results when the
+///          peer closes first, when the deadline expires, when the head
+///          exceeds `MAX_REQUEST_HEAD_BYTES`, or when a read fails.
 ///          Complexity: O(head size).
+/// @param stream Connection whose read timeout follows the remaining budget.
 /// @param reader Buffered reader over the connection.
+/// @param deadline Instant after which the incomplete head is abandoned.
 /// @return `Ok(Some(bytes))` with the head including the blank line, or `Ok(None)`.
-fn read_request_head(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
+/// @exception io::Error When a timeout cannot be applied to the connection.
+fn read_request_head(
+    stream: &TcpStream,
+    reader: &mut impl BufRead,
+    deadline: Instant,
+) -> io::Result<Option<Vec<u8>>> {
     let mut head = Vec::new();
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        stream.set_read_timeout(Some(remaining))?;
         let mut line = Vec::new();
-        let count = reader.read_until(b'\n', &mut line)?;
+        let count = match reader.read_until(b'\n', &mut line) {
+            Ok(count) => count,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(_) => return Ok(None),
+        };
         if count == 0 || head.len() + count > MAX_REQUEST_HEAD_BYTES {
             return Ok(None);
         }

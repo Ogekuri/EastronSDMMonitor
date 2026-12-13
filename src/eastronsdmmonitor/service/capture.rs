@@ -184,10 +184,14 @@ impl Service for Capture {
     ///          before the loop; then every tick re-read the settings (a change drops the sessions
     ///          and errors of removed endpoints and restarts the schedule), sweep all devices when
     ///          the poll period elapsed, publish, and checkpoint when the save period elapsed
-    ///          (a checkpoint failure is logged and retried at the next period). The loop sleeps
-    ///          `TICK` between iterations, so the stop token is observed at least ten times per
-    ///          second (DES-114). On stop the remaining dirty shards are committed; a failure of
-    ///          the final commit or of the initial load is `ServiceError::Failure`.
+    ///          (a checkpoint failure is logged and retried at the next period; a stop requested
+    ///          during a checkpoint aborts it before the next shard). The loop sleeps `TICK`
+    ///          between iterations, so the stop token is observed at least ten times per second;
+    ///          the history load and the periodic checkpoint also observe it between two shard
+    ///          files, and one meter transaction is bounded by `TRANSACTION_TIMEOUT` (DES-114).
+    ///          On stop the remaining dirty shards are committed; a failure of the final commit
+    ///          or of the initial load is `ServiceError::Failure`, a stop requested during the
+    ///          load yields `Ok(())`.
     ///          Complexity: O(process lifetime).
     /// @param context Execution context of the current run, consumed by the runner.
     /// @return `Ok(())` after a requested stop with a clean final checkpoint.
@@ -200,7 +204,11 @@ impl Service for Capture {
         let dir = home.join(HISTORY_DIR);
         let failure = |e: io::Error| ServiceError::Failure(format!("meter history: {e}"));
         let mut settings = Settings::load(&context)?;
-        let mut history = History::load(&dir).map_err(failure)?;
+        let mut history = match History::load(&dir, &context.stop) {
+            Ok(history) => history,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
+            Err(e) => return Err(failure(e)),
+        };
         let mut streams = BTreeMap::new();
         let mut errors = BTreeMap::new();
         let mut next = Instant::now();
@@ -235,13 +243,15 @@ impl Service for Capture {
                 publish(&context, &settings.devices, &history, &errors);
             }
             if saved.elapsed() >= settings.save {
-                if let Err(e) = history.save(&dir) {
-                    context.logger.error(&format!("meter checkpoint: {e}"));
+                if let Err(e) = history.save(&dir, &context.stop) {
+                    if e.kind() != io::ErrorKind::Interrupted {
+                        context.logger.error(&format!("meter checkpoint: {e}"));
+                    }
+                    saved = Instant::now();
                 }
-                saved = Instant::now();
             }
             std::thread::sleep(TICK);
         }
-        history.save(&dir).map_err(failure)
+        history.commit(&dir).map_err(failure)
     }
 }

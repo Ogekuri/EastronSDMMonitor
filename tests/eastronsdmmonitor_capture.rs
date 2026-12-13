@@ -3,7 +3,8 @@
 //! @details HDT static-analysis artifact (Generator mode, section 7.1):
 //!          - UUTs and levels: L0 = `service::meter::crc`, `service::history::cutoff`,
 //!            `config::parse_meters`, `config::default_config`, `service::history::History`
-//!            (`insert`, `expire`, `latest`, `save`, `load`); L1 =
+//!            (`insert`, `expire`, `latest`, `save`, `commit`, `load`, including the
+//!            stop-token interruption of `load` and `save`, DES-114); L1 =
 //!            `service::meter::read_metric` over a loopback stream; L3 = the embedded status
 //!            application (`app.js`) executed by `node --test` with a stub DOM.
 //!          - Call graph: `Capture::run` -> `Settings::load` -> `config::parse_meters`;
@@ -31,6 +32,7 @@
 
 use eastronsdmmonitor::service::history::{cutoff, Device, History, Sample, Values};
 use eastronsdmmonitor::service::meter::{crc, read_metric, METRICS, TRANSACTION_TIMEOUT};
+use eastronsdmmonitor::service::supervisor::StopToken;
 use eastronsdmmonitor::{config, version_check};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -258,8 +260,12 @@ fn test_history_round_trips_expires_and_deletes_shards() {
     let device_a: Device = (endpoint, 1);
     let device_b: Device = (endpoint, 3);
     let day = SAMPLE_DAY / DAY;
+    let running = StopToken::new();
     assert!(
-        History::load(&dir).unwrap().latest(device_a).is_none(),
+        History::load(&dir, &running)
+            .unwrap()
+            .latest(device_a)
+            .is_none(),
         "missing directory"
     );
 
@@ -274,7 +280,7 @@ fn test_history_round_trips_expires_and_deletes_shards() {
         history.latest(device_b).map(|sample| sample.0),
         Some(SAMPLE_DAY + 30)
     );
-    history.save(&dir).unwrap();
+    history.save(&dir, &running).unwrap();
     let mut names: Vec<String> = fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -297,13 +303,13 @@ fn test_history_round_trips_expires_and_deletes_shards() {
         RECORD_WIDTH
     );
 
-    let mut reloaded = History::load(&dir).unwrap();
+    let mut reloaded = History::load(&dir, &running).unwrap();
     assert_eq!(reloaded.latest(device_a), Some(&expected_a));
     assert_eq!(
         reloaded.latest(device_b).map(|sample| sample.1[12]),
         Some(4.0)
     );
-    reloaded.save(&dir).unwrap();
+    reloaded.save(&dir, &running).unwrap();
     assert_eq!(
         fs::metadata(&a_today).unwrap().len(),
         RECORD_WIDTH * 2,
@@ -312,7 +318,7 @@ fn test_history_round_trips_expires_and_deletes_shards() {
 
     reloaded.expire(SAMPLE_DAY + 15);
     assert_eq!(reloaded.latest(device_a), Some(&expected_a));
-    reloaded.save(&dir).unwrap();
+    reloaded.save(&dir, &running).unwrap();
     let mut bytes = Vec::new();
     fs::File::open(&a_today)
         .unwrap()
@@ -331,17 +337,22 @@ fn test_history_round_trips_expires_and_deletes_shards() {
     reloaded.expire(SAMPLE_DAY + 2 * 86400);
     assert!(reloaded.latest(device_a).is_none());
     assert!(reloaded.latest(device_b).is_none());
-    reloaded.save(&dir).unwrap();
+    reloaded.save(&dir, &running).unwrap();
     assert_eq!(
         fs::read_dir(&dir).unwrap().count(),
         0,
         "emptied shards delete their files"
     );
-    assert!(History::load(&dir).unwrap().latest(device_b).is_none());
+    assert!(History::load(&dir, &running)
+        .unwrap()
+        .latest(device_b)
+        .is_none());
 
     fs::write(&a_today, [0u8; 10]).unwrap();
     assert_eq!(
-        History::load(&dir).err().expect("truncated record").kind(),
+        History::load(&dir, &running)
+            .expect_err("truncated record")
+            .kind(),
         io::ErrorKind::InvalidData,
         "a truncated record is rejected"
     );
@@ -352,7 +363,9 @@ fn test_history_round_trips_expires_and_deletes_shards() {
     }
     fs::write(&a_today, &misfiled).unwrap();
     assert_eq!(
-        History::load(&dir).err().expect("misfiled record").kind(),
+        History::load(&dir, &running)
+            .expect_err("misfiled record")
+            .kind(),
         io::ErrorKind::InvalidData,
         "a record outside its shard day is rejected"
     );
@@ -361,8 +374,65 @@ fn test_history_round_trips_expires_and_deletes_shards() {
     staging.set_extension("pending");
     fs::write(&staging, [0u8; 7]).unwrap();
     assert!(
-        History::load(&dir).unwrap().latest(device_a).is_none(),
+        History::load(&dir, &running)
+            .unwrap()
+            .latest(device_a)
+            .is_none(),
         "staging siblings are ignored"
+    );
+}
+
+/// @brief DES-114 (REQ-092, REQ-093): the history load and the periodic checkpoint
+///        observe the stop token and abort with `Interrupted`, while the final commit
+///        ignores it.
+/// @details expected_output = `load` returns `Interrupted` with a stopped token even when a
+///          committed shard exists; `save` with a stopped token returns `Interrupted`,
+///          writes nothing, and keeps the shard dirty; `commit` then writes the shard;
+///          expected_exception = none.
+#[test]
+fn test_history_load_and_save_abort_on_stop_while_commit_completes() {
+    let sandbox = TempDir::new("history-stop");
+    let dir = sandbox.path().join("history dir");
+    let endpoint: std::net::SocketAddr = "192.0.2.10:1470".parse().unwrap();
+    let device: Device = (endpoint, 1);
+    let mut history = History::default();
+    history.insert(device, (SAMPLE_DAY + 10, uniform(1.0)));
+    history.commit(&dir).unwrap();
+    let stopped = StopToken::new();
+    stopped.stop();
+    assert_eq!(
+        History::load(&dir, &stopped)
+            .expect_err("stopped load")
+            .kind(),
+        io::ErrorKind::Interrupted
+    );
+
+    let mut pending = History::default();
+    pending.insert(device, (SAMPLE_DAY + 20, uniform(2.0)));
+    let error = pending.save(&dir, &stopped).expect_err("stopped save");
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(
+        fs::metadata(dir.join(shard_name("192.0.2.10:1470", 1, SAMPLE_DAY / DAY)))
+            .map(|metadata| metadata.len())
+            .expect("committed shard"),
+        RECORD_WIDTH,
+        "the aborted save left the committed shard untouched"
+    );
+    assert_eq!(
+        History::load(&dir, &StopToken::new())
+            .unwrap()
+            .latest(device)
+            .map(|sample| sample.0),
+        Some(SAMPLE_DAY + 10),
+        "the aborted save left the committed shard untouched"
+    );
+    pending.commit(&dir).unwrap();
+    assert_eq!(
+        History::load(&dir, &StopToken::new())
+            .unwrap()
+            .latest(device)
+            .map(|sample| sample.0),
+        Some(SAMPLE_DAY + 20)
     );
 }
 

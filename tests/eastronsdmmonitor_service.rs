@@ -39,7 +39,12 @@
 //!            reload keeps the previous value / soft restart changes the
 //!            thread `since` timestamps; TST-049: `SIGUSR2` exit status `3`;
 //!            TST-050: assets, status document, metrics refresh / `HEAD`,
-//!            `OPTIONS` / `404`, `405`; TST-051: second instance exit
+//!            `OPTIONS` / `404`, `405` / stalled request heads on both servers
+//!            do not delay other requests nor the metrics refresh (DES-114,
+//!            REQ-075); TST-047: `SIGTERM` with stalled connections and a busy
+//!            capture runner exits `0` within the grace period (REQ-056);
+//!            L1 `Supervisor::stop_all` joins every runner thread even when
+//!            one exceeds the grace period (REQ-056); TST-051: second instance exit
 //!            status `2` / lock released after the first instance exits;
 //!            TST-052: directives of the unit template /
 //!            `systemd-analyze --user verify`; TST-053: install twice /
@@ -59,6 +64,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(target_os = "linux")]
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -82,6 +89,14 @@ use eastronsdmmonitor::service::lifecycle::{
 };
 use eastronsdmmonitor::service::rest_api::{rest_port, REST_LISTEN_ENDPOINT, STATUS_PATH};
 use eastronsdmmonitor::service::supervisor::SlotId;
+#[cfg(target_os = "linux")]
+use eastronsdmmonitor::service::supervisor::{
+    EffectiveConfig, Service, ServiceBoard, ServiceContext, ServiceError, ServiceState, Supervisor,
+};
+#[cfg(target_os = "linux")]
+use eastronsdmmonitor::service::syslog::SyslogLogger;
+#[cfg(target_os = "linux")]
+use eastronsdmmonitor::service::system_metrics::SystemSampler;
 use eastronsdmmonitor::service::web_app::HTTP_LISTEN_ENDPOINT;
 
 #[cfg(target_os = "linux")]
@@ -146,6 +161,14 @@ const UNINSTALL_SCRIPT: &str = "scripts/systemctl_uninstall.sh";
 
 /// @brief Tracked unit template (DES-120).
 const UNIT_TEMPLATE: &str = "scripts/eastronsdmmonitor.service";
+
+/// @brief Delay between two bytes of a stalled request head (REQ-075, DES-114).
+/// @details Shorter than the server connection timeout, so a stalled head never times out on
+///          its own: only a server that serves connections off the accept loop keeps answering.
+const DRIP_INTERVAL: Duration = Duration::from_millis(300);
+
+/// @brief Maximum latency of a request issued while another connection stalls (REQ-075).
+const STALLED_PEER_LATENCY: Duration = Duration::from_secs(2);
 
 /// @brief Binary path placeholder of the unit template (DES-120).
 const BINARY_PLACEHOLDER: &str = "__EASTRONSDMMONITOR_BIN__";
@@ -693,6 +716,42 @@ impl Drop for ServiceProcess {
     }
 }
 
+/// @brief Hold one connection open with a request head that never completes.
+/// @details Writes the request line and the name of one header, then one further byte of the
+///          header value every `DRIP_INTERVAL` until `release` is set (or the peer closes);
+///          the receiving server keeps reading the head meanwhile. Complexity: O(duration).
+/// @param endpoint `host:port` of the server.
+/// @param head Partial request head without its blank line.
+/// @param release Flag ending the stall.
+/// @return Handle of the stall thread.
+#[cfg(target_os = "linux")]
+fn drip(endpoint: &str, head: &str, release: Arc<AtomicBool>) -> thread::JoinHandle<()> {
+    let endpoint = endpoint.to_owned();
+    let head = head.to_owned();
+    thread::spawn(move || {
+        let Ok(mut stream) = TcpStream::connect(&endpoint) else {
+            return;
+        };
+        let _ = stream.write_all(head.as_bytes());
+        while !release.load(Ordering::SeqCst) {
+            thread::sleep(DRIP_INTERVAL);
+            if stream.write_all(b"a").is_err() {
+                break;
+            }
+        }
+    })
+}
+
+/// @brief End a stall and wait for its thread.
+/// @details Sets the release flag, then joins the stall thread.
+/// @param release Flag of the stall.
+/// @param stall Handle returned by `drip`.
+#[cfg(target_os = "linux")]
+fn end_stall(release: &AtomicBool, stall: thread::JoinHandle<()>) {
+    release.store(true, Ordering::SeqCst);
+    stall.join().expect("stall thread");
+}
+
 /// @brief Assert the exact exit code of a terminated service process.
 /// @details A process terminated by a signal has no code and fails the
 ///          assertion, which proves a graceful exit.
@@ -1047,6 +1106,58 @@ fn test_service_sigint_behaves_like_sigterm() {
     assert!(service.stderr.is_empty(), "stderr:\n{}", service.stderr);
 }
 
+/// @brief TST-047 (REQ-056, DES-114): `SIGTERM` joins every runner thread and exits
+///        `0` well within the grace period while both servers hold stalled request heads and
+///        the capture runner is inside meter transactions.
+/// @details expected_output = exit status `0` in less than half of `SHUTDOWN_GRACE`, PID file
+///          removed, empty standard error, the three implemented slots started before the
+///          signal; expected_exception = none. Before the fix the `http-server` and
+///          `rest-api` runners stayed blocked on the stalled heads until the grace period
+///          expired, so the exit took the whole grace period and the threads were detached.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_sigterm_with_stalled_connections_exits_zero_within_grace() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let gateway = TcpListener::bind("127.0.0.1:0").expect("silent meter gateway");
+    let sandbox = ServiceSandbox::new("sigterm-stalled");
+    let mut configuration: Value = serde_json::from_str(VERSION_CHECK_DISABLED).expect("config");
+    configuration["capture"] = serde_json::json!({
+        "devices": format!("{}/1", gateway.local_addr().expect("gateway address")),
+        "poll-seconds": "1",
+    });
+    write_config(sandbox.home(), &configuration.to_string());
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    let status = service.wait_ready();
+    assert_eq!(
+        status["threads"].as_array().expect("threads").len(),
+        4
+    );
+    let release = Arc::new(AtomicBool::new(false));
+    let rest_stall = drip(
+        REST_ENDPOINT,
+        "GET /api/status HTTP/1.1\r\nHost: x\r\nX-Slow: ",
+        Arc::clone(&release),
+    );
+    let http_stall = drip(HTTP_ENDPOINT, "GET / HTTP/1.1\r\nHost: x\r\nX-Slow: ", Arc::clone(&release));
+    thread::sleep(Duration::from_millis(700));
+
+    let started = Instant::now();
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+    let elapsed = started.elapsed();
+    end_stall(&release, rest_stall);
+    end_stall(&release, http_stall);
+    assert!(
+        elapsed < SHUTDOWN_GRACE / 2,
+        "soft stop took {elapsed:?} while stalled heads were held; the grace period is {SHUTDOWN_GRACE:?}"
+    );
+    assert!(!service.pid_file.exists());
+    assert!(service.stderr.is_empty(), "stderr:\n{}", service.stderr);
+}
+
 /// @brief TST-048 (REQ-058, REQ-059): `SIGHUP` reloads the configuration and
 ///        keeps the previous value when the file is invalid.
 /// @details expected_output = reloads `0` with the check disabled; after a
@@ -1256,6 +1367,117 @@ fn test_service_status_document_members_and_metrics_refresh() {
 
     service.send_signal(SIGTERM);
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
+/// @brief TST-050 (REQ-075, DES-114): a request head stalled on each server delays neither
+///        the other requests nor the system metrics refresh.
+/// @details expected_output = `GET /api/status` and `GET /` answer `200` in less than
+///          `STALLED_PEER_LATENCY` while a stalled head is held on each server, and
+///          `system.sampled_at` advances between two status documents taken more than one
+///          second apart; expected_exception = none. Before the fix each server served its
+///          connections one at a time, so the stalled head blocked every later connection.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_stalled_head_does_not_block_requests_nor_metrics_refresh() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("stalled-head");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+    let release = Arc::new(AtomicBool::new(false));
+    let rest_stall = drip(
+        REST_ENDPOINT,
+        "GET /api/status HTTP/1.1\r\nHost: x\r\nX-Slow: ",
+        Arc::clone(&release),
+    );
+    let http_stall = drip(HTTP_ENDPOINT, "GET / HTTP/1.1\r\nHost: x\r\nX-Slow: ", Arc::clone(&release));
+    thread::sleep(Duration::from_millis(700));
+
+    let started = Instant::now();
+    let first = service.status();
+    let status_latency = started.elapsed();
+    let started = Instant::now();
+    let index = http_request(HTTP_ENDPOINT, "GET", INDEX_PATH).expect("GET / behind a stalled head");
+    let index_latency = started.elapsed();
+    end_stall(&release, rest_stall);
+    end_stall(&release, http_stall);
+    assert_eq!(index.status, 200);
+    assert!(
+        status_latency < STALLED_PEER_LATENCY && index_latency < STALLED_PEER_LATENCY,
+        "status {status_latency:?}, index {index_latency:?} behind stalled heads"
+    );
+    thread::sleep(TIMESTAMP_STEP);
+    thread::sleep(TIMESTAMP_STEP);
+    let second = service.status();
+    assert_ne!(
+        second["system"]["sampled_at"], first["system"]["sampled_at"],
+        "system metrics must refresh while a request head is stalled"
+    );
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
+/// @brief Runner that polls its stop token every 10 ms and leaves `delay` after the stop.
+#[cfg(target_os = "linux")]
+struct SlowRunner(Duration);
+
+#[cfg(target_os = "linux")]
+impl Service for SlowRunner {
+    /// @brief Poll the stop token, then delay the exit by the configured duration.
+    /// @param context Execution context of the current run, consumed by the runner.
+    /// @return `Ok(())` after the delayed exit.
+    fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
+        while !context.stop.is_stopped() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(self.0);
+        Ok(())
+    }
+}
+
+/// @brief REQ-056 (DES-114 violation report): `Supervisor::stop_all` joins every runner
+///        thread; a thread that exceeds the grace period is reported in `timed_out` and is
+///        still joined before the call returns.
+/// @details expected_output = `joined == 0`, `timed_out == [http-server]`, a call lasting at
+///          least the exit delay of the runner, no running handle afterwards, and the slot
+///          `stopped` (the board receives the exit of the joined thread); expected_exception =
+///          none. Before the fix the thread was detached at the deadline and the slot was marked
+///          `failed`.
+#[test]
+#[cfg(target_os = "linux")]
+fn test_supervisor_joins_runner_thread_even_past_the_grace() {
+    let board = Arc::new(ServiceBoard::new(0));
+    let logger = Arc::new(SyslogLogger::open("eastronsdmmonitor-test"));
+    let configuration = Arc::new(RwLock::new(EffectiveConfig {
+        schema: config::default_config(),
+        source_path: PathBuf::new(),
+        loaded_at_epoch: 0,
+    }));
+    let metrics = Arc::new(Mutex::new(SystemSampler::new()));
+    let delay = Duration::from_millis(600);
+    let mut supervisor = Supervisor::new(
+        Arc::clone(&board),
+        logger,
+        configuration,
+        metrics,
+        [Some(Arc::new(SlowRunner(delay))), None, None, None],
+    );
+    supervisor.start_all();
+    let deadline = Instant::now() + READY_TIMEOUT;
+    while board.snapshot()[0].state != ServiceState::Running {
+        assert!(Instant::now() < deadline, "runner did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    let started = Instant::now();
+    let outcome = supervisor.stop_all(Duration::from_millis(100));
+    assert!(started.elapsed() >= delay, "stop_all returned before the thread exited");
+    assert_eq!(outcome.joined, 0);
+    assert_eq!(outcome.timed_out, [SlotId::HttpServer]);
+    assert!(!supervisor.is_running(SlotId::HttpServer));
+    assert_eq!(board.snapshot()[0].state, ServiceState::Stopped);
 }
 
 /// @brief TST-051 (REQ-062): a second instance on one `$XDG_RUNTIME_DIR`

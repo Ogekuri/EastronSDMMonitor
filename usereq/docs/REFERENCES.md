@@ -1429,7 +1429,7 @@ the child exit code, or `1` when the child cannot spawn.
 
 ---
 
-# capture.rs | Rust | 247L | 12 symbols | 9 imports | 78 comments
+# capture.rs | Rust | 257L | 12 symbols | 9 imports | 82 comments
 > Path: `src/eastronsdmmonitor/service/capture.rs`
 
 ## Imports
@@ -1507,19 +1507,23 @@ board lock skips the publication. Complexity: O(devices x metrics).
 - @param errors Last acquisition error per device.
 - @satisfies REQ-095 REQ-097
 
-### impl `impl Service for Capture` `priv` (L181-247)
+### impl `impl Service for Capture` `priv` (L181-257)
 - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
 - @details Sequence: load the history under `$HOME/<HISTORY_DIR>`; expire and publish once
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L197-246)
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L201-256)
   - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
   - @details Sequence: load the history under `$HOME/<HISTORY_DIR>`; expire and publish once
 before the loop; then every tick re-read the settings (a change drops the sessions
 and errors of removed endpoints and restarts the schedule), sweep all devices when
 the poll period elapsed, publish, and checkpoint when the save period elapsed
-(a checkpoint failure is logged and retried at the next period). The loop sleeps
-`TICK` between iterations, so the stop token is observed at least ten times per
-second (DES-114). On stop the remaining dirty shards are committed; a failure of
-the final commit or of the initial load is `ServiceError::Failure`.
+(a checkpoint failure is logged and retried at the next period; a stop requested
+during a checkpoint aborts it before the next shard). The loop sleeps `TICK`
+between iterations, so the stop token is observed at least ten times per second;
+the history load and the periodic checkpoint also observe it between two shard
+files, and one meter transaction is bounded by `TRANSACTION_TIMEOUT` (DES-114).
+On stop the remaining dirty shards are committed; a failure of the final commit
+or of the initial load is `ServiceError::Failure`, a stop requested during the
+load yields `Ok(())`.
 Complexity: O(process lifetime).
   - @param context Execution context of the current run, consumed by the runner.
   - @return `Ok(())` after a requested stop with a clean final checkpoint.
@@ -1540,18 +1544,19 @@ malformed history directory, an invalid configuration, or a failed final commit.
 |`Settings.load`|fn|priv|67-87|fn load(context: &ServiceContext) -> Result<Self, Service...|
 |`acquire`|fn|priv|101-129|fn acquire(|
 |`publish`|fn|priv|144-179|fn publish(|
-|`Capture`|impl|priv|181-247|impl Service for Capture|
-|`Capture.run`|fn|priv|197-246|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`Capture`|impl|priv|181-257|impl Service for Capture|
+|`Capture.run`|fn|priv|201-256|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
 
 
 ---
 
-# history.rs | Rust | 233L | 17 symbols | 7 imports | 75 comments
+# history.rs | Rust | 269L | 18 symbols | 8 imports | 97 comments
 > Path: `src/eastronsdmmonitor/service/history.rs`
 
 ## Imports
 ```
 use super::meter::METRICS;
+use super::supervisor::StopToken;
 use crate::eastronsdmmonitor::version_check::civil_from_days;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
@@ -1562,21 +1567,21 @@ use std::path::{Path, PathBuf};
 
 ## Definitions
 
-- type `pub type Device = (SocketAddr, u8);` (L21)
+- type `pub type Device = (SocketAddr, u8);` (L26)
 - @brief Stable device key: TCP endpoint of the gateway and Modbus unit, independent of order.
-- type `pub type Values = [f32; METRICS.len()];` (L23)
+- type `pub type Values = [f32; METRICS.len()];` (L28)
 - @brief Native register-pair floats in `METRICS` order; NaN denotes an unavailable channel.
-- type `pub type Sample = (i64, Values);` (L25)
+- type `pub type Sample = (i64, Values);` (L30)
 - @brief UTC epoch seconds and the unscaled measurements taken at that instant.
-- const `const DAY: i64 = 86400;` `priv` (L28)
+- const `const DAY: i64 = 86400;` `priv` (L33)
 - @brief Seconds of one UTC day; the shard partition granularity.
-- const `const WIDTH: usize = 8 + METRICS.len() * 4;` `priv` (L30)
+- const `const WIDTH: usize = 8 + METRICS.len() * 4;` `priv` (L35)
 - @brief Binary record width: eight epoch bytes plus one binary32 per collected quantity.
-- const `const SHARD_EXTENSION: &str = "v1";` `priv` (L32)
+- const `const SHARD_EXTENSION: &str = "v1";` `priv` (L37)
 - @brief File extension of a committed shard checkpoint.
-- const `const STAGING_EXTENSION: &str = "pending";` `priv` (L34)
+- const `const STAGING_EXTENSION: &str = "pending";` `priv` (L39)
 - @brief File extension of the staging sibling renamed over a committed checkpoint.
-### fn `pub fn cutoff(now: i64, months: u16) -> i64` (L45-61)
+### fn `pub fn cutoff(now: i64, months: u16) -> i64` (L50-66)
 - @brief Compute the retention cutoff `months` calendar months before `now`.
 - @details Subtracts whole UTC calendar months from the civil date of `now`, clamping the day
 to the last day of the target month (March 31 minus one month yields February 28
@@ -1587,56 +1592,61 @@ is located by binary search over day numbers, so no month-length table exists
 - @param months Retention width in calendar months.
 - @return Epoch seconds of the first instant still inside the window.
 
-### struct `struct Shard` `priv` `#[derive(Default)]` (L67-72)
+### struct `struct Shard` `priv` `#[derive(Default, Debug)]` (L72-77)
 - @brief Chronologically ordered samples of the day.
 - @brief In-memory content differs from the committed checkpoint.
 
-### struct `pub struct History(BTreeMap<(Device, i64), Shard>)` `#[derive(Default)]` (L78-211)
+### struct `pub struct History(BTreeMap<(Device, i64), Shard>)` `#[derive(Default, Debug)]` (L83-247)
 - @brief Load every committed shard checkpoint of one directory.
-- fn `pub fn load(dir: &Path) -> io::Result<Self>` (L90-137)
-  - @brief Load every committed shard checkpoint of one directory.
-  - @details A missing directory yields an empty history; any other read failure, a file
-name that does not parse as `<endpoint>_<unit>_<day>`, a length that is not a
-multiple of the record width, or a record whose epoch falls outside its day aborts
-with `InvalidData` so damaged history is never overwritten (REQ-094). Files with
-other extensions (staging siblings) are ignored. Complexity: O(records).
-  - @param dir History directory.
-  - @return Populated history with every shard marked clean.
-  - @exception io::Error On directory or file read failures and on malformed content.
-- fn `pub fn insert(&mut self, device: Device, sample: Sample)` (L144-152)
+- fn `pub fn load(dir: &Path, stop: &StopToken) -> io::Result<Self>` (L100-153)
+- fn `pub fn insert(&mut self, device: Device, sample: Sample)` (L160-168)
   - @brief Insert one acquired sample into its device/day shard.
   - @details Keeps the shard chronologically ordered (binary search, insert after equal
 epochs) and marks it dirty. Complexity: O(log records) plus the shift.
   - @param device Device that produced the sample.
   - @param sample Epoch and values to retain.
-- fn `pub fn expire(&mut self, cutoff: i64)` (L159-168)
+- fn `pub fn expire(&mut self, cutoff: i64)` (L175-184)
   - @brief Drop every sample older than the retention cutoff.
   - @details Only shards of days at or before the cutoff day can hold expired samples; each
 touched shard is marked dirty so the next `save` rewrites or deletes its file
 (REQ-092). Complexity: O(discarded samples).
   - @param cutoff First retained instant, as produced by `cutoff`.
-- fn `pub fn latest(&self, device: Device) -> Option<&Sample>` (L175-180)
+- fn `pub fn latest(&self, device: Device) -> Option<&Sample>` (L191-196)
   - @brief Latest retained sample of one device.
   - @details Reverse scan over the day shards of `device`; `None` before the first successful
 acquisition or after full expiry. Complexity: O(days of the device).
   - @param device Device to look up.
   - @return The newest sample, or `None` when nothing is retained.
-- fn `pub fn save(&mut self, dir: &Path) -> io::Result<()>` (L191-210)
-  - @brief Commit every dirty shard and drop emptied shards from memory.
-  - @details Creates the directory on demand, streams each dirty shard to a `.pending`
-sibling, fsyncs it, and renames it over the `.v1` checkpoint (REQ-093); a dirty
-shard without rows removes its checkpoint instead. A failure returns at once and
-leaves the remaining dirty flags set, so a later `save` retries the same work.
+- fn `pub fn save(&mut self, dir: &Path, stop: &StopToken) -> io::Result<()>` (L212-234)
+  - @brief Checkpoint every dirty shard, observing the stop token between two shards.
+  - @details Periodic checkpoint of the capture loop: creates the directory on demand,
+streams each dirty shard to a `.pending` sibling, fsyncs it, and renames it
+over the `.v1` checkpoint (REQ-093); a dirty shard without rows removes its
+checkpoint instead. A requested stop aborts with `Interrupted` before the next
+shard (DES-114); any failure returns at once. Both cases leave the remaining
+dirty flags set, so `commit` retries the same work at the end of the run.
+Complexity: O(records of dirty shards).
+  - @param dir History directory.
+  - @param stop Cooperative stop token observed before every dirty shard.
+  - @return `Ok(())` after every dirty shard is committed.
+  - @exception io::Error `Interrupted` on a requested stop; on directory creation,
+staging write, fsync, rename, or removal failure.
+  - @satisfies DES-114 REQ-093
+- fn `pub fn commit(&mut self, dir: &Path) -> io::Result<()>` (L244-246)
+  - @brief Final checkpoint of a run: commit every dirty shard regardless of any stop.
+  - @details Equal to `save` with a token that is never stopped, so the last
+checkpoint of the capture runner always completes (REQ-093); its
+duration is bounded by the dirty shards of one poll period.
 Complexity: O(records of dirty shards).
   - @param dir History directory.
   - @return `Ok(())` after every dirty shard is committed.
   - @exception io::Error On directory creation, staging write, fsync, rename, or removal failure.
 
-### impl `impl History` `priv` (L80-211)
+### impl `impl History` `priv` (L85-247)
 - @brief Load every committed shard checkpoint of one directory.
 - @details A missing directory yields an empty history; any other read failure, a file
 
-### fn `fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>` `priv` (L221-233)
+### fn `fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>` `priv` (L257-269)
 - @brief Stream one shard to a staging sibling, fsync it, and rename it over the checkpoint.
 - @details `File::create` truncates any leftover staging file; the rename is atomic within the
 directory, so a reader of `path` observes either the previous or the new content.
@@ -1649,28 +1659,29 @@ Complexity: O(records).
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`Device`|type|pub|21||
-|`Values`|type|pub|23||
-|`Sample`|type|pub|25||
-|`DAY`|const|priv|28||
-|`WIDTH`|const|priv|30||
-|`SHARD_EXTENSION`|const|priv|32||
-|`STAGING_EXTENSION`|const|priv|34||
-|`cutoff`|fn|pub|45-61|pub fn cutoff(now: i64, months: u16) -> i64|
-|`Shard`|struct|priv|67-72|struct Shard|
-|`History`|struct|pub|78-211|pub struct History(BTreeMap<(Device, i64), Shard>)|
-|`History`|impl|priv|80-211|impl History|
-|`History.load`|fn|pub|90-137|pub fn load(dir: &Path) -> io::Result<Self>|
-|`History.insert`|fn|pub|144-152|pub fn insert(&mut self, device: Device, sample: Sample)|
-|`History.expire`|fn|pub|159-168|pub fn expire(&mut self, cutoff: i64)|
-|`History.latest`|fn|pub|175-180|pub fn latest(&self, device: Device) -> Option<&Sample>|
-|`History.save`|fn|pub|191-210|pub fn save(&mut self, dir: &Path) -> io::Result<()>|
-|`checkpoint`|fn|priv|221-233|fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>|
+|`Device`|type|pub|26||
+|`Values`|type|pub|28||
+|`Sample`|type|pub|30||
+|`DAY`|const|priv|33||
+|`WIDTH`|const|priv|35||
+|`SHARD_EXTENSION`|const|priv|37||
+|`STAGING_EXTENSION`|const|priv|39||
+|`cutoff`|fn|pub|50-66|pub fn cutoff(now: i64, months: u16) -> i64|
+|`Shard`|struct|priv|72-77|struct Shard|
+|`History`|struct|pub|83-247|pub struct History(BTreeMap<(Device, i64), Shard>)|
+|`History`|impl|priv|85-247|impl History|
+|`History.load`|fn|pub|100-153|pub fn load(dir: &Path, stop: &StopToken) -> io::Result<S...|
+|`History.insert`|fn|pub|160-168|pub fn insert(&mut self, device: Device, sample: Sample)|
+|`History.expire`|fn|pub|175-184|pub fn expire(&mut self, cutoff: i64)|
+|`History.latest`|fn|pub|191-196|pub fn latest(&self, device: Device) -> Option<&Sample>|
+|`History.save`|fn|pub|212-234|pub fn save(&mut self, dir: &Path, stop: &StopToken) -> i...|
+|`History.commit`|fn|pub|244-246|pub fn commit(&mut self, dir: &Path) -> io::Result<()>|
+|`checkpoint`|fn|priv|257-269|fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>|
 
 
 ---
 
-# http.rs | Rust | 426L | 28 symbols | 8 imports | 146 comments
+# http.rs | Rust | 484L | 29 symbols | 8 imports | 165 comments
 > Path: `src/eastronsdmmonitor/service/http.rs`
 
 ## Imports
@@ -1687,121 +1698,136 @@ use crate::eastronsdmmonitor::service::supervisor::StopToken;
 
 ## Definitions
 
-- const `pub const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;` (L36)
+- const `pub const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;` (L41)
 - @brief Maximum accepted size of one request head in bytes.
-- const `pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);` (L39)
-- @brief Read and write timeout of one connection.
-- const `pub const POLL_INTERVAL: Duration = Duration::from_millis(100);` (L42)
+- const `pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);` (L45)
+- @brief Total budget of one connection: deadline of the request head read and timeout of the response write.
+- @details Bounds the lifetime of one connection thread to about twice this budget (DES-114).
+- const `pub const CONNECTION_THREAD_NAME: &str = "eastronsdmmonitor/connection";` (L48)
+- @brief Name of the thread serving one accepted connection.
+- const `pub const POLL_INTERVAL: Duration = Duration::from_millis(100);` (L51)
 - @brief Sleep between two non-blocking accept attempts while idle.
-- const `pub const MAX_ACCEPT_FAILURES: u32 = 100;` (L45)
+- const `pub const MAX_ACCEPT_FAILURES: u32 = 100;` (L54)
 - @brief Consecutive accept failures tolerated before the server reports a failure.
-- const `pub const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";` (L48)
+- const `pub const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";` (L57)
 - @brief Methods accepted by both servers, listed in the `Allow` header.
-### struct `pub struct Request` `#[derive(Debug, Clone, PartialEq, Eq)]` (L54-61)
+### struct `pub struct Request` `#[derive(Debug, Clone, PartialEq, Eq)]` (L63-70)
 - @brief Request method, for example `GET`.
 - @brief Request target as received, including an optional query string.
 
-### impl `impl Request` `priv` (L63-81)
+### impl `impl Request` `priv` (L72-90)
 - @brief Return the request target without its query string.
 - @return Path portion of the target.
-- fn `pub fn path(&self) -> &str` (L67-69)
-- fn `pub fn header(&self, name: &str) -> Option<&str>` (L75-80)
+- fn `pub fn path(&self) -> &str` (L76-78)
+- fn `pub fn header(&self, name: &str) -> Option<&str>` (L84-89)
 
-### struct `pub struct Response` `#[derive(Debug, Clone, PartialEq, Eq)]` (L85-98)
+### struct `pub struct Response` `#[derive(Debug, Clone, PartialEq, Eq)]` (L94-107)
 - @brief Status code.
 - @brief Reason phrase matching the status code.
 
-### impl `impl Response` `priv` (L100-176)
+### impl `impl Response` `priv` (L109-185)
 - @brief Build a `200 OK` response.
 - @details Complexity: O(body size).
 - @param content_type `Content-Type` header value.
-- fn `pub fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self` (L106-115)
+- fn `pub fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self` (L115-124)
   - @brief Build a `200 OK` response.
   - @details Complexity: O(body size).
   - @param content_type `Content-Type` header value.
   - @param body Response body bytes.
   - @return Response without cross-origin and `Allow` headers.
-- fn `pub fn json(value: &Value) -> Self` (L122-127)
+- fn `pub fn json(value: &Value) -> Self` (L131-136)
   - @brief Build a `200 OK` JSON response from one JSON value.
   - @details Serializes `value` with the compact serializer of the
 configuration subsystem. Complexity: O(value size).
   - @param value JSON value to serialize.
   - @return Response with `application/json; charset=utf-8`.
-- fn `pub fn options() -> Self` (L133-142)
+- fn `pub fn options() -> Self` (L142-151)
   - @brief Build a `204 No Content` response for `OPTIONS` preflights.
   - @details The response emits neither `Content-Type` nor
 `Content-Length`.
   - @return Empty response.
-- fn `pub fn not_found() -> Self` (L146-148)
+- fn `pub fn not_found() -> Self` (L155-157)
   - @brief Build a `404 Not Found` response.
   - @return Empty response with a plain-text diagnostic body.
-- fn `pub fn method_not_allowed() -> Self` (L152-157)
+- fn `pub fn method_not_allowed() -> Self` (L161-166)
   - @brief Build a `405 Method Not Allowed` response carrying `Allow`.
   - @return Empty response with a plain-text diagnostic body and `Allow`.
-- fn `pub fn bad_request() -> Self` (L161-163)
+- fn `pub fn bad_request() -> Self` (L170-172)
   - @brief Build a `400 Bad Request` response.
   - @return Empty response with a plain-text diagnostic body.
-- fn `pub fn with_status(mut self, status: u16, reason: &'static str) -> Self` (L171-175)
+- fn `pub fn with_status(mut self, status: u16, reason: &'static str) -> Self` (L180-184)
 
-### trait `pub trait Handler: Send + Sync` (L181-186)
+### trait `pub trait Handler: Send + Sync` (L190-195)
 - @brief Answer one request.
 - @param request Parsed request head.
 - @return Response to render.
 
-### fn `fn handle(&self, request: &Request) -> Response` `priv` (L185-190)
+### fn `fn handle(&self, request: &Request) -> Response` `priv` (L194-199)
 - @brief Answer one request.
 - @brief Runtime parameters of one `serve` loop.
 - @param request Parsed request head.
 - @return Response to render.
 
-### struct `pub struct ServeHooks<'a>` (L190-201)
+### struct `pub struct ServeHooks<'a>` (L199-210)
 - @brief Runtime parameters of one `serve` loop.
 - @brief Stop token polled between two accept attempts.
 - @brief Callback invoked once per accepted connection.
 - @details Groups the borrowed callbacks so the loop signature stays fixed.
 
-### enum `pub enum ServeError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L205-210)
+### enum `pub enum ServeError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L214-219)
 - @brief The listener is unusable; the slot must stop and the process restart (REQ-067).
 - @brief The accept loop cannot continue; the slot stops without a process restart.
 
-### fn `pub fn serve(` (L227-266)
+### fn `pub fn serve(` (L240-296)
 - @brief Accept connections until the stop token is set.
 - @details Switches the listener to non-blocking mode, then loops:
 returns when the stop token is set; calls `on_tick` when the tick
 interval elapsed; accepts one connection, counts it through
-`on_request`, and serves it synchronously; sleeps
+`on_request`, and hands it to a detached connection thread
+(named `CONNECTION_THREAD_NAME`, inheriting the blocked
+lifecycle signal mask of the calling runner thread) running
+`handle_connection`, so the loop never waits for a peer; sleeps
 `POLL_INTERVAL` when no connection is pending or when `accept`
-fails; reports `ServeError::Failure` after
-`MAX_ACCEPT_FAILURES` consecutive accept failures. Complexity:
-O(1) per poll plus O(request head size) per request.
+fails; reports `ServeError::Failure` after `MAX_ACCEPT_FAILURES`
+consecutive accept or spawn failures. Connection threads still
+running when the loop returns are terminated by the process exit.
+Complexity: O(1) per poll plus one thread spawn per connection.
 - @param listener Bound listener owned by the loop; closed when the loop returns.
-- @param handler Handler invoked for `GET` and `HEAD` requests.
+- @param handler Handler invoked for `GET` and `HEAD` requests on the connection threads.
 - @param hooks Stop token, counters, tick callback, and cross-origin policy.
 - @return `Ok(())` when the stop token ended the loop.
 - @exception ServeError::Fatal When the non-blocking mode cannot be set.
-- @exception ServeError::Failure When the accept failure streak exceeds `MAX_ACCEPT_FAILURES`.
+- @exception ServeError::Failure When the accept or spawn failure streak exceeds `MAX_ACCEPT_FAILURES`.
 
-### fn `fn handle_connection(` `priv` (L277-300)
-- @brief Serve one accepted connection.
-- @details Applies the connection timeouts, reads the request head, parses
-and routes it, writes the response, and closes the connection;
-every I/O failure is client-side and discarded. Complexity:
+### fn `fn handle_connection(` `priv` (L309-332)
+- @brief Serve one accepted connection on its own thread.
+- @details Applies the response write timeout, reads the request head under
+the total deadline `CONNECTION_TIMEOUT` (a peer dripping bytes
+cannot hold the thread longer), parses and routes it, writes the
+response, and closes the connection; every I/O failure and every
+expired deadline is client-side and discarded. Complexity:
 O(request head size).
 - @param stream Accepted connection.
 - @param handler Handler invoked for `GET` and `HEAD`.
 - @param cross_origin Whether responses carry the cross-origin header.
-- @return `Ok(())` when the response was written; `Err` on a local setup failure.
+- @return `Ok(())` when the response was written or the peer was dropped; `Err` on a local setup failure.
 
-### fn `fn read_request_head(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>>` `priv` (L309-323)
-- @brief Read one request head up to the blank line.
-- @details Reads line by line until a blank line ends the head; `None`
-results when the peer closes first, when the head exceeds
-`MAX_REQUEST_HEAD_BYTES`, or when the read fails or times out.
+### fn `fn read_request_head(` `priv` (L347-381)
+- @brief Read one request head up to the blank line under one total deadline.
+- @details Reads line by line until a blank line ends the head; every read is
+bounded by the time left before `deadline`, so a peer that keeps
+sending bytes without completing the head cannot hold the
+connection thread longer than the budget. `None` results when the
+peer closes first, when the deadline expires, when the head
+exceeds `MAX_REQUEST_HEAD_BYTES`, or when a read fails.
 Complexity: O(head size).
+- @param stream Connection whose read timeout follows the remaining budget.
 - @param reader Buffered reader over the connection.
+- @param deadline Instant after which the incomplete head is abandoned.
 - @return `Ok(Some(bytes))` with the head including the blank line, or `Ok(None)`.
+- @exception io::Error When a timeout cannot be applied to the connection.
 
-### fn `pub fn parse_request(head: &[u8]) -> Result<Request, &'static str>` (L333-363)
+### fn `pub fn parse_request(head: &[u8]) -> Result<Request, &'static str>` (L391-421)
 - @brief Parse one request head into a `Request`.
 - @details Strict grammar: `METHOD SP TARGET SP HTTP/1.0|1.1` request line
 with exactly two spaces, header fields shaped `Name: value`
@@ -1811,7 +1837,7 @@ Complexity: O(head size).
 - @return Parsed request.
 - @exception `Err(reason)` When the head violates the grammar.
 
-### fn `fn route(request: &Request, handler: &dyn Handler, cross_origin: bool) -> Response` `priv` (L374-382)
+### fn `fn route(request: &Request, handler: &dyn Handler, cross_origin: bool) -> Response` `priv` (L432-440)
 - @brief Route one parsed request by method.
 - @details `GET` and `HEAD` reach the handler; `OPTIONS` yields `204`;
 every other method yields `405` with `Allow`. The cross-origin
@@ -1822,7 +1848,7 @@ Complexity: O(handler cost).
 - @param cross_origin Whether the response carries the cross-origin header.
 - @return Response of the selected branch.
 
-### fn `fn write_response(` `priv` (L396-426)
+### fn `fn write_response(` `priv` (L454-484)
 - @brief Write one response and close the connection.
 - @details Renders the status line, `Content-Type`, `Content-Length`,
 `Cache-Control`, `Connection: close`, the optional
@@ -1839,34 +1865,35 @@ size).
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`MAX_REQUEST_HEAD_BYTES`|const|pub|36||
-|`CONNECTION_TIMEOUT`|const|pub|39||
-|`POLL_INTERVAL`|const|pub|42||
-|`MAX_ACCEPT_FAILURES`|const|pub|45||
-|`ALLOWED_METHODS`|const|pub|48||
-|`Request`|struct|pub|54-61|pub struct Request|
-|`Request`|impl|priv|63-81|impl Request|
-|`Request.path`|fn|pub|67-69|pub fn path(&self) -> &str|
-|`Request.header`|fn|pub|75-80|pub fn header(&self, name: &str) -> Option<&str>|
-|`Response`|struct|pub|85-98|pub struct Response|
-|`Response`|impl|priv|100-176|impl Response|
-|`Response.ok`|fn|pub|106-115|pub fn ok(content_type: &'static str, body: impl Into<Vec...|
-|`Response.json`|fn|pub|122-127|pub fn json(value: &Value) -> Self|
-|`Response.options`|fn|pub|133-142|pub fn options() -> Self|
-|`Response.not_found`|fn|pub|146-148|pub fn not_found() -> Self|
-|`Response.method_not_allowed`|fn|pub|152-157|pub fn method_not_allowed() -> Self|
-|`Response.bad_request`|fn|pub|161-163|pub fn bad_request() -> Self|
-|`Response.with_status`|fn|pub|171-175|pub fn with_status(mut self, status: u16, reason: &'stati...|
-|`Handler`|trait|pub|181-186|pub trait Handler: Send + Sync|
-|`handle`|fn|priv|185-190|fn handle(&self, request: &Request) -> Response|
-|`ServeHooks`|struct|pub|190-201|pub struct ServeHooks<'a>|
-|`ServeError`|enum|pub|205-210|pub enum ServeError|
-|`serve`|fn|pub|227-266|pub fn serve(|
-|`handle_connection`|fn|priv|277-300|fn handle_connection(|
-|`read_request_head`|fn|priv|309-323|fn read_request_head(reader: &mut impl BufRead) -> io::Re...|
-|`parse_request`|fn|pub|333-363|pub fn parse_request(head: &[u8]) -> Result<Request, &'st...|
-|`route`|fn|priv|374-382|fn route(request: &Request, handler: &dyn Handler, cross_...|
-|`write_response`|fn|priv|396-426|fn write_response(|
+|`MAX_REQUEST_HEAD_BYTES`|const|pub|41||
+|`CONNECTION_TIMEOUT`|const|pub|45||
+|`CONNECTION_THREAD_NAME`|const|pub|48||
+|`POLL_INTERVAL`|const|pub|51||
+|`MAX_ACCEPT_FAILURES`|const|pub|54||
+|`ALLOWED_METHODS`|const|pub|57||
+|`Request`|struct|pub|63-70|pub struct Request|
+|`Request`|impl|priv|72-90|impl Request|
+|`Request.path`|fn|pub|76-78|pub fn path(&self) -> &str|
+|`Request.header`|fn|pub|84-89|pub fn header(&self, name: &str) -> Option<&str>|
+|`Response`|struct|pub|94-107|pub struct Response|
+|`Response`|impl|priv|109-185|impl Response|
+|`Response.ok`|fn|pub|115-124|pub fn ok(content_type: &'static str, body: impl Into<Vec...|
+|`Response.json`|fn|pub|131-136|pub fn json(value: &Value) -> Self|
+|`Response.options`|fn|pub|142-151|pub fn options() -> Self|
+|`Response.not_found`|fn|pub|155-157|pub fn not_found() -> Self|
+|`Response.method_not_allowed`|fn|pub|161-166|pub fn method_not_allowed() -> Self|
+|`Response.bad_request`|fn|pub|170-172|pub fn bad_request() -> Self|
+|`Response.with_status`|fn|pub|180-184|pub fn with_status(mut self, status: u16, reason: &'stati...|
+|`Handler`|trait|pub|190-195|pub trait Handler: Send + Sync|
+|`handle`|fn|priv|194-199|fn handle(&self, request: &Request) -> Response|
+|`ServeHooks`|struct|pub|199-210|pub struct ServeHooks<'a>|
+|`ServeError`|enum|pub|214-219|pub enum ServeError|
+|`serve`|fn|pub|240-296|pub fn serve(|
+|`handle_connection`|fn|priv|309-332|fn handle_connection(|
+|`read_request_head`|fn|priv|347-381|fn read_request_head(|
+|`parse_request`|fn|pub|391-421|pub fn parse_request(head: &[u8]) -> Result<Request, &'st...|
+|`route`|fn|priv|432-440|fn route(request: &Request, handler: &dyn Handler, cross_...|
+|`write_response`|fn|priv|454-484|fn write_response(|
 
 
 ---
@@ -2424,7 +2451,7 @@ thread. Complexity: O(1).
 
 ---
 
-# supervisor.rs | Rust | 697L | 56 symbols | 10 imports | 230 comments
+# supervisor.rs | Rust | 729L | 60 symbols | 11 imports | 246 comments
 > Path: `src/eastronsdmmonitor/service/supervisor.rs`
 
 ## Imports
@@ -2432,6 +2459,7 @@ thread. Complexity: O(1).
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -2563,7 +2591,7 @@ No-op on a poisoned lock. Complexity: O(1).
 - @brief Execute the runner loop.
 - @details MUST poll `context.stop` at least once per second (DES-114)
 
-### fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L429-434)
+### fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L429-436)
 - @brief Execute the runner loop.
 - @brief Outcome of one `Supervisor::stop_all` execution.
 - @details MUST poll `context.stop` at least once per second (DES-114)
@@ -2573,23 +2601,23 @@ and MUST return promptly once it is set.
 - @exception ServiceError::Fatal When the slot cannot serve (REQ-067).
 - @exception ServiceError::Failure On any other failure (REQ-066).
 
-### struct `pub struct StopOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L434-439)
+### struct `pub struct StopOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L436-441)
 - @brief Threads that exited within the grace period.
-- @brief Slots whose thread was still alive at the deadline.
+- @brief Slots whose thread was still alive at the deadline and was joined after it.
 
-### struct `struct RunningService` `priv` `#[derive(Debug)]` (L443-448)
+### struct `struct RunningService` `priv` `#[derive(Debug)]` (L445-450)
 - @brief Stop token handed to the thread.
 - @brief Join handle of the thread.
 
-### struct `pub struct Supervisor` (L454-467)
+### struct `pub struct Supervisor` (L456-469)
 - @brief Shared status board.
 - @brief Shared syslog logger.
 
-### impl `impl Supervisor` `priv` (L469-593)
+### impl `impl Supervisor` `priv` (L471-599)
 - @brief Build a supervisor over the four registry slots.
 - @details Complexity: O(number of slots).
 - @param board Shared status board.
-- fn `pub fn new(` (L478-493)
+- fn `pub fn new(` (L480-495)
   - @brief Build a supervisor over the four registry slots.
   - @details Complexity: O(number of slots).
   - @param board Shared status board.
@@ -2598,22 +2626,27 @@ and MUST return promptly once it is set.
   - @param metrics Shared system metrics sampler.
   - @param runners Runner of every slot in registry order; `None` marks a reserved slot.
   - @return Supervisor with no running thread.
-- fn `pub fn start_all(&mut self)` (L501-505)
-- fn `fn start(&mut self, slot: SlotId)` `priv` (L510-542)
+- fn `pub fn start_all(&mut self)` (L503-507)
+- fn `fn start(&mut self, slot: SlotId)` `priv` (L512-544)
   - @brief Start one slot.
   - @details Complexity: O(1) plus the thread spawn.
   - @param slot Slot to start.
-- fn `pub fn stop_all(&mut self, grace: Duration) -> StopOutcome` (L551-583)
-  - @brief Stop every running slot within one shared grace period.
-  - @details Sets every stop token, marks the slots `Stopping`, then joins
-each thread until the shared deadline; a thread still alive at
-the deadline is detached and its slot is marked `Failed`.
-Complexity: O(number of slots) plus the grace period.
-  - @param grace Maximum total time spent joining.
-  - @return Number of joined threads and the slots that missed the deadline.
-- fn `pub fn is_running(&self, slot: SlotId) -> bool` (L590-592)
+- fn `pub fn stop_all(&mut self, grace: Duration) -> StopOutcome` (L558-589)
+  - @brief Stop every running slot, joining every runner thread.
+  - @details Sets every stop token and marks the slots `Stopping`. Each thread
+is joined by its own waiter (`JoinWaiter`) and the supervisor
+waits for the completions until the shared deadline. A thread
+still alive at the deadline violates DES-114: its slot is
+listed in `timed_out`, the violation is logged, and the
+supervisor still waits for its exit, so `stop_all` never
+returns while a runner thread runs (REQ-056). The final slot
+state is published by the exiting runner (`supervise_runner`).
+Complexity: O(number of slots) plus the longest runner exit.
+  - @param grace Shared deadline of the expected runner exits.
+  - @return Threads joined within the grace period and the slots joined after it.
+- fn `pub fn is_running(&self, slot: SlotId) -> bool` (L596-598)
 
-### fn `fn supervise_runner(runner: Arc<dyn Service>, context: ServiceContext)` `priv` (L605-633)
+### fn `fn supervise_runner(runner: Arc<dyn Service>, context: ServiceContext)` `priv` (L611-639)
 - @brief Thread body of one runner.
 - @details Publishes `Running`, executes `Service::run`, and maps the
 outcome onto the board: `Ok` -> `Stopped`; `Failure` -> `Failed`
@@ -2625,28 +2658,40 @@ lifetime).
 - @param runner Shared runner of the slot.
 - @param context Execution context of the current run.
 
-### struct `struct UnreportedExit` `priv` `#[derive(Debug)]` (L638-647)
+### struct `struct UnreportedExit` `priv` `#[derive(Debug)]` (L644-653)
 - @brief Board receiving the `Failed` state.
 - @brief Logger receiving the error record.
 
-### impl `impl Drop for UnreportedExit` `priv` (L649-661)
+### impl `impl Drop for UnreportedExit` `priv` (L655-667)
 - @brief Publish the panic outcome when the guard is still armed.
-- fn `fn drop(&mut self)` `priv` (L651-660)
+- fn `fn drop(&mut self)` `priv` (L657-666)
   - @brief Publish the panic outcome when the guard is still armed.
 
-### fn `fn join_within(thread: JoinHandle<()>, timeout: Duration) -> bool` `priv` (L671-678)
-- @brief Join one thread within a timeout.
-- @details `JoinHandle` offers no timed join, so a waiter thread joins and
-signals completion through a channel; on timeout the waiter
-thread stays detached and completes on its own when the
-runner exits. Complexity: O(timeout).
-- @param thread Handle of the runner thread, consumed.
-- @param timeout Maximum wait.
-- @return `true` when the thread exited within the timeout.
+### struct `struct JoinWaiter` `priv` `#[derive(Debug)]` (L675-678)
+- @brief Receiver of the completion signal.
 
-### fn `fn request_hard_restart()` `priv` `#[cfg(unix)]` (L685-691)
+### impl `impl JoinWaiter` `priv` (L680-710)
+- @brief Start the waiter of one runner thread.
+- @details Spawns a detached thread joining `thread`; the runner is joined
+- fn `fn start(thread: JoinHandle<()>) -> Self` `priv` (L687-694)
+  - @brief Start the waiter of one runner thread.
+  - @details Spawns a detached thread joining `thread`; the runner is joined
+exactly once, whatever the supervisor decides afterwards.
+Complexity: O(1).
+  - @param thread Handle of the runner thread, consumed.
+  - @return Waiter of the completion.
+- fn `fn wait_until(&self, deadline: Instant) -> bool` `priv` (L700-703)
+  - @brief Wait for the completion until one deadline.
+  - @details Complexity: O(remaining time).
+  - @param deadline Instant after which the wait ends without a completion.
+  - @return `true` when the thread exited before the deadline.
+- fn `fn join(&self)` `priv` (L707-709)
+  - @brief Wait for the completion without any bound.
+  - @details Complexity: O(exit delay of the runner).
 
-- fn `fn request_hard_restart() {}` `priv` (L697)
+### fn `fn request_hard_restart()` `priv` `#[cfg(unix)]` (L717-723)
+
+- fn `fn request_hard_restart() {}` `priv` (L729)
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
@@ -2689,23 +2734,27 @@ runner exits. Complexity: O(timeout).
 |`fmt.fmt`|fn|priv|389-394|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
 |`ServiceContext`|struct|pub|402-415|pub struct ServiceContext|
 |`Service`|trait|pub|421-430|pub trait Service: Send + Sync|
-|`run`|fn|priv|429-434|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
-|`StopOutcome`|struct|pub|434-439|pub struct StopOutcome|
-|`RunningService`|struct|priv|443-448|struct RunningService|
-|`Supervisor`|struct|pub|454-467|pub struct Supervisor|
-|`Supervisor`|impl|priv|469-593|impl Supervisor|
-|`Supervisor.new`|fn|pub|478-493|pub fn new(|
-|`Supervisor.start_all`|fn|pub|501-505|pub fn start_all(&mut self)|
-|`Supervisor.start`|fn|priv|510-542|fn start(&mut self, slot: SlotId)|
-|`Supervisor.stop_all`|fn|pub|551-583|pub fn stop_all(&mut self, grace: Duration) -> StopOutcome|
-|`Supervisor.is_running`|fn|pub|590-592|pub fn is_running(&self, slot: SlotId) -> bool|
-|`supervise_runner`|fn|priv|605-633|fn supervise_runner(runner: Arc<dyn Service>, context: Se...|
-|`UnreportedExit`|struct|priv|638-647|struct UnreportedExit|
-|`UnreportedExit`|impl|priv|649-661|impl Drop for UnreportedExit|
-|`UnreportedExit.drop`|fn|priv|651-660|fn drop(&mut self)|
-|`join_within`|fn|priv|671-678|fn join_within(thread: JoinHandle<()>, timeout: Duration)...|
-|`request_hard_restart`|fn|priv|685-691|fn request_hard_restart()|
-|`request_hard_restart`|fn|priv|697|fn request_hard_restart() {}|
+|`run`|fn|priv|429-436|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`StopOutcome`|struct|pub|436-441|pub struct StopOutcome|
+|`RunningService`|struct|priv|445-450|struct RunningService|
+|`Supervisor`|struct|pub|456-469|pub struct Supervisor|
+|`Supervisor`|impl|priv|471-599|impl Supervisor|
+|`Supervisor.new`|fn|pub|480-495|pub fn new(|
+|`Supervisor.start_all`|fn|pub|503-507|pub fn start_all(&mut self)|
+|`Supervisor.start`|fn|priv|512-544|fn start(&mut self, slot: SlotId)|
+|`Supervisor.stop_all`|fn|pub|558-589|pub fn stop_all(&mut self, grace: Duration) -> StopOutcome|
+|`Supervisor.is_running`|fn|pub|596-598|pub fn is_running(&self, slot: SlotId) -> bool|
+|`supervise_runner`|fn|priv|611-639|fn supervise_runner(runner: Arc<dyn Service>, context: Se...|
+|`UnreportedExit`|struct|priv|644-653|struct UnreportedExit|
+|`UnreportedExit`|impl|priv|655-667|impl Drop for UnreportedExit|
+|`UnreportedExit.drop`|fn|priv|657-666|fn drop(&mut self)|
+|`JoinWaiter`|struct|priv|675-678|struct JoinWaiter|
+|`JoinWaiter`|impl|priv|680-710|impl JoinWaiter|
+|`JoinWaiter.start`|fn|priv|687-694|fn start(thread: JoinHandle<()>) -> Self|
+|`JoinWaiter.wait_until`|fn|priv|700-703|fn wait_until(&self, deadline: Instant) -> bool|
+|`JoinWaiter.join`|fn|priv|707-709|fn join(&self)|
+|`request_hard_restart`|fn|priv|717-723|fn request_hard_restart()|
+|`request_hard_restart`|fn|priv|729|fn request_hard_restart() {}|
 
 
 ---

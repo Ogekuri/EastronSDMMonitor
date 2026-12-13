@@ -211,7 +211,7 @@ fn run_until_signal(
     } else {
         let names: Vec<&str> = timed_out.iter().map(|slot| slot.id()).collect();
         logger.error(&format!(
-            "service stopped with {joined} runner thread(s) joined and {} thread(s) detached: {}",
+            "service stopped: {joined} runner thread(s) joined within the grace period and {} joined after exceeding it: {}",
             names.len(),
             names.join(", ")
         ));
@@ -256,7 +256,7 @@ fn event_loop(
                 board.set_phase(ProcessPhase::SoftRestart);
                 let StopOutcome { joined, timed_out } = supervisor.stop_all(SHUTDOWN_GRACE);
                 logger.notice(&format!(
-                    "SIGUSR1 received: soft restart; stopped {joined} runner thread(s), {} detached",
+                    "SIGUSR1 received: soft restart; stopped {joined} runner thread(s) within the grace period, {} after exceeding it",
                     timed_out.len()
                 ));
                 supervisor.start_all();

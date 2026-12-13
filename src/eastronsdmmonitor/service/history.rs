@@ -5,11 +5,16 @@
 //!          every modified shard to `<endpoint>_<unit>_<day>.v1` files: big-endian `i64` epoch
 //!          followed by `METRICS.len()` big-endian binary32 values per record (REQ-093). Loading
 //!          is strict (truncated or misfiled records abort the service instead of overwriting
-//!          damaged history) and happens once at runner start (REQ-094). Complexity:
-//!          O(records) per load or save, O(log records) per insert.
-//! @satisfies REQ-092 REQ-093 REQ-094
+//!          damaged history) and happens once at runner start (REQ-094). Both the
+//!          load and the periodic save observe the runner stop token between two
+//!          shard files and abort with `Interrupted`, so the capture runner never
+//!          stays unresponsive for more than one shard (DES-114); the final
+//!          `commit` ignores the token to guarantee the last checkpoint.
+//!          Complexity: O(records) per load or save, O(log records) per insert.
+//! @satisfies DES-114 REQ-092 REQ-093 REQ-094
 
 use super::meter::METRICS;
+use super::supervisor::StopToken;
 use crate::eastronsdmmonitor::version_check::civil_from_days;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
@@ -63,7 +68,7 @@ pub fn cutoff(now: i64, months: u16) -> i64 {
 /// @brief Checkpoint of one device and UTC day.
 /// @details `rows` stays chronologically ordered; `dirty` marks content that differs from the
 ///          committed file (an empty dirty shard schedules the deletion of its file).
-#[derive(Default)]
+#[derive(Default, Debug)]
 struct Shard {
     /// @brief Chronologically ordered samples of the day.
     rows: VecDeque<Sample>,
@@ -74,7 +79,7 @@ struct Shard {
 /// @brief Device-indexed day shards owned exclusively by the acquisition thread.
 /// @details Key order `(device, day)` makes `latest` a reverse range scan over the days of one
 ///          device. Only the capture runner mutates a `History`; readers receive projections.
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct History(BTreeMap<(Device, i64), Shard>);
 
 impl History {
@@ -84,10 +89,15 @@ impl History {
     ///          multiple of the record width, or a record whose epoch falls outside its day aborts
     ///          with `InvalidData` so damaged history is never overwritten (REQ-094). Files with
     ///          other extensions (staging siblings) are ignored. Complexity: O(records).
+    ///          The token is observed before every directory entry and before
+    ///          every record of a file; a requested stop aborts with
+    ///          `Interrupted` and the partial history is dropped (DES-114).
     /// @param dir History directory.
+    /// @param stop Cooperative stop token of the runner.
     /// @return Populated history with every shard marked clean.
-    /// @exception io::Error On directory or file read failures and on malformed content.
-    pub fn load(dir: &Path) -> io::Result<Self> {
+    /// @exception io::Error `Interrupted` when the stop is requested, on directory or
+    ///            file read failures, and on malformed content.
+    pub fn load(dir: &Path, stop: &StopToken) -> io::Result<Self> {
         let mut history = Self::default();
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -95,6 +105,9 @@ impl History {
             Err(e) => return Err(e),
         };
         for entry in entries {
+            if stop.is_stopped() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let path = entry?.path();
             if path.extension().and_then(|v| v.to_str()) != Some(SHARD_EXTENSION) {
                 continue;
@@ -120,6 +133,9 @@ impl History {
             let mut reader = BufReader::new(file);
             let shard = history.0.entry(key).or_default();
             for _ in 0..len / WIDTH as u64 {
+                if stop.is_stopped() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
                 let mut bytes = [0; WIDTH];
                 reader.read_exact(&mut bytes)?;
                 let epoch = i64::from_be_bytes(bytes[..8].try_into().unwrap());
@@ -179,19 +195,27 @@ impl History {
             .find_map(|(_, shard)| shard.rows.back())
     }
 
-    /// @brief Commit every dirty shard and drop emptied shards from memory.
-    /// @details Creates the directory on demand, streams each dirty shard to a `.pending`
-    ///          sibling, fsyncs it, and renames it over the `.v1` checkpoint (REQ-093); a dirty
-    ///          shard without rows removes its checkpoint instead. A failure returns at once and
-    ///          leaves the remaining dirty flags set, so a later `save` retries the same work.
+    /// @brief Checkpoint every dirty shard, observing the stop token between two shards.
+    /// @details Periodic checkpoint of the capture loop: creates the directory on demand,
+    ///          streams each dirty shard to a `.pending` sibling, fsyncs it, and renames it
+    ///          over the `.v1` checkpoint (REQ-093); a dirty shard without rows removes its
+    ///          checkpoint instead. A requested stop aborts with `Interrupted` before the next
+    ///          shard (DES-114); any failure returns at once. Both cases leave the remaining
+    ///          dirty flags set, so `commit` retries the same work at the end of the run.
     ///          Complexity: O(records of dirty shards).
     /// @param dir History directory.
+    /// @param stop Cooperative stop token observed before every dirty shard.
     /// @return `Ok(())` after every dirty shard is committed.
-    /// @exception io::Error On directory creation, staging write, fsync, rename, or removal failure.
-    pub fn save(&mut self, dir: &Path) -> io::Result<()> {
+    /// @exception io::Error `Interrupted` on a requested stop; on directory creation,
+    ///            staging write, fsync, rename, or removal failure.
+    /// @satisfies DES-114 REQ-093
+    pub fn save(&mut self, dir: &Path, stop: &StopToken) -> io::Result<()> {
         for (((endpoint, unit), day), shard) in &mut self.0 {
             if !shard.dirty {
                 continue;
+            }
+            if stop.is_stopped() {
+                return Err(io::ErrorKind::Interrupted.into());
             }
             fs::create_dir_all(dir)?;
             let path = dir.join(format!("{endpoint}_{unit}_{day}.{SHARD_EXTENSION}"));
@@ -207,6 +231,18 @@ impl History {
         }
         self.0.retain(|_, shard| !shard.rows.is_empty());
         Ok(())
+    }
+
+    /// @brief Final checkpoint of a run: commit every dirty shard regardless of any stop.
+    /// @details Equal to `save` with a token that is never stopped, so the last
+    ///          checkpoint of the capture runner always completes (REQ-093); its
+    ///          duration is bounded by the dirty shards of one poll period.
+    ///          Complexity: O(records of dirty shards).
+    /// @param dir History directory.
+    /// @return `Ok(())` after every dirty shard is committed.
+    /// @exception io::Error On directory creation, staging write, fsync, rename, or removal failure.
+    pub fn commit(&mut self, dir: &Path) -> io::Result<()> {
+        self.save(dir, &StopToken::new())
     }
 }
 
