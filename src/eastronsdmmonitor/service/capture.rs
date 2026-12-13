@@ -1,47 +1,57 @@
 //! @file capture.rs
-//! @brief `data-capture-monitoring` registry slot: persistent endpoint sessions, scheduled acquisition, and read-only publication.
-//! @details One runner thread (`Capture`) owns every sensor connection and the reading history:
-//!          at start it restores the committed shards (REQ-094), applies the retention window
-//!          (REQ-092), and publishes the latest known sample per configured meter so the REST
-//!          service answers before the first acquisition (REQ-095). Each scheduler iteration
-//!          re-reads the effective configuration, sweeps every configured device in order on one
-//!          persistent TCP session per endpoint (REQ-087, REQ-089), inserts the raw values, and
-//!          publishes a materialized JSON view on the shared board; a transport or framing failure
-//!          discards the session of that endpoint, records the error text, and leaves the last
-//!          sample in place. Checkpoints reach disk on the configured period and once more at a
-//!          cooperative stop (REQ-093). The view carries per-meter values in display units, the
-//!          additive totals across meters, and the unit labels consumed by the status
-//!          application (REQ-096, REQ-097). Complexity: O(devices x metrics) per sweep,
-//!          O(records of dirty shards) per checkpoint.
-//! @satisfies DES-113 REQ-087 REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-095 REQ-097
+//! @brief `data-capture-monitoring` registry slot: shared-bus meter acquisition, configurable history persistence, and read-only publication.
+//! @details One runner thread (`Capture`) owns the meter polling schedule and
+//!          reading history while sharing persistent TCP-to-RS485 gateway
+//!          sessions through `ServiceContext::bus` (REQ-089, DES-126): at start
+//!          it resolves `capture:data-dir` (defaulting to
+//!          `$HOME/.cache/eastronsdmmonitor`, REQ-098), restores the committed
+//!          shards (REQ-094), applies the retention window (REQ-092), and
+//!          publishes the latest known sample per configured meter plus the
+//!          combined active power total for `alerting` before the first
+//!          acquisition (REQ-095, REQ-099). Each scheduler iteration re-reads
+//!          the effective configuration (hot-reloading `data-dir` by committing
+//!          dirty shards before switching directories, REQ-098), sweeps every
+//!          configured device in order on the shared bus (REQ-087, REQ-089),
+//!          inserts the raw values, and publishes the JSON view on the shared
+//!          board. Checkpoints reach disk on the configured `save-seconds`
+//!          period, resetting the checkpoint timer after every save attempt
+//!          (REQ-093), and once more at a cooperative stop. Complexity:
+//!          O(devices x metrics) per sweep, O(records of dirty shards) per
+//!          checkpoint.
+//! @satisfies DES-113 DES-126 REQ-087 REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-095 REQ-097 REQ-098 REQ-112
 
+use super::bus::ModbusBus;
 use super::history::{cutoff, Device, History, Values};
-use super::meter::{read_metric, METRICS};
-use super::supervisor::{Service, ServiceContext, ServiceError, StopToken};
+use super::meter::METRICS;
+use super::supervisor::{Service, ServiceContext, ServiceError, SlotId, StopToken};
+use super::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::{config, version_check};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// @brief Connection budget of one endpoint session establishment.
-/// @details Bounded so an unreachable gateway delays one sweep by less than one poll period.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_millis(650);
-/// @brief Write budget of one request frame.
-pub const WRITE_TIMEOUT: Duration = Duration::from_millis(150);
+/// @brief Connection budget of one endpoint session establishment (re-exported for compatibility).
+pub const CONNECT_TIMEOUT: Duration = super::bus::CONNECT_TIMEOUT;
+/// @brief Write budget of one request frame (re-exported for compatibility).
+pub const WRITE_TIMEOUT: Duration = super::bus::WRITE_TIMEOUT;
 /// @brief Scheduler tick: the stop token is observed at least this often (DES-114).
 pub const TICK: Duration = Duration::from_millis(100);
-/// @brief Path of the history directory relative to the home directory.
-pub const HISTORY_DIR: &str = ".local/share/eastronsdmmonitor/history";
+/// @brief Default history directory path relative to the home directory (REQ-098).
+pub const HISTORY_DIR: &str = ".cache/eastronsdmmonitor";
 
-/// @brief Runner of the `data-capture-monitoring` slot; stateless, every run rebuilds its sessions.
+/// @brief Index of `Active power` inside `METRICS` (used to publish combined power for alerting).
+const ACTIVE_POWER_METRIC_INDEX: usize = 2;
+
+/// @brief Runner of the `data-capture-monitoring` slot; stateless, every run rebuilds its schedule.
 pub struct Capture;
 
 /// @brief Validated effective capture settings of one scheduler iteration.
 /// @details Decoded from the full-schema configuration projection, so schema defaults apply
-///          when the file omits a parameter (REQ-088). Equality drives the reconfiguration
-///          check of the loop.
+///          when the file omits a parameter (REQ-088, REQ-098). Equality drives the
+///          reconfiguration check of the loop.
 #[derive(PartialEq)]
 struct Settings {
     /// @brief Ordered endpoint and unit pairs (REQ-087).
@@ -52,19 +62,23 @@ struct Settings {
     save: Duration,
     /// @brief Retention width in calendar months (REQ-092).
     months: u16,
+    /// @brief Resolved history database directory path (REQ-098).
+    data_dir: PathBuf,
+    /// @brief Optional RS-485 physical alarm endpoint retained alongside meter endpoints.
+    alarm_endpoint: Option<SocketAddr>,
 }
 
 impl Settings {
     /// @brief Decode the capture settings from the effective configuration.
-    /// @details Reads the `capture` section of the full-schema projection under the
-    ///          configuration lock; a missing or invalid member yields `ServiceError::Failure`
-    ///          (the schema validation upstream makes this unreachable for persisted files).
-    ///          Complexity: O(number of devices).
+    /// @details Reads the `capture` section (and the alarm gateway endpoint from
+    ///          `alerting`) under the configuration lock; a missing or invalid member
+    ///          yields `ServiceError::Failure`. Complexity: O(number of devices).
     /// @param context Execution context holding the configuration handle.
+    /// @param home Resolved user home directory for `~/` expansion (REQ-098).
     /// @return Decoded settings.
     /// @exception ServiceError::Failure On a poisoned configuration lock or an invalid member.
-    /// @satisfies REQ-087 REQ-088 REQ-092 REQ-093
-    fn load(context: &ServiceContext) -> Result<Self, ServiceError> {
+    /// @satisfies REQ-087 REQ-088 REQ-092 REQ-093 REQ-098
+    fn load(context: &ServiceContext, home: &Path) -> Result<Self, ServiceError> {
         let config = context
             .configuration
             .read()
@@ -77,70 +91,94 @@ impl Settings {
                 .and_then(|v| v.parse::<u16>().ok())
                 .ok_or_else(invalid)
         };
+        let raw_dir = capture["data-dir"]
+            .as_str()
+            .filter(|value| config::validate_data_dir(value))
+            .ok_or_else(invalid)?;
+        let alarm_endpoint = config.schema["alerting"]["alarm-device"]
+            .as_str()
+            .and_then(config::parse_device)
+            .flatten()
+            .map(|(endpoint, _)| endpoint);
         Ok(Self {
             devices: config::parse_meters(capture["devices"].as_str().ok_or_else(invalid)?)
                 .ok_or_else(invalid)?,
             poll: Duration::from_secs(u64::from(number("poll-seconds")?)),
             save: Duration::from_secs(u64::from(number("save-seconds")?)),
             months: number("retention-months")?,
+            data_dir: config::resolve_data_dir(home, raw_dir),
+            alarm_endpoint,
         })
+    }
+
+    /// @brief Collect every active gateway socket address across meters and the physical alarm.
+    /// @return Endpoints whose shared TCP sessions must remain open.
+    fn active_endpoints(&self) -> Vec<SocketAddr> {
+        let mut endpoints: Vec<SocketAddr> = self.devices.iter().map(|(socket, _)| *socket).collect();
+        if let Some(alarm_endpoint) = self.alarm_endpoint {
+            if !endpoints.contains(&alarm_endpoint) {
+                endpoints.push(alarm_endpoint);
+            }
+        }
+        endpoints
     }
 }
 
-/// @brief Acquire the full metric sweep of one device on the shared session of its endpoint.
-/// @details Connects on first use and keeps the session in `streams`; every metric is read in
-///          `METRICS` order, an unavailable quantity stays NaN, and the stop token is observed
-///          between transactions. A framing or transport failure removes the session so the next
-///          sweep reconnects (REQ-089). Complexity: O(metrics) per device.
+/// @brief Resolve the user home directory from `$HOME`, falling back to `std::env::home_dir`.
+/// @details Matches `lifecycle.rs`, `pid_file.rs`, and `core.rs`. Complexity: O(1).
+/// @return Resolved home directory path, or `None` when unavailable.
+fn resolve_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(std::env::home_dir)
+}
+
+/// @brief Acquire the full metric sweep of one device over the shared per-endpoint Modbus bus.
+/// @details Reads every metric in `METRICS` order through `ModbusBus::read_metric`,
+///          observing `stop` between transactions so an alerting coil write on the
+///          same gateway can interleave between individual frames without waiting
+///          for a whole sweep (REQ-089, DES-126). Complexity: O(metrics) per device.
 /// @param device Endpoint and unit to read.
-/// @param streams Session per endpoint, mutated on connect and on failure.
+/// @param bus Shared Modbus RTU bus owning the single TCP session per endpoint.
 /// @param stop Cooperative stop token of the runner.
+/// @param logger Logger receiving `DebugSection::Modbus` traces.
 /// @return Raw values in `METRICS` order; NaN marks an unavailable quantity.
 /// @exception io::Error `Interrupted` on a requested stop, or the first transaction failure.
-/// @satisfies REQ-089 REQ-091
+/// @satisfies DES-126 REQ-089 REQ-091
 fn acquire(
     device: Device,
-    streams: &mut BTreeMap<SocketAddr, TcpStream>,
+    bus: &ModbusBus,
     stop: &StopToken,
+    logger: &SyslogLogger,
 ) -> io::Result<Values> {
     let (endpoint, unit) = device;
-    if let std::collections::btree_map::Entry::Vacant(entry) = streams.entry(endpoint) {
-        let stream = TcpStream::connect_timeout(&endpoint, CONNECT_TIMEOUT)?;
-        stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
-        stream.set_nodelay(true)?;
-        entry.insert(stream);
-    }
     let mut values = [f32::NAN; METRICS.len()];
-    let stream = streams.get_mut(&endpoint).expect("session inserted");
     for (value, metric) in values.iter_mut().zip(METRICS) {
         if stop.is_stopped() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        match read_metric(stream, unit, metric.0) {
-            Ok(Some(raw)) => *value = raw,
-            Ok(None) => (),
-            Err(e) => {
-                streams.remove(&endpoint);
-                return Err(e);
-            }
+        if let Some(raw) = bus.read_metric(endpoint, unit, metric.0, logger)? {
+            *value = raw;
         }
     }
     Ok(values)
 }
 
-/// @brief Publish the REST projection of the retained readings on the shared board.
+/// @brief Publish the REST projection of the retained readings and combined active power on the shared board.
 /// @details One row per configured device in configuration order: `id` (`endpoint/unit`),
 ///          `epoch` of the latest sample (JSON `null` before the first sample), `error` text of
 ///          the last failed sweep, and `values` in display units (JSON `null` for an unavailable
 ///          quantity; a measured zero stays `0`). `totals` sums the additive quantities over the
 ///          latest samples and yields `null` when any contributor is missing or no device is
-///          configured; `units` maps every quantity to its label (REQ-095, REQ-097). A poisoned
-///          board lock skips the publication. Complexity: O(devices x metrics).
+///          configured; `units` maps every quantity to its label (REQ-095, REQ-097). Also updates
+///          `ServiceBoard::total_active_power` so the `alerting` slot reads the exact combined
+///          active power without re-parsing JSON (REQ-099). Complexity: O(devices x metrics).
 /// @param context Execution context holding the board.
 /// @param devices Configured devices in order.
 /// @param history Retained readings.
 /// @param errors Last acquisition error per device.
-/// @satisfies REQ-095 REQ-097
+/// @satisfies REQ-095 REQ-097 REQ-099
 fn publish(
     context: &ServiceContext,
     devices: &[Device],
@@ -173,6 +211,8 @@ fn publish(
             );
         }
     }
+    let combined_active_power = sums[ACTIVE_POWER_METRIC_INDEX].filter(|_| !devices.is_empty());
+    context.board.set_total_active_power(combined_active_power);
     if let Ok(mut view) = context.board.meters.lock() {
         *view = json!({"devices":rows, "totals":totals, "units":units});
     }
@@ -180,62 +220,94 @@ fn publish(
 
 impl Service for Capture {
     /// @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
-    /// @details Sequence: load the history under `$HOME/<HISTORY_DIR>`; expire and publish once
-    ///          before the loop; then every tick re-read the settings (a change drops the sessions
-    ///          and errors of removed endpoints and restarts the schedule), sweep all devices when
-    ///          the poll period elapsed, publish, and checkpoint when the save period elapsed
-    ///          (a checkpoint failure is logged and retried at the next period; a stop requested
-    ///          during a checkpoint aborts it before the next shard). The loop sleeps `TICK`
-    ///          between iterations, so the stop token is observed at least ten times per second;
-    ///          the history load and the periodic checkpoint also observe it between two shard
-    ///          files, and one meter transaction is bounded by `TRANSACTION_TIMEOUT` (DES-114).
-    ///          On stop the remaining dirty shards are committed; a failure of the final commit
-    ///          or of the initial load is `ServiceError::Failure`, a stop requested during the
-    ///          load yields `Ok(())`.
+    /// @details Sequence: resolve `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`,
+    ///          REQ-098), load committed shards, expire and publish once before the loop; then
+    ///          every tick re-read settings (hot-reloading `data-dir` by committing dirty shards
+    ///          to the previous directory before loading the new one), sweep all devices on the
+    ///          shared `ModbusBus` when the poll period elapsed, publish, and checkpoint when the
+    ///          save period elapsed (always resetting `saved = Instant::now()` after a completed
+    ///          or failed checkpoint, REQ-093). On stop the remaining dirty shards are committed.
     ///          Complexity: O(process lifetime).
     /// @param context Execution context of the current run, consumed by the runner.
     /// @return `Ok(())` after a requested stop with a clean final checkpoint.
     /// @exception ServiceError::Failure On an unresolvable home directory, an unreadable or
     ///            malformed history directory, an invalid configuration, or a failed final commit.
-    /// @satisfies REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 DES-114
+    /// @satisfies REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-098 DES-114 DES-126
     fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
         let home =
-            std::env::home_dir().ok_or_else(|| ServiceError::Failure("home unavailable".into()))?;
-        let dir = home.join(HISTORY_DIR);
+            resolve_home_dir().ok_or_else(|| ServiceError::Failure("home unavailable".into()))?;
         let failure = |e: io::Error| ServiceError::Failure(format!("meter history: {e}"));
-        let mut settings = Settings::load(&context)?;
-        let mut history = match History::load(&dir, &context.stop) {
+        let mut settings = Settings::load(&context, &home)?;
+        context.logger.debug(DebugSection::History, || {
+            format!("loading history shards from {}", settings.data_dir.display())
+        });
+        let mut history = match History::load(&settings.data_dir, &context.stop) {
             Ok(history) => history,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
             Err(e) => return Err(failure(e)),
         };
-        let mut streams = BTreeMap::new();
         let mut errors = BTreeMap::new();
         let mut next = Instant::now();
         let mut saved = next;
         history.expire(cutoff(version_check::now_epoch(), settings.months));
         publish(&context, &settings.devices, &history, &errors);
         while !context.stop.is_stopped() {
-            let effective = Settings::load(&context)?;
+            let effective = Settings::load(&context, &home)?;
             if effective != settings {
+                if effective.data_dir != settings.data_dir {
+                    context.logger.debug(DebugSection::History, || {
+                        format!(
+                            "data-dir changed: committing {} and loading {}",
+                            settings.data_dir.display(),
+                            effective.data_dir.display()
+                        )
+                    });
+                    if let Err(e) = history.commit(&settings.data_dir) {
+                        context
+                            .logger
+                            .error(&format!("meter checkpoint before data-dir switch: {e}"));
+                    }
+                    history = match History::load(&effective.data_dir, &context.stop) {
+                        Ok(loaded) => loaded,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
+                        Err(e) => return Err(failure(e)),
+                    };
+                }
                 settings = effective;
-                streams.retain(|socket, _| settings.devices.iter().any(|d| d.0 == *socket));
+                context.bus.retain_endpoints(&settings.active_endpoints());
                 errors.retain(|d, _| settings.devices.contains(d));
                 next = Instant::now();
+                saved = Instant::now();
+                history.expire(cutoff(version_check::now_epoch(), settings.months));
+                publish(&context, &settings.devices, &history, &errors);
             }
             if Instant::now() >= next {
                 next = Instant::now() + settings.poll;
                 history.expire(cutoff(version_check::now_epoch(), settings.months));
+                if !settings.devices.is_empty() {
+                    context.board.record_request(SlotId::DataCaptureMonitoring);
+                }
                 for &device in &settings.devices {
                     if context.stop.is_stopped() {
                         break;
                     }
-                    match acquire(device, &mut streams, &context.stop) {
+                    match acquire(device, &context.bus, &context.stop, &context.logger) {
                         Ok(values) => {
-                            history.insert(device, (version_check::now_epoch(), values));
+                            let epoch = version_check::now_epoch();
+                            context.logger.debug(DebugSection::Capture, || {
+                                format!(
+                                    "sweep {}/{} OK: V={:.1} I={:.2} P={:.1}W",
+                                    device.0, device.1, values[0], values[1], values[2]
+                                )
+                            });
+                            history.insert(device, (epoch, values));
                             errors.remove(&device);
                         }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
                         Err(e) => {
+                            context.logger.debug(DebugSection::Capture, || {
+                                format!("sweep {}/{} error: {e}", device.0, device.1)
+                            });
                             errors.insert(device, e.to_string());
                         }
                     }
@@ -243,15 +315,31 @@ impl Service for Capture {
                 publish(&context, &settings.devices, &history, &errors);
             }
             if saved.elapsed() >= settings.save {
-                if let Err(e) = history.save(&dir, &context.stop) {
-                    if e.kind() != io::ErrorKind::Interrupted {
-                        context.logger.error(&format!("meter checkpoint: {e}"));
+                match history.save(&settings.data_dir, &context.stop) {
+                    Ok(()) => {
+                        context.logger.debug(DebugSection::History, || {
+                            format!(
+                                "periodic checkpoint committed to {}",
+                                settings.data_dir.display()
+                            )
+                        });
+                        saved = Instant::now();
                     }
-                    saved = Instant::now();
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(e) => {
+                        context.logger.error(&format!("meter checkpoint: {e}"));
+                        saved = Instant::now();
+                    }
                 }
             }
             std::thread::sleep(TICK);
         }
-        history.commit(&dir).map_err(failure)
+        context.logger.debug(DebugSection::History, || {
+            format!(
+                "final checkpoint committing to {}",
+                settings.data_dir.display()
+            )
+        });
+        history.commit(&settings.data_dir).map_err(failure)
     }
 }

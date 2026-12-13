@@ -34,7 +34,7 @@ use crate::eastronsdmmonitor::service::pid_file::{self, PidFileError};
 use crate::eastronsdmmonitor::service::supervisor::{
     EffectiveConfig, ProcessPhase, Service, ServiceBoard, StopOutcome, Supervisor,
 };
-use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
+use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
 use crate::eastronsdmmonitor::version_check;
 
@@ -171,7 +171,17 @@ fn run_until_signal(
     started_epoch: i64,
 ) -> i32 {
     let configuration = match load_effective_configuration(logger) {
-        Ok(effective) => Arc::new(RwLock::new(effective)),
+        Ok(effective) => {
+            let debug_mask = SyslogLogger::debug_mask_from_config(&effective.schema);
+            logger.set_debug_mask(debug_mask);
+            logger.debug(DebugSection::Lifecycle, || {
+                format!(
+                    "configuration loaded from {} (debug_mask={debug_mask:#05x})",
+                    effective.source_path.display()
+                )
+            });
+            Arc::new(RwLock::new(effective))
+        }
         Err(error) => {
             logger.error(&format!("cannot load the configuration: {error}"));
             return EXIT_INIT_FAILURE;
@@ -194,7 +204,7 @@ fn run_until_signal(
         return EXIT_INIT_FAILURE;
     }
     logger.notice(&format!(
-        "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}, rest {}; started slots: http-server, rest-api, data-capture-monitoring; reserved slot: alerting",
+        "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}, rest {}; started slots: http-server, rest-api, data-capture-monitoring, alerting",
         std::process::id(),
         VERSION,
         pid_path.display(),
@@ -285,10 +295,17 @@ fn reload_configuration(configuration: &Arc<RwLock<EffectiveConfig>>, logger: &A
     match load_effective_configuration(logger) {
         Ok(next) => match configuration.write() {
             Ok(mut current) => {
+                let debug_mask = SyslogLogger::debug_mask_from_config(&next.schema);
+                logger.set_debug_mask(debug_mask);
                 logger.notice(&format!(
                     "SIGHUP received: configuration reloaded from {}",
                     next.source_path.display()
                 ));
+                logger.debug(DebugSection::Config, || {
+                    format!(
+                        "configuration reload committed (debug_mask={debug_mask:#05x})"
+                    )
+                });
                 *current = next;
             }
             Err(_) => logger.error(
@@ -333,7 +350,8 @@ fn load_effective_configuration(logger: &Arc<SyslogLogger>) -> Result<EffectiveC
 }
 
 /// @brief Build the runner of every registry slot (DES-112, DES-113).
-/// @details Only the alerting slot is reserved. Complexity: O(1).
+/// @details All four registry slots have active runners: `http-server`,
+///          `rest-api`, `data-capture-monitoring`, and `alerting`. Complexity: O(1).
 /// @return Runner array in registry order.
 #[cfg(target_os = "linux")]
 fn runners() -> [Option<Arc<dyn Service>>; 4] {
@@ -341,7 +359,7 @@ fn runners() -> [Option<Arc<dyn Service>>; 4] {
         Some(Arc::new(WebApp::new())),
         Some(Arc::new(RestApi::new())),
         Some(Arc::new(super::capture::Capture)),
-        None,
+        Some(Arc::new(super::alerting::Alerting::new())),
     ]
 }
 

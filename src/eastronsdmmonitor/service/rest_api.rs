@@ -24,12 +24,14 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::eastronsdmmonitor::config;
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
 use crate::eastronsdmmonitor::service::http::{self, Request, Response, ServeHooks};
 use crate::eastronsdmmonitor::service::supervisor::{
     ConfigHandle, Service, ServiceBoard, ServiceContext, ServiceError, SlotId,
 };
+use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
 use crate::eastronsdmmonitor::version_check;
 
@@ -85,6 +87,7 @@ impl Service for RestApi {
             board: Arc::clone(&context.board),
             configuration: Arc::clone(&context.configuration),
             metrics: Arc::clone(&context.metrics),
+            logger: Arc::clone(&context.logger),
             pid: std::process::id(),
         });
         let on_request = || context.board.record_request(SlotId::RestApi);
@@ -118,6 +121,8 @@ struct RestHandler {
     configuration: ConfigHandle,
     /// @brief Shared system metrics sampler.
     metrics: Arc<Mutex<SystemSampler>>,
+    /// @brief Shared syslog logger for `DebugSection::Rest` tracing.
+    logger: Arc<SyslogLogger>,
     /// @brief Process identifier published in the document.
     pid: u32,
 }
@@ -145,7 +150,7 @@ impl RestHandler {
         let configuration = self
             .configuration
             .read()
-            .map(|effective| effective.schema.clone())
+            .map(|effective| config::redact_sensitive_config(&effective.schema))
             .unwrap_or(Value::Null);
         json!({
             "name": PROGRAM_NAME,
@@ -158,6 +163,7 @@ impl RestHandler {
             "soft_restarts": self.board.soft_restarts(),
             "configuration": configuration,
             "meters": self.board.meters.lock().ok().map(|view| view.clone()),
+            "alerting": self.board.alerting.lock().ok().map(|view| view.clone()),
         })
     }
 
@@ -238,6 +244,9 @@ impl http::Handler for RestHandler {
         } else {
             Response::not_found()
         };
+        self.logger.debug(DebugSection::Rest, || {
+            format!("{} {} -> {}", request.method, request.target, response.status)
+        });
         response.cross_origin = true;
         response
     }

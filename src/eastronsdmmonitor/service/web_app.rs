@@ -22,6 +22,7 @@ use crate::eastronsdmmonitor::service::rest_api;
 use crate::eastronsdmmonitor::service::supervisor::{
     Service, ServiceContext, ServiceError, SlotId,
 };
+use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 
 /// @brief Loopback listen endpoint of the HTTP server (CTN-015).
 pub const HTTP_LISTEN_ENDPOINT: &str = "127.0.0.1:18080";
@@ -73,6 +74,7 @@ impl Service for WebApp {
         })?;
         let handler = Arc::new(WebHandler {
             app_js: APP_JS.replace(WEB_PORT_PLACEHOLDER, rest_api::rest_port()),
+            logger: Arc::clone(&context.logger),
         });
         let on_request = || context.board.record_request(SlotId::HttpServer);
         let hooks = ServeHooks {
@@ -94,6 +96,8 @@ impl Service for WebApp {
 struct WebHandler {
     /// @brief JavaScript module with the REST port already substituted.
     app_js: String,
+    /// @brief Shared syslog logger for `DebugSection::Http` tracing.
+    logger: Arc<SyslogLogger>,
 }
 
 impl http::Handler for WebHandler {
@@ -104,10 +108,14 @@ impl http::Handler for WebHandler {
     /// @param request Parsed request.
     /// @return Response of the matched asset.
     fn handle(&self, request: &Request) -> Response {
-        match request.path() {
+        let response = match request.path() {
             "/" | "/index.html" => Response::ok(TEXT_HTML, INDEX_HTML),
             "/app.js" => Response::ok(TEXT_JAVASCRIPT, self.app_js.as_str()),
             _ => Response::not_found(),
-        }
+        };
+        self.logger.debug(DebugSection::Http, || {
+            format!("{} {} -> {}", request.method, request.target, response.status)
+        });
+        response
     }
 }

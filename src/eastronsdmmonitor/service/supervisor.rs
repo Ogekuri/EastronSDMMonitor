@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::eastronsdmmonitor::service::bus::ModbusBus;
 use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
 use crate::eastronsdmmonitor::version_check;
@@ -45,7 +46,7 @@ pub enum SlotId {
     RestApi,
     /// @brief `data-capture-monitoring`: polls configured meter endpoints.
     DataCaptureMonitoring,
-    /// @brief `alerting`: reserved for a future implementation.
+    /// @brief `alerting`: monitors combined power threshold, Pushover notifications, and physical alarm.
     Alerting,
 }
 
@@ -90,7 +91,7 @@ impl SlotId {
             SlotId::HttpServer => "serves the status application",
             SlotId::RestApi => "serves /api/status",
             SlotId::DataCaptureMonitoring => "polls configured meters",
-            SlotId::Alerting => "reserved slot; no runner implemented",
+            SlotId::Alerting => "monitors power threshold and alarms",
         }
     }
 
@@ -198,6 +199,10 @@ impl ProcessPhase {
 pub struct ServiceBoard {
     /// @brief Read-only REST projection of the latest capture cycle (REQ-095).
     pub(crate) meters: Mutex<Value>,
+    /// @brief Read-only REST projection of the live alerting state and hysteresis progress (REQ-109).
+    pub(crate) alerting: Mutex<Value>,
+    /// @brief Latest combined active power in Watts published by capture for alerting (REQ-099).
+    total_active_power: Mutex<Option<f64>>,
     /// @brief Current process phase.
     phase: Mutex<ProcessPhase>,
     /// @brief Status record of every slot in registry order.
@@ -218,12 +223,31 @@ impl ServiceBoard {
     pub fn new(started_epoch: i64) -> Self {
         Self {
             meters: Mutex::new(Value::Null),
+            alerting: Mutex::new(Value::Null),
+            total_active_power: Mutex::new(None),
             phase: Mutex::new(ProcessPhase::Starting),
             states: Mutex::new(Self::initial_states()),
             reloads: AtomicU64::new(0),
             soft_restarts: AtomicU64::new(0),
             started_epoch,
         }
+    }
+
+    /// @brief Publish the latest combined active power across all configured meters (REQ-099).
+    /// @details No-op on a poisoned lock. Complexity: O(1).
+    /// @param watts Combined active power in Watts, or `None` when any contributor is unavailable.
+    pub fn set_total_active_power(&self, watts: Option<f64>) {
+        if let Ok(mut current) = self.total_active_power.lock() {
+            *current = watts;
+        }
+    }
+
+    /// @brief Read the latest combined active power across all configured meters (REQ-099).
+    /// @details Returns `None` before the first complete sweep or on a poisoned lock. Complexity: O(1).
+    /// @return Combined active power in Watts, or `None`.
+    #[must_use]
+    pub fn total_active_power(&self) -> Option<f64> {
+        self.total_active_power.lock().ok().and_then(|value| *value)
     }
 
     /// @brief Build the initial slot records.
@@ -412,6 +436,8 @@ pub struct ServiceContext {
     pub configuration: ConfigHandle,
     /// @brief Shared system metrics sampler.
     pub metrics: Arc<Mutex<SystemSampler>>,
+    /// @brief Shared per-endpoint TCP-to-RS485 Modbus RTU bus (DES-126, REQ-089).
+    pub bus: Arc<ModbusBus>,
 }
 
 /// @brief Runner of one registry slot.
@@ -462,6 +488,8 @@ pub struct Supervisor {
     configuration: ConfigHandle,
     /// @brief Shared system metrics sampler.
     metrics: Arc<Mutex<SystemSampler>>,
+    /// @brief Shared per-endpoint TCP-to-RS485 Modbus RTU bus (DES-126, REQ-089).
+    bus: Arc<ModbusBus>,
     /// @brief Runner of every slot in registry order; `None` marks a reserved slot.
     runners: [Option<Arc<dyn Service>>; 4],
     /// @brief Running thread of every slot in registry order; `None` when not running.
@@ -484,11 +512,39 @@ impl Supervisor {
         metrics: Arc<Mutex<SystemSampler>>,
         runners: [Option<Arc<dyn Service>>; 4],
     ) -> Self {
+        Self::with_bus(
+            board,
+            logger,
+            configuration,
+            metrics,
+            Arc::new(ModbusBus::new()),
+            runners,
+        )
+    }
+
+    /// @brief Build a supervisor over the four registry slots with an explicit shared `ModbusBus`.
+    /// @details Complexity: O(number of slots).
+    /// @param board Shared status board.
+    /// @param logger Shared syslog logger.
+    /// @param configuration Shared effective configuration.
+    /// @param metrics Shared system metrics sampler.
+    /// @param bus Shared TCP-to-RS485 Modbus RTU bus.
+    /// @param runners Runner of every slot in registry order; `None` marks a reserved slot.
+    /// @return Supervisor with no running thread.
+    pub fn with_bus(
+        board: Arc<ServiceBoard>,
+        logger: Arc<SyslogLogger>,
+        configuration: ConfigHandle,
+        metrics: Arc<Mutex<SystemSampler>>,
+        bus: Arc<ModbusBus>,
+        runners: [Option<Arc<dyn Service>>; 4],
+    ) -> Self {
         Self {
             board,
             logger,
             configuration,
             metrics,
+            bus,
             runners,
             handles: [None, None, None, None],
         }
@@ -527,6 +583,7 @@ impl Supervisor {
             logger: Arc::clone(&self.logger),
             configuration: Arc::clone(&self.configuration),
             metrics: Arc::clone(&self.metrics),
+            bus: Arc::clone(&self.bus),
         };
         self.board.set_state(slot, ServiceState::Starting, "");
         let thread = thread::Builder::new()
@@ -585,6 +642,7 @@ impl Supervisor {
                 waiter.join();
             }
         }
+        self.bus.close_all();
         outcome
     }
 

@@ -1,20 +1,29 @@
 //! @file syslog.rs
-//! @brief Syslog logging facility of the service mode: `LogLevel` and `SyslogLogger`.
+//! @brief Syslog logging facility of the service mode: `LogLevel`, `DebugSection`, and `SyslogLogger`.
 //! @details Wraps the C library `syslog(3)` interface through the `libc`
 //!          crate: `openlog` with the application identity, option
-//!          `LOG_PID`, and facility `LOG_DAEMON` (DES-117); every message
-//!          is submitted through the `%s` conversion so message text never
-//!          acts as a format string; `closelog` runs when the logger is
-//!          dropped. Messages additionally echo to stderr only when stderr
-//!          is a terminal (A-28), so a user-manager execution does not
-//!          duplicate journal records. Thread-safe: methods take `&self`
-//!          only and the libc interface is process-wide and internally
-//!          locked. Complexity: O(message length) per call.
-//! @satisfies DES-117 REQ-065
+//!          `LOG_PID`, and facility `LOG_DAEMON` (DES-117); keeps the owned
+//!          `CString` identity alive until after `closelog` runs on drop
+//!          (REQ-113); every message is submitted through the `%s` conversion
+//!          so message text never acts as a format string. Messages
+//!          additionally echo to stderr only when stderr is a terminal
+//!          (A-28), so a user-manager execution does not duplicate journal
+//!          records. Configurable per-section debug logging uses a lock-free
+//!          `AtomicU32` bitmask so disabled debug calls incur zero allocation
+//!          and zero message formatting (DES-128, REQ-111, REQ-112).
+//!          Thread-safe: methods take `&self` only and the libc interface is
+//!          process-wide and internally locked. Complexity: O(1) when a debug
+//!          section is disabled, O(message length) when emitted.
+//! @satisfies DES-117 DES-128 REQ-065 REQ-111 REQ-112 REQ-113
 
 #[cfg(unix)]
 use std::ffi::CString;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use serde_json::Value;
+
+use crate::eastronsdmmonitor::config;
 
 /// @brief Severity levels of the service logger, ordered from most to least severe.
 /// @details Map onto syslog levels: `Error` -> `LOG_ERR`, `Warning` ->
@@ -31,7 +40,7 @@ pub enum LogLevel {
     Notice,
     /// @brief Operational detail.
     Info,
-    /// @brief Diagnostic detail.
+    /// @brief Diagnostic detail gated by `DebugSection` (REQ-111, REQ-112).
     Debug,
 }
 
@@ -64,35 +73,168 @@ impl LogLevel {
     }
 }
 
+/// @brief Diagnostic sections selectable through `logging:debug-sections` (REQ-111).
+/// @details Declaration order matches `config::DEBUG_SECTION_TOKENS` so each
+///          variant maps to a stable single bit in the lock-free mask (DES-128).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugSection {
+    /// @brief Process startup, signal handling, reloads, and shutdown.
+    Lifecycle = 0,
+    /// @brief Embedded web application HTTP requests.
+    Http = 1,
+    /// @brief REST API `/api/status` requests.
+    Rest = 2,
+    /// @brief Meter acquisition sweeps and scheduling.
+    Capture = 3,
+    /// @brief Shared TCP/RS-485 bus sessions and Modbus RTU frames.
+    Modbus = 4,
+    /// @brief History shard loads, expiry, and disk checkpoints.
+    History = 5,
+    /// @brief Alerting state machine, hysteresis, and physical alarm actions.
+    Alerting = 6,
+    /// @brief Pushover HTTPS delivery outcomes.
+    Pushover = 7,
+    /// @brief Configuration file loading and hot-reload validation.
+    Config = 8,
+}
+
+impl DebugSection {
+    /// @brief Single-bit mask identifying this section.
+    /// @return Power-of-two bit mask.
+    #[must_use]
+    pub const fn bit(self) -> u32 {
+        1_u32 << (self as u32)
+    }
+
+    /// @brief Canonical lowercase section token used in log prefixes.
+    /// @return Static section label matching `config::DEBUG_SECTION_TOKENS`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            DebugSection::Lifecycle => "lifecycle",
+            DebugSection::Http => "http",
+            DebugSection::Rest => "rest",
+            DebugSection::Capture => "capture",
+            DebugSection::Modbus => "modbus",
+            DebugSection::History => "history",
+            DebugSection::Alerting => "alerting",
+            DebugSection::Pushover => "pushover",
+            DebugSection::Config => "config",
+        }
+    }
+}
+
+/// @brief Bitmask enabling every `DebugSection` variant.
+pub const DEBUG_MASK_ALL: u32 = (1_u32 << config::DEBUG_SECTION_TOKENS.len()) - 1;
+
 /// @brief Syslog logger of the service mode.
-/// @details Holds the stderr-echo decision captured at `open`; the syslog
-///          connection itself is process-wide state of the C library.
+/// @details Holds the owned `openlog(3)` identity string so glibc never reads
+///          freed memory (REQ-113), the stderr-echo decision captured at `open`,
+///          and the lock-free debug section mask (DES-128).
 #[derive(Debug)]
 pub struct SyslogLogger {
+    /// @brief Owned C string passed to `openlog(3)`; dropped strictly after `closelog(3)` (REQ-113).
+    #[cfg(unix)]
+    _identity: Option<CString>,
     /// @brief Whether messages additionally echo to the terminal stderr.
     echo_stderr: bool,
+    /// @brief Lock-free bitmask of enabled `DebugSection` bits (0 disables all debug logging).
+    debug_mask: AtomicU32,
 }
 
 impl SyslogLogger {
     /// @brief Open the process-wide syslog connection with an identity.
-    /// @details Calls `openlog(identity, LOG_PID, LOG_DAEMON)`; the C
-    ///          interface reports no failure, so an identity containing an
-    ///          interior NUL byte skips `openlog` and leaves the default
-    ///          identity. The logger records whether stderr is a terminal
-    ///          to decide the echo (A-28). Complexity: O(identity length).
+    /// @details Calls `openlog(identity, LOG_PID, LOG_DAEMON)` and retains the
+    ///          owned `CString` for the entire logger lifetime (REQ-113); an
+    ///          identity containing an interior NUL byte skips `openlog` and
+    ///          leaves the default identity. The logger records whether stderr
+    ///          is a terminal to decide the echo (A-28) and starts with debug
+    ///          logging disabled (`debug_mask == 0`). Complexity: O(identity length).
     /// @param identity Syslog identity tag, for example `eastronsdmmonitor`.
     /// @return Logger bound to the opened connection.
+    /// @satisfies DES-117 REQ-113
     pub fn open(identity: &str) -> Self {
         #[cfg(unix)]
-        if let Ok(identity) = CString::new(identity) {
-            // SAFETY: `openlog` copies the NUL-terminated identity while the
-            // call runs; the pointer stays valid for the whole call.
+        let owned_identity = CString::new(identity).ok();
+        #[cfg(unix)]
+        if let Some(ref c_identity) = owned_identity {
+            // SAFETY: `owned_identity` is stored inside `Self` and remains at
+            // a fixed heap allocation until after `closelog` executes in `Drop`
+            // (REQ-113); `openlog` retains this pointer for subsequent `syslog` calls.
             unsafe {
-                libc::openlog(identity.as_ptr(), libc::LOG_PID, libc::LOG_DAEMON);
+                libc::openlog(c_identity.as_ptr(), libc::LOG_PID, libc::LOG_DAEMON);
             }
         }
         Self {
+            #[cfg(unix)]
+            _identity: owned_identity,
             echo_stderr: stderr_is_terminal(),
+            debug_mask: AtomicU32::new(0),
+        }
+    }
+
+    /// @brief Derive the debug section bitmask from an effective configuration projection.
+    /// @details Returns `0` unless `logging:debug` equals `"yes"`; when enabled,
+    ///          parses `logging:debug-sections` through `config::parse_debug_sections`
+    ///          (falling back to `DEBUG_MASK_ALL` if absent). Complexity: O(sections length).
+    /// @param schema Full-schema configuration JSON projection.
+    /// @return Bitmask suitable for `set_debug_mask`.
+    /// @satisfies REQ-111 REQ-112
+    #[must_use]
+    pub fn debug_mask_from_config(schema: &Value) -> u32 {
+        let enabled = schema
+            .get("logging")
+            .and_then(|branch| branch.get("debug"))
+            .and_then(Value::as_str)
+            == Some("yes");
+        if !enabled {
+            return 0;
+        }
+        let sections = schema
+            .get("logging")
+            .and_then(|branch| branch.get("debug-sections"))
+            .and_then(Value::as_str)
+            .unwrap_or("all");
+        config::parse_debug_sections(sections).unwrap_or(DEBUG_MASK_ALL)
+    }
+
+    /// @brief Update the active debug section bitmask atomically.
+    /// @details Takes effect immediately across every service thread without
+    ///          locking (REQ-112, DES-128). Complexity: O(1).
+    /// @param mask New section bitmask (`0` disables all debug logs).
+    pub fn set_debug_mask(&self, mask: u32) {
+        self.debug_mask.store(mask, Ordering::Relaxed);
+    }
+
+    /// @brief Read the active debug section bitmask.
+    /// @return Current bitmask (`0` when debug logging is disabled).
+    #[must_use]
+    pub fn debug_mask(&self) -> u32 {
+        self.debug_mask.load(Ordering::Relaxed)
+    }
+
+    /// @brief Report whether diagnostic logging is active for one section.
+    /// @details Single relaxed atomic load and bitwise check (DES-128). Complexity: O(1).
+    /// @param section Section to test.
+    /// @return `true` when `section` is enabled in the active mask.
+    #[must_use]
+    pub fn debug_enabled(&self, section: DebugSection) -> bool {
+        (self.debug_mask.load(Ordering::Relaxed) & section.bit()) != 0
+    }
+
+    /// @brief Emit one `LOG_DEBUG` diagnostic record only when `section` is enabled.
+    /// @details Evaluates `message` lazily so disabled sections perform zero
+    ///          string formatting or allocation (DES-128, REQ-112). Complexity:
+    ///          O(1) when disabled; O(message length) when enabled.
+    /// @param section Diagnostic section owning the event.
+    /// @param message Closure producing the diagnostic message on demand.
+    /// @satisfies DES-128 REQ-112
+    pub fn debug(&self, section: DebugSection, message: impl FnOnce() -> String) {
+        if self.debug_enabled(section) {
+            self.log(
+                LogLevel::Debug,
+                &format!("[debug:{}] {}", section.label(), message()),
+            );
         }
     }
 
@@ -146,10 +288,12 @@ impl SyslogLogger {
 }
 
 impl Drop for SyslogLogger {
-    /// @brief Close the process-wide syslog connection.
+    /// @brief Close the process-wide syslog connection before freeing `_identity`.
+    /// @details Rust runs `Drop::drop` prior to dropping struct fields, so
+    ///          `closelog(3)` always executes while `_identity` is still live (REQ-113).
     fn drop(&mut self) {
         #[cfg(unix)]
-        // SAFETY: `closelog` releases library state and has no preconditions.
+        // SAFETY: `closelog` releases library state while `_identity` is still valid.
         unsafe {
             libc::closelog();
         }

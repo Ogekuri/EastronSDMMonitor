@@ -13,6 +13,9 @@ header h1 { font-size: 1.35rem; margin: 0; }
 .badge { padding: .15rem .55rem; border-radius: 999px; font-weight: 600; font-size: .85rem; border: 1px solid currentColor; }
 .badge.online { color: var(--ok); }
 .badge.offline { color: var(--bad); }
+.badge.alert-normal { color: var(--ok); }
+.badge.alert-arming, .badge.alert-disarming { color: var(--warn); }
+.badge.alert-armed { color: var(--bad); }
 main { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
 section { border: 1px solid var(--muted); border-radius: 6px; padding: .75rem 1rem; }
 section h2 { margin: 0 0 .5rem; font-size: 1rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
@@ -29,6 +32,9 @@ th { color: var(--muted); font-weight: 600; }
 .clock { font-size: 2rem; font-variant-numeric: tabular-nums; margin-bottom: .5rem; }
 .clock small { font-size: .9rem; color: var(--muted); margin-left: .5rem; }
 .gauge { display: grid; grid-template-columns: 6rem 1fr max-content; gap: .5rem; align-items: center; margin: .25rem 0; }
+.alert-header { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.hysteresis { margin: .4rem 0 .6rem; }
+.hysteresis-label { font-size: .85rem; color: var(--warn); margin-bottom: .2rem; font-weight: 600; }
 progress { width: 100%; height: .8rem; }
 .error { color: var(--bad); font-size: .85rem; }
 </style>
@@ -45,6 +51,10 @@ progress { width: 100%; height: .8rem; }
     <dl id="application-fields"></dl>
   </section>
   <section><h2>Meter readings</h2><div id="meters">Waiting for the first sample…</div></section>
+  <section id="alerting">
+    <h2>Alerting</h2>
+    <div id="alerting-panel">Waiting for alerting status…</div>
+  </section>
   <section id="threads">
     <h2>Threads</h2>
     <table>

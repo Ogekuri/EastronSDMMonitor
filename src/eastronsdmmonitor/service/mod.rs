@@ -15,20 +15,26 @@
 //!          - `pid_file`: exclusive PID file guard.
 //!          - `syslog`: `syslog(3)` logger.
 //!          - `http`: blocking HTTP/1.1 server used by both servers.
-//!          - `capture`: `data-capture-monitoring` slot; sessions, schedule, and REST projection.
-//!          - `meter`: RTU request/reply transactions and the collected quantity table.
+//!          - `bus`: shared per-endpoint TCP-to-RS485 Modbus RTU session manager.
+//!          - `capture`: `data-capture-monitoring` slot; shared-bus schedule and REST projection.
+//!          - `meter`: RTU request/reply transactions (FC04 reads and FC05 coil writes) and quantity table.
 //!          - `history`: retained readings, retention window, and shard checkpoints.
+//!          - `alerting`: `alerting` slot; four-state hysteresis FSM, Pushover, and RS-485 physical alarm.
+//!          - `pushover`: blocking Pushover HTTPS notification client.
 //!          - `web_app`: `http-server` slot serving the status application.
 //!          - `rest_api`: `rest-api` slot serving `/api/status`.
 //!          - `system_metrics`: `/proc` sampler of CPU, load, and memory.
-//! @satisfies DES-111 PRJ-010
+//! @satisfies DES-111 DES-126 DES-127 PRJ-010 PRJ-014
 
+pub mod alerting;
+pub mod bus;
 pub mod capture;
 pub mod history;
 pub mod http;
 pub mod lifecycle;
 pub mod meter;
 pub mod pid_file;
+pub mod pushover;
 pub mod rest_api;
 #[cfg(unix)]
 pub mod signal_hub;

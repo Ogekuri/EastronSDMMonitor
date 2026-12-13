@@ -231,6 +231,7 @@ fn test_capture_schema_defaults_match_srs() {
             "poll-seconds": "5",
             "save-seconds": "300",
             "retention-months": "12",
+            "data-dir": "~/.cache/eastronsdmmonitor",
         })
     );
     let section = config::section("capture").expect("capture section");
@@ -241,7 +242,8 @@ fn test_capture_schema_defaults_match_srs() {
             "devices",
             "poll-seconds",
             "save-seconds",
-            "retention-months"
+            "retention-months",
+            "data-dir",
         ]
     );
 }
@@ -566,7 +568,7 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 4\n"), "{stdout}");
+    assert!(stdout.contains("# pass 6\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
 }

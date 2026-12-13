@@ -458,11 +458,44 @@ const GOLDEN_PRINT: &str = r#"Application_Configuration - Current configuration
 │       ├─────┼───────┤
 │       │ [ ] │ "yes" │
 │       ╰─────┴───────╯
-└── capture - [Path: capture] Meter acquisition and history.
-    ├── devices = "" (default)
-    ├── poll-seconds = "5" (default)
-    ├── save-seconds = "300" (default)
-    └── retention-months = "12" (default)
+├── capture - [Path: capture] Meter acquisition and history.
+│   ├── devices = "" (default)
+│   ├── poll-seconds = "5" (default)
+│   ├── save-seconds = "300" (default)
+│   ├── retention-months = "12" (default)
+│   └── data-dir = "~/.cache/eastronsdmmonitor" (default)
+├── alerting - [Path: alerting] Power threshold alerting, Pushover notifications, and RS-485 physical alarm.
+│   ├── check-seconds = "15" (default)
+│   ├── threshold-watts = "4200" (default)
+│   ├── hysteresis-seconds = "60" (default)
+│   ├── pushover-token = "" (default)
+│   ├── pushover-user = "" (default)
+│   ├── pushover-priority = "1" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [ ] │ "-2"  │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "-1"  │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "0"   │
+│   │   ├─────┼───────┤
+│   │   │ [*] │ "1"   │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "2"   │
+│   │   ╰─────┴───────╯
+│   ├── alarm-device = "" (default)
+│   └── alarm-coil = "0" (default)
+└── logging - [Path: logging] Configurable syslog diagnostic debugging.
+    ├── debug = "no" (default)
+    │   ╭─────┬───────╮
+    │   │ Sel │ Value │
+    │   ╞═════╪═══════╡
+    │   │ [*] │ "no"  │
+    │   ├─────┼───────┤
+    │   │ [ ] │ "yes" │
+    │   ╰─────┴───────╯
+    └── debug-sections = "all" (default)
 "#;
 
 /// @brief Golden `--info` whole-tree output (TST-008).
@@ -481,21 +514,82 @@ const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema an
 │       ├───────┼─────────┼─────────┤
 │       │ yes   │         │ -       │
 │       ╰───────┴─────────┴─────────╯
-└── capture - [Path: capture] Meter acquisition and history.
-    Full overwrite : --set capture '{"devices":"","poll-seconds":"5","save-seconds":"300","retention-months":"12"}'
-    Reset block : --unset capture
-    ├── devices - [Meters: comma-separated IP:port/unit entries] Meter addresses and unit numbers.
-    │   Default : "" (restored via: --unset capture:devices)
-    │   Set cmd : --set capture:devices 127.0.0.1:1470/1
-    ├── poll-seconds - [Positive integer: 1..65535] Acquisition period in seconds.
-    │   Default : "5" (restored via: --unset capture:poll-seconds)
-    │   Set cmd : --set capture:poll-seconds 5
-    ├── save-seconds - [Positive integer: 1..65535] History checkpoint period in seconds.
-    │   Default : "300" (restored via: --unset capture:save-seconds)
-    │   Set cmd : --set capture:save-seconds 300
-    └── retention-months - [Positive integer: 1..65535] Rolling UTC calendar months.
-        Default : "12" (restored via: --unset capture:retention-months)
-        Set cmd : --set capture:retention-months 12
+├── capture - [Path: capture] Meter acquisition and history.
+│   Full overwrite : --set capture '{"devices":"","poll-seconds":"5","save-seconds":"300","retention-months":"12","data-dir":"~/.cache/eastronsdmmonitor"}'
+│   Reset block : --unset capture
+│   ├── devices - [Meters: comma-separated IP:port/unit entries] Meter addresses and unit numbers.
+│   │   Default : "" (restored via: --unset capture:devices)
+│   │   Set cmd : --set capture:devices 127.0.0.1:1470/1
+│   ├── poll-seconds - [Positive integer: 1..65535] Acquisition period in seconds.
+│   │   Default : "5" (restored via: --unset capture:poll-seconds)
+│   │   Set cmd : --set capture:poll-seconds 5
+│   ├── save-seconds - [Positive integer: 1..65535] History checkpoint period in seconds.
+│   │   Default : "300" (restored via: --unset capture:save-seconds)
+│   │   Set cmd : --set capture:save-seconds 300
+│   ├── retention-months - [Positive integer: 1..65535] Rolling UTC calendar months.
+│   │   Default : "12" (restored via: --unset capture:retention-months)
+│   │   Set cmd : --set capture:retention-months 12
+│   └── data-dir - [Directory path: absolute path or ~/...] History database directory path.
+│       Default : "~/.cache/eastronsdmmonitor" (restored via: --unset capture:data-dir)
+│       Set cmd : --set capture:data-dir ~/.cache/eastronsdmmonitor
+├── alerting - [Path: alerting] Power threshold alerting, Pushover notifications, and RS-485 physical alarm.
+│   Full overwrite : --set alerting '{"check-seconds":"15","threshold-watts":"4200","hysteresis-seconds":"60","pushover-token":"","pushover-user":"","pushover-priority":"1","alarm-device":"","alarm-coil":"0"}'
+│   Reset block : --unset alerting
+│   ├── check-seconds - [Positive integer: 1..65535] Power evaluation interval in seconds.
+│   │   Default : "15" (restored via: --unset alerting:check-seconds)
+│   │   Set cmd : --set alerting:check-seconds 15
+│   ├── threshold-watts - [Positive integer: 1..65535] Combined active power alarm threshold in Watts.
+│   │   Default : "4200" (restored via: --unset alerting:threshold-watts)
+│   │   Set cmd : --set alerting:threshold-watts 4200
+│   ├── hysteresis-seconds - [Non-negative integer: 0..65535] Continuous duration required to arm or disarm the alarm in seconds.
+│   │   Default : "60" (restored via: --unset alerting:hysteresis-seconds)
+│   │   Set cmd : --set alerting:hysteresis-seconds 60
+│   ├── pushover-token - [Optional token: non-whitespace string or empty] Pushover application API token (empty disables Pushover).
+│   │   Default : "" (restored via: --unset alerting:pushover-token)
+│   │   Set cmd : --set alerting:pushover-token example-token
+│   ├── pushover-user - [Optional token: non-whitespace string or empty] Pushover recipient user key (empty disables Pushover).
+│   │   Default : "" (restored via: --unset alerting:pushover-user)
+│   │   Set cmd : --set alerting:pushover-user example-token
+│   ├── pushover-priority - [Selection: 5 allowed values] Pushover notification priority (-2 lowest to 2 emergency).
+│   │   Default : "1" (restored via: --unset alerting:pushover-priority)
+│   │   Set cmd : --set alerting:pushover-priority 1
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ -2    │         │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ -1    │         │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ 0     │         │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ 1     │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ 2     │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── alarm-device - [Device: IP:port/unit or empty] Physical RS-485 alarm gateway and Modbus unit (IP:port/unit, empty disables).
+│   │   Default : "" (restored via: --unset alerting:alarm-device)
+│   │   Set cmd : --set alerting:alarm-device 127.0.0.1:1470/5
+│   └── alarm-coil - [Non-negative integer: 0..65535] Modbus coil address controlled on the physical alarm device.
+│       Default : "0" (restored via: --unset alerting:alarm-coil)
+│       Set cmd : --set alerting:alarm-coil 0
+└── logging - [Path: logging] Configurable syslog diagnostic debugging.
+    Full overwrite : --set logging '{"debug":"no","debug-sections":"all"}'
+    Reset block : --unset logging
+    ├── debug - [Selection: 2 allowed values] Enable LOG_DEBUG diagnostic logging to syslog.
+    │   Default : "no" (restored via: --unset logging:debug)
+    │   Set cmd : --set logging:debug no
+    │   Allowed Values:
+    │   ╭───────┬─────────┬─────────╮
+    │   │ Value │ Default │ Meaning │
+    │   ╞═══════╪═════════╪═════════╡
+    │   │ no    │ default │ -       │
+    │   ├───────┼─────────┼─────────┤
+    │   │ yes   │         │ -       │
+    │   ╰───────┴─────────┴─────────╯
+    └── debug-sections - [Debug sections: all or comma-separated section names] Enabled debug sections (all or comma-separated lifecycle,http,rest,capture,modbus,history,alerting,pushover,config).
+        Default : "all" (restored via: --unset logging:debug-sections)
+        Set cmd : --set logging:debug-sections all
 "#;
 
 /// @brief Golden `--print` output rooted at the `version_check` section (REQ-019).
@@ -1643,57 +1737,74 @@ fn test_print_and_info_tables_follow_glyph_contract() {
     for args in ["--print", "--info"] {
         let outcome = run(&[args], &mut runtime);
         assert_eq!(outcome.code, 0);
-        // @brief Remove the root sibling marker before measuring table indentation.
-        let normalized = outcome.stdout.lines().map(|line| line.strip_prefix("│   ").map(|rest| format!("    {rest}")).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>();
-        let lines: Vec<&str> = normalized.iter().map(String::as_str).collect();
-        let kinds: Vec<Option<bool>> = lines.iter().map(|line| table_line_kind(line)).collect();
-        let first = kinds.iter().position(|kind| kind.is_some()).unwrap();
-        let last = kinds.iter().rposition(|kind| kind.is_some()).unwrap();
-        let table = &lines[first..=last];
-        assert_eq!(table.len(), 7, "{args}");
-        assert!(kinds[..first].iter().all(Option::is_none));
-        assert!(kinds[last + 1..].iter().all(Option::is_none));
-        let width = config_render::display_width(table[0].trim_start_matches(' '));
-        for (index, line) in table.iter().enumerate() {
-            let trimmed = line.trim_start_matches(' ');
-            assert_eq!(
-                config_render::display_width(trimmed),
-                width,
-                "misaligned: {line}"
+        // @brief Strip tree continuation segments (`│   ` / `    `) to isolate every table block.
+        let stripped: Vec<String> = outcome
+            .stdout
+            .lines()
+            .map(|line| {
+                let mut rest = line;
+                loop {
+                    if let Some(next) = rest.strip_prefix("│   ") {
+                        rest = next;
+                    } else if let Some(next) = rest.strip_prefix("    ") {
+                        rest = next;
+                    } else {
+                        break;
+                    }
+                }
+                rest.to_owned()
+            })
+            .collect();
+        let mut tables: Vec<Vec<&str>> = Vec::new();
+        let mut current: Vec<&str> = Vec::new();
+        for line in &stripped {
+            if table_line_kind(line).is_some() {
+                current.push(line.as_str());
+            } else if !current.is_empty() {
+                tables.push(std::mem::take(&mut current));
+            }
+        }
+        if !current.is_empty() {
+            tables.push(current);
+        }
+        assert_eq!(tables.len(), 3, "{args}: expected three Selection tables");
+        for table in tables {
+            assert!(table.len() >= 5 && table.len() % 2 == 1, "{args}: {table:?}");
+            let width = config_render::display_width(table[0]);
+            for (index, line) in table.iter().enumerate() {
+                assert_eq!(
+                    config_render::display_width(line),
+                    width,
+                    "misaligned: {line}"
+                );
+                for forbidden in [
+                    "┌", "┐", "└", "┘", "━", "╔", "╗", "╚", "╝", "╠", "╣", "╦", "╩", "╬", "\u{1b}",
+                ] {
+                    assert!(
+                        !line.contains(forbidden),
+                        "forbidden glyph {forbidden} in {line}"
+                    );
+                }
+                let expected_border = index % 2 == 0;
+                assert_eq!(table_line_kind(line), Some(expected_border), "{line}");
+            }
+            assert!(table[0].starts_with('╭') && table[0].ends_with('╮'), "{}", table[0]);
+            assert!(table[1].starts_with("│ ") && table[1].ends_with(" │"));
+            assert!(
+                table[2].starts_with('╞')
+                    && table[2].contains('═')
+                    && table[2].contains('╪')
+                    && table[2].ends_with('╡')
             );
-            for forbidden in [
-                "┌", "┐", "└", "┘", "━", "╔", "╗", "╚", "╝", "╠", "╣", "╦", "╩", "╬", "\u{1b}",
-            ] {
+            for separator in table.iter().skip(4).step_by(2).take((table.len() - 5) / 2) {
                 assert!(
-                    !line.contains(forbidden),
-                    "forbidden glyph {forbidden} in {line}"
+                    separator.starts_with('├') && separator.contains('┼') && separator.ends_with('┤'),
+                    "{separator}"
                 );
             }
-            assert!(
-                kinds[first + index] == Some(index != 1 && index != 3 && index != 5),
-                "{line}"
-            );
+            let bottom = table.last().unwrap();
+            assert!(bottom.starts_with('╰') && bottom.contains('┴') && bottom.ends_with('╯'), "{bottom}");
         }
-        assert!(
-            table[0].starts_with("        ╭") && table[0].ends_with('╮'),
-            "{}",
-            table[0]
-        );
-        assert!(table[1].starts_with("        │ ") && table[1].ends_with(" │"));
-        assert!(
-            table[2].starts_with("        ╞")
-                && table[2].contains('═')
-                && table[2].contains('╪')
-                && table[2].ends_with('╡')
-        );
-        assert!(table[3].starts_with("        │ "));
-        assert!(
-            table[4].starts_with("        ├") && table[4].contains('┼') && table[4].ends_with('┤')
-        );
-        assert!(table[5].starts_with("        │ "));
-        assert!(
-            table[6].starts_with("        ╰") && table[6].contains('┴') && table[6].ends_with('╯')
-        );
     }
     let single = config_render::format_table(&["H"], &[vec!["a".to_owned()]]);
     assert_eq!(single, ["╭───╮", "│ H │", "╞═══╡", "│ a │", "╰───╯"]);
@@ -1772,8 +1883,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
     write_config(&home, r#"{"version_check":{"disable-version-check":"no"}}"#);
     let before = fs::read_to_string(config_file(&home)).unwrap();
     let cases: [(&[&str], &str); 15] = [
-        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, capture\n"),
-        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, capture\n"),
+        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, capture, alerting, logging\n"),
+        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, capture, alerting, logging\n"),
         (&["--get", "version_check:nope"], "Error: unknown parameter 'nope' in section version_check; valid parameters: disable-version-check\n"),
         (&["--get", "version_check:disable-version-check:extra"], "Error: invalid configuration path 'version_check:disable-version-check:extra': the schema defines at most Section:Parameter; array, map, and index tokens are not part of this schema\n"),
         (&["--get", ""], "Error: configuration path must not be empty\n"),
@@ -1784,7 +1895,7 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         (&["--set", "version_check:disable-version-check"], "Error: --set expects exactly 2 operand(s); usage examples: '--set version_check:disable-version-check no' or '--set version_check {\"disable-version-check\":\"no\"}'\n"),
         (&["--set", "version_check", "nope"], "Error: value for section version_check is not valid JSON: "),
         (&["--set", "version_check", "{\"disable-version-check\":\"maybe\"}"], "Error: invalid value for version_check:disable-version-check: \"maybe\"; allowed values: no, yes\n"),
-        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, capture\n"),
+        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, capture, alerting, logging\n"),
         (&["--print-raw", "extra"], "Error: --print-raw expects exactly 0 operand(s); usage examples: '--print-raw' or '--print-raw version_check'\n"),
         (&["--info", "x", "y"], "Error: --info expects 0 or 1 operand(s); usage examples: '--info' or '--info version_check'\n"),
     ];
@@ -1805,8 +1916,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), before);
     }
     for (args, diagnostic) in [
-        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, capture"),
-        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, capture"),
+        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, capture, alerting, logging"),
+        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, capture, alerting, logging"),
         (&["--info", "version_check:nope"][..], "Error: unknown parameter 'nope' in section version_check"),
         (&["--print", ""][..], "Error: configuration path must not be empty"),
     ] {
@@ -1833,6 +1944,7 @@ fn test_capture_parameters_config_cli_round_trip() {
         ("capture:poll-seconds", "\"5\"\n"),
         ("capture:save-seconds", "\"300\"\n"),
         ("capture:retention-months", "\"12\"\n"),
+        ("capture:data-dir", "\"~/.cache/eastronsdmmonitor\"\n"),
     ] {
         let outcome = run(&["--get", path], &mut gated_runtime(&home));
         assert_eq!(

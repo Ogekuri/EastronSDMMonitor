@@ -1,14 +1,16 @@
 //! @file meter.rs
-//! @brief Read-only Modbus RTU input-register transactions carried unchanged by a TCP stream.
-//! @details Implements the client side of the RTU framing over a byte stream (function `0x04`,
-//!          two registers per transaction): request assembly, CRC-16/MODBUS computation,
-//!          deadline-bounded reception of fragmented replies, and the validation chain
-//!          unit -> function -> byte count -> CRC16 -> finite binary32 (REQ-089, REQ-090).
-//!          No Modbus TCP MBAP header is added or expected: the gateway forwards the RTU
-//!          frame verbatim. The transaction table `METRICS` lists every collected quantity with
-//!          its register address, display name, unit, display multiplier, and additive flag
-//!          (REQ-091). Complexity: O(bytes) per transaction.
-//! @satisfies REQ-089 REQ-090 REQ-091
+//! @brief Modbus RTU input-register read and single-coil write transactions carried unchanged by a TCP stream.
+//! @details Implements the client side of the RTU framing over a byte stream:
+//!          function `0x04` (two input registers per meter quantity) and
+//!          function `0x05` (Write Single Coil for physical RS-485 alarm control),
+//!          with request assembly, CRC-16/MODBUS computation, deadline-bounded
+//!          reception of fragmented replies, and strict reply validation
+//!          (REQ-089, REQ-090, REQ-107, REQ-108). No Modbus TCP MBAP header is
+//!          added or expected: the gateway forwards the RTU frame verbatim. The
+//!          transaction table `METRICS` lists every collected quantity with its
+//!          register address, display name, unit, display multiplier, and
+//!          additive flag (REQ-091). Complexity: O(bytes) per transaction.
+//! @satisfies REQ-089 REQ-090 REQ-091 REQ-107 REQ-108
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -137,4 +139,86 @@ pub fn read_metric(stream: &mut TcpStream, unit: u8, register: u16) -> io::Resul
     }
     let value = f32::from_be_bytes([reply[3], reply[4], reply[5], reply[6]]);
     Ok((size == 9 && value.is_finite()).then_some(value))
+}
+
+/// @brief Modbus RTU coil ON payload (`0xFF00`) for function `0x05` (REQ-107).
+pub const COIL_ON: u16 = 0xff00;
+
+/// @brief Modbus RTU coil OFF payload (`0x0000`) for function `0x05` (REQ-108).
+pub const COIL_OFF: u16 = 0x0000;
+
+/// @brief Format raw RTU frame bytes as uppercase space-separated hexadecimal octets.
+/// @details Used for diagnostic tracing under `DebugSection::Modbus` (REQ-112).
+///          Complexity: O(bytes length).
+/// @param bytes Frame bytes to format.
+/// @return Uppercase hex representation, for example `05 05 00 00 FF 00 8D B2`.
+pub fn format_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02X}"))
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+/// @brief Write a single Modbus RTU coil (function `0x05`) on one RS-485 unit.
+/// @details Sends `[unit, 0x05, coil_hi, coil_lo, value_hi, value_lo, crc_lo, crc_hi]`
+///          where `value` is `0xFF00` when `active` is `true` and `0x0000` otherwise
+///          (REQ-107, REQ-108). Reads the reply within `TRANSACTION_TIMEOUT`, validates
+///          unit, function (`0x05` echo or `0x85` exception), CRC-16/MODBUS checksum,
+///          and exact echoed coil address and value. Any framing, checksum, echo, or
+///          exception mismatch returns `Err(InvalidData)` so the shared bus drops and
+///          re-establishes the TCP session (REQ-089). Complexity: O(1) per transaction.
+/// @param stream Persistent TCP session carrying the RS-485 bus.
+/// @param unit Modbus slave address of the physical alarm device (1..=247).
+/// @param coil Zero-based Modbus coil address.
+/// @param active `true` to energize (`0xFF00`), `false` to de-energize (`0x0000`).
+/// @return `Ok(())` when the device echoed the exact write frame with a valid CRC16.
+/// @exception io::Error `TimedOut` at deadline, `UnexpectedEof` on close, or `InvalidData`
+///            on header, echo, exception, or CRC16 failure.
+/// @satisfies REQ-089 REQ-107 REQ-108
+pub fn write_single_coil(
+    stream: &mut TcpStream,
+    unit: u8,
+    coil: u16,
+    active: bool,
+) -> io::Result<()> {
+    let deadline = Instant::now() + TRANSACTION_TIMEOUT;
+    let [coil_hi, coil_lo] = coil.to_be_bytes();
+    let [val_hi, val_lo] = if active { COIL_ON } else { COIL_OFF }.to_be_bytes();
+    let mut request = [unit, 5, coil_hi, coil_lo, val_hi, val_lo, 0, 0];
+    let checksum = crc(&request[..6]).to_le_bytes();
+    request[6..].copy_from_slice(&checksum);
+    stream.write_all(&request)?;
+    let mut reply = [0_u8; 8];
+    receive(stream, &mut reply[..3], deadline)?;
+    let size = match (reply[0] == unit, reply[1]) {
+        (true, 5) => 8,
+        (true, 0x85) => 5,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected RTU coil header",
+            ))
+        }
+    };
+    receive(stream, &mut reply[3..size], deadline)?;
+    if crc(&reply[..size]) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid RTU checksum",
+        ));
+    }
+    if size == 5 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("modbus coil exception code {}", reply[2]),
+        ));
+    }
+    if reply[..6] != request[..6] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected RTU coil echo",
+        ));
+    }
+    Ok(())
 }

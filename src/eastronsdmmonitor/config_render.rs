@@ -462,10 +462,11 @@ pub fn build_info_parameter(section: &SectionSpec, param: &ParamSpec) -> ConfigN
         ),
         format!(
             "Set cmd : --set {canonical_path} {}",
-            if param.type_label == "Meters" {
-                "127.0.0.1:1470/1"
-            } else {
-                param.default
+            match param.type_label {
+                "Meters" => "127.0.0.1:1470/1",
+                "Device" => "127.0.0.1:1470/5",
+                "Optional token" => "example-token",
+                _ => param.default,
             }
         ),
     ];

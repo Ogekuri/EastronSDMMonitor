@@ -26,7 +26,7 @@
 //!          connection plus O(request head size) on its connection thread.
 //! @satisfies DES-114 DES-115 DES-116 REQ-070 REQ-076
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
@@ -311,6 +311,7 @@ fn handle_connection(
     handler: &dyn Handler,
     cross_origin: bool,
 ) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
     let deadline = Instant::now() + CONNECTION_TIMEOUT;
     let mut reader = BufReader::new(&stream);
@@ -356,8 +357,9 @@ fn read_request_head(
             return Ok(None);
         }
         stream.set_read_timeout(Some(remaining))?;
+        let budget = (MAX_REQUEST_HEAD_BYTES - head.len() + 1) as u64;
         let mut line = Vec::new();
-        let count = match reader.read_until(b'\n', &mut line) {
+        let count = match reader.by_ref().take(budget).read_until(b'\n', &mut line) {
             Ok(count) => count,
             Err(error)
                 if matches!(

@@ -835,7 +835,7 @@ fn assert_status_document_shape(status: &Value, pid: u32, http_state: &str) {
         ids,
         ["http-server", "rest-api", "data-capture-monitoring", "alerting"]
     );
-    assert_eq!(states, [http_state, http_state, http_state, "reserved"]);
+    assert_eq!(states, [http_state, http_state, http_state, http_state]);
     for thread in threads {
         for member in ["id", "name", "state", "since", "requests", "detail"] {
             assert!(thread.get(member).is_some(), "thread.{member} absent");
@@ -1048,16 +1048,95 @@ fn test_capture_two_meters_and_restore() {
     assert_eq!(view["totals"]["Imported active energy"], 3750.0);
     assert!(view["totals"].get("Voltage").is_none());
     server.join().unwrap();
-    let dir = sandbox.home().join(".local/share/eastronsdmmonitor/history");
+    let dir = sandbox.home().join(".cache/eastronsdmmonitor");
+    let has_shard = |path: &Path| {
+        fs::read_dir(path).is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry.path().extension().and_then(|ext| ext.to_str()) == Some("v1")
+            })
+        })
+    };
     let deadline = Instant::now() + READY_TIMEOUT;
-    while !dir.exists() && Instant::now() < deadline { thread::sleep(POLL_INTERVAL); }
-    assert!(dir.exists(), "periodic save before shutdown");
+    while !has_shard(&dir) && Instant::now() < deadline { thread::sleep(POLL_INTERVAL); }
+    assert!(has_shard(&dir), "periodic save before shutdown under ~/.cache/eastronsdmmonitor");
     service.send_signal(SIGTERM);
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
     let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
     service.wait_ready();
     let restored = service.wait_status(|s| s["application"]["meters"]["devices"][0]["error"].is_string());
     assert_eq!(restored["application"]["meters"]["totals"], view["totals"]);
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
+/// @brief TST-064, TST-065 (REQ-109, REQ-111, REQ-112): REST `/api/status` exposes
+///        `application.alerting` with all configured fields, redacts Pushover credentials in
+///        `application.configuration`, and reloads alerting and debug settings on `SIGHUP`.
+/// @details expected_output = `pushover-token` and `pushover-user` equal `"***"` in
+///          `application.configuration`; `application.alerting.pushover.configured == true`,
+///          `state == "normal"`, `threads[3].state == "running"`; after `SIGHUP`, updated
+///          `threshold-watts` and `logging:debug` appear in `/api/status`; expected_exception = none.
+/// @satisfies REQ-109 REQ-111 REQ-112 TST-064 TST-065
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_rest_exposes_alerting_and_redacts_pushover_secrets() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("alerting-rest");
+    let mut cfg: Value = serde_json::from_str(VERSION_CHECK_DISABLED).unwrap();
+    cfg["alerting"] = serde_json::json!({
+        "check-seconds": "15",
+        "threshold-watts": "4200",
+        "hysteresis-seconds": "60",
+        "pushover-token": "secret-app-token",
+        "pushover-user": "secret-user-key",
+        "pushover-priority": "1",
+        "alarm-device": "127.0.0.1:19999/5",
+        "alarm-coil": "0"
+    });
+    cfg["logging"] = serde_json::json!({
+        "debug": "yes",
+        "debug-sections": "alerting,modbus"
+    });
+    write_config(sandbox.home(), &cfg.to_string());
+
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+    let status = service.wait_status(|s| s["application"]["alerting"].is_object());
+    assert_status_document_shape(&status, service.pid(), "running");
+    assert_eq!(
+        status["application"]["configuration"]["alerting"]["pushover-token"],
+        "***"
+    );
+    assert_eq!(
+        status["application"]["configuration"]["alerting"]["pushover-user"],
+        "***"
+    );
+    assert_eq!(status["application"]["configuration"]["logging"]["debug"], "yes");
+    assert_eq!(status["application"]["alerting"]["state"], "normal");
+    assert_eq!(status["application"]["alerting"]["threshold_watts"], 4200);
+    assert_eq!(status["application"]["alerting"]["pushover"]["configured"], true);
+    assert_eq!(status["application"]["alerting"]["physical_alarm"]["configured"], true);
+    assert_eq!(
+        status["application"]["alerting"]["physical_alarm"]["device"],
+        "127.0.0.1:19999/5"
+    );
+
+    cfg["alerting"]["threshold-watts"] = serde_json::json!("3800");
+    cfg["logging"]["debug"] = serde_json::json!("no");
+    write_config(sandbox.home(), &cfg.to_string());
+    service.send_signal(SIGHUP);
+    let updated = service.wait_status(|s| {
+        s["application"]["reloads"] == 1
+            && s["application"]["alerting"]["threshold_watts"] == 3800
+            && s["application"]["configuration"]["logging"]["debug"] == "no"
+    });
+    assert_eq!(
+        updated["application"]["configuration"]["alerting"]["pushover-token"],
+        "***"
+    );
     service.send_signal(SIGTERM);
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
 }

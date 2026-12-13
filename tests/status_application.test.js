@@ -167,7 +167,7 @@ function settled() {
  * @param meters Value of `application.meters`.
  * @return Complete `/api/status` document.
  */
-function statusWith(meters) {
+function statusWith(meters, alerting = null) {
   return {
     application: {
       name: "eastronsdmmonitor",
@@ -180,6 +180,7 @@ function statusWith(meters) {
       soft_restarts: 0,
       configuration: {},
       meters,
+      alerting,
     },
     threads: [],
     time: { utc: SAMPLE_ISO, epoch: SAMPLE_EPOCH },
@@ -287,5 +288,155 @@ test("a failed poll marks the connection offline and keeps the last cached rende
   assert.deepEqual(app.panel.children[2].children[1].pairs, [
     ["Active power", "1500.5 W"],
     ["Current", "7.25 A"],
+  ]);
+});
+
+test("alerting panel renders configured settings and intermediate arming and disarming hysteresis states", async () => {
+  const arming = {
+    state: "arming",
+    power_watts: 4500,
+    threshold_watts: 4200,
+    check_seconds: 15,
+    hysteresis_seconds: 60,
+    hysteresis_elapsed_seconds: 30,
+    hysteresis_remaining_seconds: 30,
+    armed_since: null,
+    armed_duration_seconds: 0,
+    last_check_at: SAMPLE_ISO,
+    last_transition_at: SAMPLE_ISO,
+    pushover: {
+      configured: true,
+      priority: 1,
+      last_sent_at: null,
+      last_event: null,
+      last_error: null,
+    },
+    physical_alarm: {
+      configured: true,
+      device: "192.0.2.11:1470/5",
+      coil: 0,
+      active: false,
+      last_error: null,
+    },
+  };
+  const armed = {
+    ...arming,
+    state: "armed",
+    hysteresis_elapsed_seconds: 0,
+    hysteresis_remaining_seconds: 0,
+    armed_since: SAMPLE_ISO,
+    armed_duration_seconds: 95,
+    pushover: {
+      configured: true,
+      priority: 1,
+      last_sent_at: SAMPLE_ISO,
+      last_event: "armed",
+      last_error: null,
+    },
+    physical_alarm: {
+      ...arming.physical_alarm,
+      active: true,
+    },
+  };
+  const disarming = {
+    ...armed,
+    state: "disarming",
+    power_watts: 2100,
+    hysteresis_elapsed_seconds: 15,
+    hysteresis_remaining_seconds: 45,
+  };
+  const app = loadApplication([
+    statusWith(TWO_METERS, arming),
+    statusWith(TWO_METERS, armed),
+    statusWith(TWO_METERS, disarming),
+  ]);
+  await settled();
+  const alertingPanel = app.document.getElementById("alerting-panel");
+  assert.equal(alertingPanel.children[0].children[0].className, "badge alert-arming");
+  assert.equal(alertingPanel.children[0].children[0].textContent, "Arming (hysteresis)");
+  assert.equal(alertingPanel.children[1].className, "hysteresis");
+  assert.equal(
+    alertingPanel.children[1].children[0].textContent,
+    "Hysteresis arming: 30 s / 60 s (30 s remaining)",
+  );
+  assert.equal(alertingPanel.children[1].children[1].value, 30);
+  assert.equal(alertingPanel.children[1].children[1].max, 60);
+  assert.deepEqual(alertingPanel.children[2].pairs, [
+    ["Power / Threshold", "4500 W / 4200 W"],
+    ["Check interval", "15 s"],
+    ["Hysteresis window", "60 s"],
+    ["Armed since (UTC)", "—"],
+    ["Last evaluation (UTC)", SAMPLE_ISO],
+    ["Pushover", "Configured (priority 1)"],
+    ["Physical RS-485 alarm", "192.0.2.11:1470/5 (coil 0) — INACTIVE"],
+  ]);
+
+  await app.intervals[0].callback();
+  assert.equal(alertingPanel.children[0].children[0].className, "badge alert-armed");
+  assert.equal(alertingPanel.children[0].children[0].textContent, "Alarm Armed");
+  assert.equal(alertingPanel.children[0].children[1].textContent, "active 0:01:35");
+  assert.equal(alertingPanel.children.length, 2, "no hysteresis bar while solidly armed");
+  assert.deepEqual(alertingPanel.children[1].pairs[5], [
+    "Pushover",
+    `Configured (priority 1) — last armed at ${SAMPLE_ISO}`,
+  ]);
+  assert.deepEqual(alertingPanel.children[1].pairs[6], [
+    "Physical RS-485 alarm",
+    "192.0.2.11:1470/5 (coil 0) — ACTIVE",
+  ]);
+
+  await app.intervals[0].callback();
+  assert.equal(alertingPanel.children[0].children[0].className, "badge alert-disarming");
+  assert.equal(alertingPanel.children[0].children[0].textContent, "Disarming (hysteresis)");
+  assert.equal(
+    alertingPanel.children[1].children[0].textContent,
+    "Hysteresis disarming: 15 s / 60 s (45 s remaining)",
+  );
+  assert.equal(alertingPanel.children[1].children[1].value, 15);
+});
+
+test("alerting panel renders normal state and unconfigured notification placeholders", async () => {
+  const normal = {
+    state: "normal",
+    power_watts: null,
+    threshold_watts: 4200,
+    check_seconds: 15,
+    hysteresis_seconds: 60,
+    hysteresis_elapsed_seconds: 0,
+    hysteresis_remaining_seconds: 0,
+    armed_since: null,
+    armed_duration_seconds: 0,
+    last_check_at: null,
+    last_transition_at: null,
+    pushover: {
+      configured: false,
+      priority: 1,
+      last_sent_at: null,
+      last_event: null,
+      last_error: null,
+    },
+    physical_alarm: {
+      configured: false,
+      device: "",
+      coil: 0,
+      active: false,
+      last_error: null,
+    },
+  };
+  const app = loadApplication([statusWith(null, null), statusWith(null, normal)]);
+  await settled();
+  const alertingPanel = app.document.getElementById("alerting-panel");
+  assert.equal(alertingPanel.textContent, "Waiting for alerting status…");
+  await app.intervals[0].callback();
+  assert.equal(alertingPanel.children[0].children[0].className, "badge alert-normal");
+  assert.equal(alertingPanel.children[0].children[0].textContent, "Normal");
+  assert.deepEqual(alertingPanel.children[1].pairs, [
+    ["Power / Threshold", "— / 4200 W"],
+    ["Check interval", "15 s"],
+    ["Hysteresis window", "60 s"],
+    ["Armed since (UTC)", "—"],
+    ["Last evaluation (UTC)", "—"],
+    ["Pushover", "Not configured"],
+    ["Physical RS-485 alarm", "Not configured"],
   ]);
 });

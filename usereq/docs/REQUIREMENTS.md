@@ -20,7 +20,7 @@ Project `eastronsdmmonitor`: a Rust CLI application published on crates.io (`htt
 
 Interface: text-only CLI in English; no GUI functionality is requested for the CLI (the PRJ-013 status application is a served web page). Functional areas: management commands (`--help`, `--ver`, `--version`, `--upgrade`, `--uninstall`, with the `--dev` and `--develop` source modifiers and the `--force` modifier of `--upgrade`) independent from core logic; automatic online new-version check against crates.io throttled by an idle-time JSON cache; `--ver` dual-source report covering crates.io and GitHub; colored console notifications. Configurability: version-check parameters (endpoint, timeout, and idle-delays) remain hardcoded constants and stay unexposed (CTN-008); the automatic online check itself is switchable through the schema parameter `version_check:disable-version-check` (REQ-042..REQ-045); the cache location derives from the `$HOME` environment variable; notification colors are hardcoded in the embedded internal color JSON of the dedicated module `colors.rs` (REQ-040); a JSON configuration CLI (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) persists schema state at `$HOME/.config/eastronsdmmonitor/config.json`. No application project-local configuration layer exists. Performance constraints: HTTPS timeout of 2 seconds; cache gating avoids redundant network calls.
 
-Component model: the library in `src/lib.rs` and the module tree under `src/eastronsdmmonitor/` hold the shared CLI dispatch, management commands, and core logic; the binaries `src/main.rs` (`eastronsdmmonitor`) and `src/bin/sdm.rs` (`sdm`) invoke the identical dispatch; a dedicated version-check component performs the HTTPS queries (crates.io JSON API for the gated check and the report, GitHub releases API for the report), cache persistence, and notification rendering before argument parsing; `scripts/eastronsdmmonitor.sh` wraps local execution. Service mode: the subcommand word `service` runs the program as a long-running Linux user-level systemd unit (`eastronsdmmonitor.service`) whose supervisor launches the registry slots `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting` (runner threads exist for the first three slots, DES-113), handles the lifecycle signals `SIGTERM`/`SIGINT` (soft stop), `SIGHUP` (configuration reload), `SIGUSR1` (soft restart), and `SIGUSR2` (hard restart), holds an exclusive PID file, logs to syslog, and distributes a JavaScript status application that polls the REST service (PRJ-010, PRJ-013). Repository tooling: `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` activate and deactivate the unit from the tracked template `scripts/eastronsdmmonitor.service` (PRJ-011, PRJ-012, DES-120). `scripts/build.sh` packages the pre-built distribution artifacts (bundle archive, crate archive, `SHA256SUMS`) into `dist/`, `scripts/clean.sh` removes every repository-internal execution-generated artifact so consecutive builds start from the identical state, and `scripts/pre-release-check.sh` verifies release readiness; the self-contained ESLint flat config `eslint.config.js` lints the embedded JavaScript of the status application (DES-125). The repository-local `.galias.conf` configures the external galias CLI for release version-number management across `README.md`, script headers, `Cargo.toml`, and `Cargo.lock` (DES-070).
+Component model: the library in `src/lib.rs` and the module tree under `src/eastronsdmmonitor/` hold the shared CLI dispatch, management commands, and core logic; the binaries `src/main.rs` (`eastronsdmmonitor`) and `src/bin/sdm.rs` (`sdm`) invoke the identical dispatch; a dedicated version-check component performs the HTTPS queries (crates.io JSON API for the gated check and the report, GitHub releases API for the report), cache persistence, and notification rendering before argument parsing; `scripts/eastronsdmmonitor.sh` wraps local execution. Service mode: the subcommand word `service` runs the program as a long-running Linux user-level systemd unit (`eastronsdmmonitor.service`) whose supervisor launches all four registry slots `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting` (DES-113), handles the lifecycle signals `SIGTERM`/`SIGINT` (soft stop), `SIGHUP` (configuration reload), `SIGUSR1` (soft restart), and `SIGUSR2` (hard restart), holds an exclusive PID file, logs to syslog with configurable per-section debug filtering, shares one persistent TCP session per RS-485 gateway between meter capture and physical alarm control, persists history in a configurable directory defaulting to `$HOME/.cache/eastronsdmmonitor`, and distributes a JavaScript status application that polls the REST service (PRJ-010, PRJ-013, PRJ-014). Repository tooling: `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` activate and deactivate the unit from the tracked template `scripts/eastronsdmmonitor.service` (PRJ-011, PRJ-012, DES-120). `scripts/build.sh` packages the pre-built distribution artifacts (bundle archive, crate archive, `SHA256SUMS`) into `dist/`, `scripts/clean.sh` removes every repository-internal execution-generated artifact so consecutive builds start from the identical state, and `scripts/pre-release-check.sh` verifies release readiness; the self-contained ESLint flat config `eslint.config.js` lints the embedded JavaScript of the status application (DES-125). The repository-local `.galias.conf` configures the external galias CLI for release version-number management across `README.md`, script headers, `Cargo.toml`, and `Cargo.lock` (DES-070).
 
 Keyword substitution mapping (historical template instantiation):
 
@@ -80,6 +80,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-011**: MUST provide `scripts/systemctl_install.sh`, an executable Bash script installing, enabling, and starting `eastronsdmmonitor.service` for the invoking user through `systemctl --user`.
 - **PRJ-012**: MUST provide `scripts/systemctl_uninstall.sh`, an executable Bash script stopping, disabling, and removing `eastronsdmmonitor.service` for the invoking user through `systemctl --user`.
 - **PRJ-013**: MUST provide an HTTP server service distributing a JavaScript status application and a REST service delivering the status data that the application loads.
+- **PRJ-014**: MUST provide a configurable power alerting service with hysteresis, Pushover notifications, RS-485 physical alarm control sharing meter TCP sessions, configurable database storage path, and section-filtered syslog debugging.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST treat the initialization of the repository as completed by the GitHub template `Ogekuri/GitHub-Template-Rust`, whose pre-rename identity `githubtemplaterust`/`templaterust` is held by commits `83ec88b` and `c8456a4`.
@@ -144,9 +145,12 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 │   │   ├── version_check.rs
 │   │   └── service/
 │   │       ├── mod.rs
+│   │       ├── alerting.rs
+│   │       ├── bus.rs
 │   │       ├── capture.rs
 │   │       ├── history.rs
 │   │       ├── meter.rs
+│   │       ├── pushover.rs
 │   │       ├── http.rs
 │   │       ├── lifecycle.rs
 │   │       ├── pid_file.rs
@@ -164,8 +168,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 │       └── core.rs
 ├── tests/
 │   ├── eastronsdmmonitor.rs
+│   ├── eastronsdmmonitor_alerting.rs
 │   ├── eastronsdmmonitor_capture.rs
-│   └── eastronsdmmonitor_service.rs
+│   ├── eastronsdmmonitor_service.rs
 │   └── status_application.test.js
 └── usereq/
     └── docs/
@@ -261,9 +266,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-103**: MUST invoke the static verification with the exact syntax `cli-usereq static-check --prj-base <project base> >/dev/null`, where the operand holds the resolved repository base path.
 - **DES-104**: MUST treat a `cli-usereq` program absent from `PATH` and a non-zero static-verification exit status as failed checks.
 - **DES-110**: MUST keep every tracked `dist/` artifact name derived per DES-076 to DES-078 from the current package version and program name, with no artifact of a superseded package name.
-- **DES-111**: MUST isolate the service mode in the module tree `src/eastronsdmmonitor/service/` with one leaf module per primary item: lifecycle, supervisor, signal hub, PID file, syslog logger, HTTP server, web application, REST API, system metrics, meter capture, meter protocol, and reading history.
+- **DES-111**: MUST isolate the service mode in the module tree `src/eastronsdmmonitor/service/` with one leaf module per primary item: lifecycle, supervisor, signal hub, PID file, syslog logger, HTTP server, web application, REST API, system metrics, shared Modbus bus, meter capture, meter protocol, reading history, alerting, and Pushover client.
 - **DES-112**: MUST declare exactly four registry slots in this order: `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting`.
-- **DES-113**: MUST implement runners for `http-server`, `rest-api`, and `data-capture-monitoring`, leaving `alerting` reserved.
+- **DES-113**: MUST implement runners for all four registry slots: `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting`.
 - **DES-114**: MUST implement every runner as a loop that polls its stop token at least once per second.
 - **DES-115**: MUST implement the HTTP server and the REST service on `std::net::TcpListener` with an in-tree HTTP/1.1 parser; no third-party HTTP server crate is introduced.
 - **DES-116**: MUST deliver lifecycle signals to the main thread through a self-pipe written by async-signal-safe handlers, blocking the lifecycle signal set in every runner thread.
@@ -276,6 +281,10 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-123**: MUST validate `systemctl` availability and the reachability of the user manager through `systemctl --user show-environment` before any unit action, terminating non-zero with a diagnostic naming `systemctl`.
 - **DES-124**: MUST build the `/api/status` document with `serde_json`, preserving the member order `application`, `threads`, `time`, `system`.
 - **DES-125**: MUST provide the self-contained ESLint flat config `eslint.config.js` at the repository root, applying the recommended rule set with browser globals to `src/` scripts and Node globals to `tests/` scripts.
+- **DES-126**: MUST isolate shared TCP-to-RS485 Modbus RTU session pooling and per-endpoint serialization in `src/eastronsdmmonitor/service/bus.rs`, consumed by both `data-capture-monitoring` and `alerting`.
+- **DES-127**: MUST isolate the alerting state machine and runner in `src/eastronsdmmonitor/service/alerting.rs` and the Pushover HTTPS client in `src/eastronsdmmonitor/service/pushover.rs`.
+- **DES-128**: MUST implement debug log filtering through a lock-free section bitmask inside `SyslogLogger` that performs zero message formatting when a target section is disabled.
+- **DES-129**: MUST bound per-line HTTP request-head reads to the remaining `MAX_REQUEST_HEAD_BYTES` budget and set accepted client sockets to blocking mode before reading.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -391,15 +400,31 @@ Options:
 
 - **REQ-087**: MUST accept a configurable list of meters identified by TCP socket address and unit number (1–247).
 - **REQ-088**: MUST poll configured meters at a configurable interval defaulting to five seconds.
-- **REQ-089**: MUST serialize Modbus RTU input-register transactions on a persistent TCP stream per endpoint and reconnect after transport or framing failure.
+- **REQ-089**: MUST serialize all Modbus RTU transactions across meter polling and physical alarm control on a single persistent TCP stream per endpoint and reconnect after transport or framing failure.
 - **REQ-090**: MUST decode finite big-endian binary32 register pairs only after validating unit, function, length and CRC16.
 - **REQ-091**: MUST collect voltage, current, active/apparent/reactive power, power factor, phase angle, frequency, and imported/exported/total active and reactive energies where supported.
 - **REQ-092**: MUST retain timestamped raw readings in memory for a configurable rolling window defaulting to twelve months.
-- **REQ-093**: MUST persist collected readings to disk at a configurable interval defaulting to 300 seconds.
+- **REQ-093**: MUST persist collected readings to disk at a configurable interval defaulting to 300 seconds, resetting the checkpoint timer after every completed or failed save attempt.
 - **REQ-094**: MUST restore retained readings from disk at service startup.
 - **REQ-095**: MUST serve the latest collected sample per configured meter from memory through REST independently of acquisition.
 - **REQ-096**: MUST display individual metrics with units and placeholders for unavailable readings in the status application.
 - **REQ-097**: MUST display sums across configured meters for active power (W), current (A), and each active energy direction (Wh), showing an unavailable total when any contributor is missing.
+- **REQ-098**: MUST allow configuring the history database directory path via `capture:data-dir` (absolute path or `~/...`), defaulting to `~/.cache/eastronsdmmonitor` and applying changes live on configuration reload.
+- **REQ-099**: MUST monitor the combined total active power across all configured meters in the `alerting` runner at a configurable interval (`alerting:check-seconds`, default `15` seconds).
+- **REQ-100**: MUST evaluate an overload condition when the combined total active power is greater than or equal to the configurable threshold (`alerting:threshold-watts`, default `4200` W).
+- **REQ-101**: MUST apply configurable symmetric hysteresis (`alerting:hysteresis-seconds`, default `60` seconds, allowing `0`) requiring continuous overload before arming and continuous recovery below threshold before disarming.
+- **REQ-102**: MUST track four alerting states (`normal`, `arming`, `armed`, `disarming`), cancelling any pending intermediate hysteresis transition when the power condition ceases to hold or becomes unavailable.
+- **REQ-103**: MUST configure Pushover notifications via `alerting:pushover-token` (default empty), `alerting:pushover-user` (default empty), and `alerting:pushover-priority` (`-2`, `-1`, `0`, `1`, `2`; default `1`).
+- **REQ-104**: MUST send Pushover HTTPS notifications on both alarm activation and recovery (reporting current power, plus armed duration on recovery) when both user and token are configured, and MUST skip sending when either is empty.
+- **REQ-105**: MUST include Pushover emergency parameters (`retry` and `expire`) when priority equals `2` and bound every Pushover HTTPS request with a finite timeout without failing the alerting runner on delivery errors.
+- **REQ-106**: MUST configure the RS-485 physical alarm via `alerting:alarm-device` (optional `IP:port/unit`, default empty) and `alerting:alarm-coil` (`0..65535`, default `0`).
+- **REQ-107**: MUST activate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0xFF00`) throughout the active alarm phase (`armed` and `disarming`) over the shared endpoint TCP connection.
+- **REQ-108**: MUST deactivate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0x0000`, with bounded retry) on alarm recovery, alarm-device removal, or graceful service shutdown while active.
+- **REQ-109**: MUST publish alerting configuration status, live state, hysteresis progress, active power, Pushover status, and physical alarm status under `application.alerting` in `/api/status`, redacting Pushover credentials in `application.configuration`.
+- **REQ-110**: MUST display configured alerting settings, live alerting state including intermediate `arming` and `disarming` hysteresis progress, Pushover status, and physical alarm state in the web status application.
+- **REQ-111**: MUST provide configurable syslog debug logging via `logging:debug` (`no` or `yes`, default `no`) and `logging:debug-sections` (`all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config`, default `all`).
+- **REQ-112**: MUST emit `LOG_DEBUG` diagnostic records only for enabled sections when `logging:debug` equals `yes`, apply changes live on `SIGHUP`, and emit no debug logs when disabled.
+- **REQ-113**: MUST preserve the `openlog(3)` identity string in memory for the full lifetime of `SyslogLogger` until `closelog(3)` executes on drop.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -454,8 +479,13 @@ Options:
 - **TST-053**: MUST verify REQ-081, REQ-082, REQ-083, and REQ-084 by executing both scripts twice in a user session and asserting the unit becomes active, then absent.
 - **TST-054**: MUST verify DES-123 with a `systemctl`-less `PATH`: both scripts exit non-zero naming `systemctl` before any unit action.
 - **TST-055**: MUST verify DES-125 by executing `eslint --format json src tests` from the repository root when ESLint 9 or later is installed; pass iff the exit status is `0` and the report holds no message.
-- **TST-056**: MUST verify REQ-087 and REQ-088 in isolation: meter list parsing accepts ordered `IP:port/unit` entries and rejects malformed entries, broadcast units, zero ports, and duplicates; the capture schema defaults equal `5`, `300`, and `12`.
+- **TST-056**: MUST verify REQ-087, REQ-088, REQ-098, REQ-103, REQ-106, and REQ-111 in isolation: meter/device list parsing, directory path validation, and schema defaults across `capture`, `alerting`, and `logging`.
 - **TST-057**: MUST verify REQ-090 by driving the metric reader over a loopback stream with valid, fragmented, exception, corrupted, foreign-unit, non-finite, and silent replies.
 - **TST-058**: MUST verify REQ-092, REQ-093, and REQ-094 with a temporary directory: shard round trip, calendar-month cutoff, partial expiry, and deletion of emptied shards.
-- **TST-059**: MUST verify REQ-089, REQ-091, REQ-095, and REQ-097 through the running service against a scripted two-unit gateway sharing one TCP session, including restore after restart.
-- **TST-060**: MUST verify REQ-096, REQ-097, and REQ-077 by executing the embedded status application under Node with a stub DOM against cached REST documents: units, placeholders, totals, and no acquisition request.
+- **TST-059**: MUST verify REQ-089, REQ-091, REQ-095, REQ-097, and REQ-098 through the running service against a scripted two-unit gateway sharing one TCP session, including default `~/.cache/eastronsdmmonitor` storage and restore after restart.
+- **TST-060**: MUST verify REQ-096, REQ-097, REQ-077, and REQ-110 by executing the embedded status application under Node with a stub DOM against cached REST documents: units, placeholders, totals, alerting states (including hysteresis), and no acquisition request.
+- **TST-061**: MUST verify REQ-099 to REQ-102 in isolation by driving the alerting state machine across `normal`, `arming`, `armed`, and `disarming` transitions, transient spikes, unavailable readings, and zero hysteresis.
+- **TST-062**: MUST verify REQ-103 to REQ-105 with a mocked Pushover transport: armed and disarmed payloads, priority `2` emergency parameters, skipped send when user or token is empty, and non-fatal delivery error handling.
+- **TST-063**: MUST verify REQ-089 and REQ-106 to REQ-108 over a loopback mock RS-485 gateway proving meter FC04 reads and alarm FC05 coil ON/OFF commands share one persistent TCP session and deactivate cleanly on recovery and shutdown.
+- **TST-064**: MUST verify REQ-109 and REQ-110 through the REST status document: Pushover secret redaction in `application.configuration` and full alerting/hysteresis visibility in `application.alerting`.
+- **TST-065**: MUST verify REQ-098, REQ-111, REQ-112, and REQ-113 in isolation: `capture:data-dir` path resolution and hot-reload, debug section bitmask parsing and filtering, and safe syslog open/log/drop lifecycle.

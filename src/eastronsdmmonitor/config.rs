@@ -56,6 +56,28 @@ pub const DISABLE_VERSION_CHECK_ENABLED_VALUE: &str = "yes";
 /// @brief Schema default keeping the automatic online check enabled (REQ-042).
 pub const DISABLE_VERSION_CHECK_DEFAULT_VALUE: &str = "no";
 
+/// @brief Default history database directory path (`capture:data-dir`, REQ-098).
+pub const DEFAULT_DATA_DIR: &str = "~/.cache/eastronsdmmonitor";
+
+/// @brief Ordered allowed values of `alerting:pushover-priority` (REQ-103).
+pub const PUSHOVER_PRIORITY_ENUM: &[&str] = &["-2", "-1", "0", "1", "2"];
+
+/// @brief Ordered allowed values of `logging:debug` (REQ-111).
+pub const DEBUG_ENABLED_ENUM: &[&str] = &["no", "yes"];
+
+/// @brief Canonical section tokens accepted by `logging:debug-sections` (REQ-111).
+pub const DEBUG_SECTION_TOKENS: [&str; 9] = [
+    "lifecycle",
+    "http",
+    "rest",
+    "capture",
+    "modbus",
+    "history",
+    "alerting",
+    "pushover",
+    "config",
+];
+
 /// @brief Immutable schema descriptor of one configuration parameter.
 /// @details `token` equals the CLI path token byte for byte (REQ-022);
 ///          drives parsing, validation, defaults, display, and
@@ -76,12 +98,19 @@ pub struct ParamSpec {
 
 impl ParamSpec {
     /// @brief Render the constraints fragment placed after the type label.
-    /// @details Counts the allowed values of the Selection parameter.
+    /// @details Maps each parameter type label to its canonical constraint summary.
     /// @return Constraint summary, for example `2 allowed values`.
     pub fn constraints(&self) -> String {
         match self.type_label {
             "Meters" => "comma-separated IP:port/unit entries".to_owned(),
+            "Device" => "IP:port/unit or empty".to_owned(),
             "Positive integer" => "1..65535".to_owned(),
+            "Non-negative integer" => "0..65535".to_owned(),
+            "Directory path" => "absolute path or ~/...".to_owned(),
+            "Optional token" => "non-whitespace string or empty".to_owned(),
+            "Debug sections" => {
+                "all or comma-separated section names".to_owned()
+            }
             _ => format!("{} allowed values", self.enum_values.len()),
         }
     }
@@ -96,13 +125,18 @@ impl ParamSpec {
         }
     }
 
-    /// @brief Report whether one raw value is an allowed enum token.
+    /// @brief Report whether one raw value satisfies the parameter schema constraint.
     /// @param value Raw value to test (case-sensitive).
-    /// @return `true` when `value` equals one allowed token.
+    /// @return `true` when `value` conforms to the parameter type and constraints.
     pub fn allows(&self, value: &str) -> bool {
         match self.type_label {
             "Meters" => parse_meters(value).is_some(),
+            "Device" => parse_device(value).is_some(),
             "Positive integer" => value.parse::<u16>().is_ok_and(|n| n > 0),
+            "Non-negative integer" => value.parse::<u16>().is_ok(),
+            "Directory path" => validate_data_dir(value),
+            "Optional token" => validate_optional_token(value),
+            "Debug sections" => parse_debug_sections(value).is_some(),
             _ => self.enum_values.contains(&value),
         }
     }
@@ -170,8 +204,128 @@ pub fn parse_meters(text: &str) -> Option<Vec<(std::net::SocketAddr, u8)>> {
     Some(meters)
 }
 
+/// @brief Decode one optional Modbus RTU device identity (`IP:port/unit`).
+/// @details Empty text disables the device (`Some(None)`); non-empty text requires one
+///          valid `SocketAddr` with non-zero port and a Modbus unit in `1..=247`.
+///          Complexity: O(length).
+/// @param text Raw device descriptor or empty string.
+/// @return `Some(None)` when empty, `Some(Some((socket, unit)))` when valid, or `None` on syntax/range error.
+/// @satisfies REQ-106
+pub fn parse_device(text: &str) -> Option<Option<(std::net::SocketAddr, u8)>> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Some(None);
+    }
+    let (socket, unit) = trimmed.rsplit_once('/')?;
+    let socket = socket.parse::<std::net::SocketAddr>().ok()?;
+    let unit = unit.parse::<u8>().ok()?;
+    if socket.port() == 0 || !(1..=247).contains(&unit) {
+        return None;
+    }
+    Some(Some((socket, unit)))
+}
+
+/// @brief Validate one history database directory path operand (`capture:data-dir`).
+/// @details Accepts `"~"`, paths prefixed with `"~/"`, and absolute paths prefixed with `'/'`;
+///          rejects empty strings, relative paths, and strings containing NUL or control characters.
+///          Complexity: O(length).
+/// @param text Raw directory path operand.
+/// @return `true` when the path syntax is valid.
+/// @satisfies REQ-098
+pub fn validate_data_dir(text: &str) -> bool {
+    if text.is_empty() || text.chars().any(|ch| ch == '\0' || ch.is_control()) {
+        return false;
+    }
+    text == "~" || text.starts_with("~/") || text.starts_with('/')
+}
+
+/// @brief Resolve a validated directory path against the user home directory.
+/// @details Expands `"~"` to `home` and `"~/sub"` to `home.join("sub")`; absolute paths
+///          are returned unchanged. Complexity: O(length).
+/// @param home Resolved user home directory.
+/// @param configured Validated directory path string.
+/// @return Concrete filesystem path.
+/// @satisfies REQ-098
+pub fn resolve_data_dir(home: &Path, configured: &str) -> PathBuf {
+    if configured == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = configured.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(configured)
+    }
+}
+
+/// @brief Validate an optional credential/identifier token (`pushover-token`, `pushover-user`).
+/// @details Empty disables the feature; non-empty values must contain no whitespace or control characters.
+///          Complexity: O(length).
+/// @param text Raw token string.
+/// @return `true` when empty or composed exclusively of non-whitespace printable characters.
+/// @satisfies REQ-103
+pub fn validate_optional_token(text: &str) -> bool {
+    text.chars()
+        .all(|ch| !ch.is_whitespace() && !ch.is_control())
+}
+
+/// @brief Parse `logging:debug-sections` into a section bitmask.
+/// @details Accepts `"all"` (every bit in `0..DEBUG_SECTION_TOKENS.len()`) or a non-empty
+///          comma-separated list of unique canonical tokens from `DEBUG_SECTION_TOKENS`.
+///          Rejects empty tokens, unknown sections, duplicates, and `"all"` mixed with other tokens.
+///          Complexity: O(length).
+/// @param text Raw debug-sections operand.
+/// @return Bitmask of enabled debug sections, or `None` when invalid.
+/// @satisfies REQ-111 REQ-112
+pub fn parse_debug_sections(text: &str) -> Option<u32> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed == "all" {
+        return Some((1_u32 << DEBUG_SECTION_TOKENS.len()) - 1);
+    }
+    let mut mask = 0_u32;
+    for raw in trimmed.split(',') {
+        let token = raw.trim();
+        let index = DEBUG_SECTION_TOKENS
+            .iter()
+            .position(|candidate| *candidate == token)?;
+        let bit = 1_u32 << index;
+        if mask & bit != 0 {
+            return None;
+        }
+        mask |= bit;
+    }
+    (mask != 0).then_some(mask)
+}
+
+/// @brief Redact sensitive credential values from an effective configuration projection.
+/// @details Replaces non-empty `alerting:pushover-token` and `alerting:pushover-user` values
+///          with `"***"` for safe exposure through the unauthenticated REST status document
+///          (REQ-109); empty values remain `""` so unconfigured status stays visible.
+///          Complexity: O(configuration size).
+/// @param effective Full-schema configuration projection.
+/// @return Cloned JSON projection with sensitive credentials masked.
+/// @satisfies REQ-109
+pub fn redact_sensitive_config(effective: &Value) -> Value {
+    let mut redacted = effective.clone();
+    if let Some(alerting) = redacted
+        .as_object_mut()
+        .and_then(|root| root.get_mut("alerting"))
+        .and_then(Value::as_object_mut)
+    {
+        for key in ["pushover-token", "pushover-user"] {
+            if let Some(entry) = alerting.get_mut(key) {
+                if entry.as_str().is_some_and(|value| !value.is_empty()) {
+                    *entry = Value::String("***".to_owned());
+                }
+            }
+        }
+    }
+    redacted
+}
+
 /// @brief Capture settings stored as schema-validated string operands.
-/// @satisfies REQ-087 REQ-088 REQ-092 REQ-093
+/// @satisfies REQ-087 REQ-088 REQ-092 REQ-093 REQ-098
 pub const CAPTURE: SectionSpec = SectionSpec {
     token: "capture",
     description: "Meter acquisition and history.",
@@ -204,17 +358,110 @@ pub const CAPTURE: SectionSpec = SectionSpec {
             default: "12",
             enum_values: &[],
         },
+        ParamSpec {
+            token: "data-dir",
+            type_label: "Directory path",
+            description: "History database directory path.",
+            default: DEFAULT_DATA_DIR,
+            enum_values: &[],
+        },
+    ],
+};
+
+/// @brief Alerting settings governing threshold monitoring, hysteresis, Pushover, and RS-485 physical alarm.
+/// @satisfies REQ-099 REQ-100 REQ-101 REQ-103 REQ-106
+pub const ALERTING: SectionSpec = SectionSpec {
+    token: "alerting",
+    description: "Power threshold alerting, Pushover notifications, and RS-485 physical alarm.",
+    params: &[
+        ParamSpec {
+            token: "check-seconds",
+            type_label: "Positive integer",
+            description: "Power evaluation interval in seconds.",
+            default: "15",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "threshold-watts",
+            type_label: "Positive integer",
+            description: "Combined active power alarm threshold in Watts.",
+            default: "4200",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "hysteresis-seconds",
+            type_label: "Non-negative integer",
+            description: "Continuous duration required to arm or disarm the alarm in seconds.",
+            default: "60",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "pushover-token",
+            type_label: "Optional token",
+            description: "Pushover application API token (empty disables Pushover).",
+            default: "",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "pushover-user",
+            type_label: "Optional token",
+            description: "Pushover recipient user key (empty disables Pushover).",
+            default: "",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "pushover-priority",
+            type_label: "Selection",
+            description: "Pushover notification priority (-2 lowest to 2 emergency).",
+            default: "1",
+            enum_values: PUSHOVER_PRIORITY_ENUM,
+        },
+        ParamSpec {
+            token: "alarm-device",
+            type_label: "Device",
+            description: "Physical RS-485 alarm gateway and Modbus unit (IP:port/unit, empty disables).",
+            default: "",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "alarm-coil",
+            type_label: "Non-negative integer",
+            description: "Modbus coil address controlled on the physical alarm device.",
+            default: "0",
+            enum_values: &[],
+        },
+    ],
+};
+
+/// @brief Diagnostic logging settings controlling lightweight syslog debug output.
+/// @satisfies REQ-111 REQ-112
+pub const LOGGING: SectionSpec = SectionSpec {
+    token: "logging",
+    description: "Configurable syslog diagnostic debugging.",
+    params: &[
+        ParamSpec {
+            token: "debug",
+            type_label: "Selection",
+            description: "Enable LOG_DEBUG diagnostic logging to syslog.",
+            default: "no",
+            enum_values: DEBUG_ENABLED_ENUM,
+        },
+        ParamSpec {
+            token: "debug-sections",
+            type_label: "Debug sections",
+            description: "Enabled debug sections (all or comma-separated lifecycle,http,rest,capture,modbus,history,alerting,pushover,config).",
+            default: "all",
+            enum_values: &[],
+        },
     ],
 };
 
 /// @brief Canonical configuration schema (DES-010).
-/// @details Declaration order defines canonical display order. The schema
-///          defines the `version_check` section holding the
-///          `disable-version-check` Selection switch (REQ-042); transport
-///          parameters stay hardcoded constants (CTN-008) and notification
-///          colors stay hardcoded in the embedded internal color JSON
-///          document of `colors.rs` (REQ-040).
-pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION, CAPTURE];
+/// @details Declaration order defines canonical display order: `version_check`,
+///          `capture`, `alerting`, and `logging`. Transport constants of the
+///          version check stay hardcoded (CTN-008) and notification colors stay
+///          hardcoded in `colors.rs` (REQ-040).
+pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION, CAPTURE, ALERTING, LOGGING];
 
 /// @brief Access the canonical configuration schema.
 /// @return Ordered slice of section descriptors.
