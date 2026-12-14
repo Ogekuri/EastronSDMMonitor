@@ -23,7 +23,7 @@ TODO: Update the badges and descriptions in this section to reflect the final ap
   <img src="https://img.shields.io/badge/platform-Linux-6A7EC2?style=flat-square&logo=terminal&logoColor=white" alt="Platforms">
 </p>
 <p align="center">
-<strong>Eastron SDM Monitor published on crates.io.</strong><br>A Rust CLI application shipped as a cargo-installable crate with crates.io OIDC Trusted Publishing release automation. It provides management commands for upgrade, uninstall, and version reporting; an automatic new-version check throttled by an idle-time cache; self-upgrade from crates.io or from the GitHub <code>develop</code> branch via <code>--develop</code>; a dual-source version report (installed / crates.io / GitHub); and a JSON configuration CLI (<code>version_check:disable-version-check</code>) with schema validation and atomic persistence.
+<strong>Eastron SDM Monitor published on crates.io.</strong><br>A Rust CLI and Linux systemd monitoring service for Eastron SDM electrical meters over transparent Modbus RTU-over-TCP gateways. It ships a reverse-proxy-ready multi-device PWA web dashboard with a 270-degree analog power gauge, an interactive stacked historical consumption chart, hysteresis overload alerting (Pushover, RS-485 physical alarm coil, and iOS/browser RFC 8291/8292 background Web Push), a JSON configuration CLI with schema validation and atomic persistence, and self-management commands (<code>--upgrade</code>, <code>--uninstall</code>, <code>--ver</code>).
 </p>
 
 <p align="center">
@@ -44,12 +44,17 @@ TODO: Update the badges and descriptions in this section to reflect the final ap
 TODO: Complete this section with a brief, easy-to-read paragraph. It must contain a bulleted list summarizing the main features of the application that provide the greatest value to the user.
 
 - **Published on crates.io**: install with `cargo install eastronsdmmonitor`; the package ships two binaries, `eastronsdmmonitor` (long name) and `sdm` (short name), exposing the identical CLI.
+- **Meter acquisition and rolling history** (`sdm service`, `eastronsdmmonitor.service`): polls Eastron SDM meters over shared per-endpoint transparent Modbus RTU-over-TCP sessions, persists binary UTC-day history shards (default `~/.cache/eastronsdmmonitor`), and serves live cached telemetry plus bucketed consumption history.
+- **Reverse-proxy-ready multi-device PWA web interface**: serves all embedded PWA assets and same-origin `./api/*` routes from one upstream (`http://127.0.0.1:18080`) at root or any subpath, delegating TLS and authentication to nginx and adapting to desktop, tablet/iPadOS, and iPhone/mobile screens with Home-Screen install support.
+- **270-degree pressure-gauge analog power dial**: precision SVG dial showing combined active power with green normal, yellow 80% pre-alarm margin, and red alert zones, alert setpoint marker, over-range indicator, and resettable peak-hold needle.
+- **Interactive stacked historical consumption bar chart**: per-meter stacked vertical bars with time-window presets (`15m` to `1y`), custom date-time range, pan/live controls, **Energy (Wh)** / **Power (W)** and **Linear** / **Log** switching, clickable legend filtering, and drag-brush, mouse-wheel, button, and bucket drill-down zoom.
+- **Overload alerting and background Web Push**: symmetric four-state hysteresis (`normal`, `arming`, `armed`, `disarming`) driving Pushover notifications, an RS-485 physical alarm coil (`0x05`) sharing meter TCP sessions, and RFC 8291/8292 encrypted Web Push alerts (including iPhone/iPad PWA Home-Screen notifications) backed by `webpush.json`.
 - **Dual-source version report** (`--ver` / `--version`): installed, latest crates.io, and latest GitHub versions in aligned columns.
 - **Automatic new-version check** before every run, throttled by an idle-time cache so no redundant network calls are made; switchable off through the configuration parameter `version_check:disable-version-check`.
 - **Self-upgrade** from crates.io (`--upgrade`), forced full re-download (`--force`), or the GitHub `develop` branch (`--develop`).
 - **One-command removal** (`--uninstall`) — on non-Linux systems the exact manual command is printed instead.
 - **Colored console notifications** (bright green for availability, bright red for errors), hardcoded in the embedded internal color JSON of `src/eastronsdmmonitor/colors.rs`.
-- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation and atomic persistence.
+- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `capture`, `alerting`, and `logging`.
 - **Release automation**: a GitHub release for every version tag and OIDC Trusted Publishing to crates.io for `master` tags.
 
 # Quick Start
@@ -78,7 +83,9 @@ TODO: Complete this section with a list of prerequisites necessary for installin
 - **Rust toolchain (`cargo`)** — required to install, upgrade, uninstall, or run the tool locally from the repository.
 - **`git`** — required only to install the development source with `--develop`, and by the repository tooling scripts.
 - **Network access** — outbound HTTPS to `crates.io` (version check, upgrades) and `api.github.com` (latest-release query for the `--ver` report and `--develop` channel). The first local run through `scripts/eastronsdmmonitor.sh` also downloads the locked dependencies once (`cargo fetch --locked`); later runs work offline through `cargo run --frozen`.
-- **Linux** — required for the `--upgrade` and `--uninstall` side effects; on any other platform the tool prints a warning and the exact manual command.
+- **Linux** — required for `service` mode (`eastronsdmmonitor.service`, `/proc`, POSIX signals, syslog) and for the `--upgrade` and `--uninstall` side effects; on any other platform `--upgrade`/`--uninstall` print a warning and the exact manual command, and `service` exits `1`.
+- **Transparent RTU-over-TCP RS-485 gateway(s)** — required to poll Eastron SDM meters (and optionally control an RS-485 physical alarm coil).
+- **HTTPS reverse proxy (optional, required for remote access and Web Push)** — such as `nginx` terminating TLS and handling authentication in front of `http://127.0.0.1:18080`, required by browsers and iOS/iPadOS 16.4+ Home-Screen PWAs for Service Workers and background Web Push notifications.
 - **ANSI-capable terminal** — required for colored notifications.
 
 # User's Guide
@@ -208,21 +215,36 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | Section | Parameter | Type | Allowed values | Default | Description |
 | --- | --- | --- | --- | --- | --- |
 | `version_check` | `disable-version-check` | Selection | `no`, `yes` | `no` | Disable the automatic online version check executed before argument parsing; `--ver` and `--version` stay active. |
+| `capture` | `devices` | Meters | comma-separated `IP:port/unit` entries (`1..247`) or empty | `""` | Meter addresses and Modbus unit numbers to poll. |
+| `capture` | `poll-seconds` | Positive integer | `1..65535` | `5` | Meter acquisition period in seconds. |
+| `capture` | `save-seconds` | Positive integer | `1..65535` | `300` | History disk checkpoint period in seconds. |
+| `capture` | `retention-months` | Positive integer | `1..65535` | `12` | Rolling UTC calendar months of raw history retained. |
+| `capture` | `data-dir` | Directory path | absolute path or `~/...` | `~/.cache/eastronsdmmonitor` | Directory storing per-meter UTC-day history shards. |
+| `alerting` | `check-seconds` | Positive integer | `1..65535` | `15` | Combined active power evaluation interval in seconds. |
+| `alerting` | `threshold-watts` | Positive integer | `1..65535` | `4200` | Combined active power alarm threshold in Watts. |
+| `alerting` | `hysteresis-seconds` | Non-negative integer | `0..65535` | `60` | Continuous duration in seconds required to arm or disarm the alarm. |
+| `alerting` | `pushover-token` | Optional token | non-whitespace string or empty | `""` | Pushover application API token (empty disables Pushover; redacted as `***` in `/api/status`). |
+| `alerting` | `pushover-user` | Optional token | non-whitespace string or empty | `""` | Pushover recipient user key (empty disables Pushover; redacted as `***` in `/api/status`). |
+| `alerting` | `pushover-priority` | Selection | `-2`, `-1`, `0`, `1`, `2` | `1` | Pushover notification priority (`2` enables emergency retry/expire parameters). |
+| `alerting` | `alarm-device` | Device | `IP:port/unit` (`1..247`) or empty | `""` | Physical RS-485 alarm gateway and Modbus unit driven with Write Single Coil (`0x05`). |
+| `alerting` | `alarm-coil` | Non-negative integer | `0..65535` | `0` | Modbus coil address controlled on the physical alarm device. |
+| `logging` | `debug` | Selection | `no`, `yes` | `no` | Enable `LOG_DEBUG` diagnostic logging to syslog. |
+| `logging` | `debug-sections` | Debug sections | `all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config` | `all` | Enabled syslog debug sections applied live on `SIGHUP`. |
 
-### Meter capture
+### Meter capture and systemd service
 
-Configure the IP addresses, gateway ports and Modbus unit numbers for your installation (example addresses below), then start the service and open <http://127.0.0.1:18080/>.
+Configure the IP addresses, gateway ports, and Modbus unit numbers for your installation (example addresses below), then start the service directly or install the user-level systemd unit (`scripts/systemctl_install.sh`) and open <http://127.0.0.1:18080/>.
 
 ```sh
 sdm --set capture:devices '192.0.2.10:1470/1,192.0.2.11:1470/3'
 sdm service
 ```
 
-The gateway must carry transparent RTU frames over TCP, not Modbus TCP with an MBAP header. Configure the gateway's downstream link to match its meter. The collector reuses each endpoint connection, reads supported metrics every five seconds and reconnects on the next sweep after a transport failure. Use `capture:poll-seconds`, `capture:save-seconds` (default 300), and `capture:retention-months` (default 12) to change the schedule. Reload a running service with SIGHUP. Raw history is restored from `$HOME/.local/share/eastronsdmmonitor/history/`; the dashboard reads only the cached sample and displays its timestamp, any transport error, and additive totals.
+The gateway must carry transparent RTU frames over TCP, not Modbus TCP with an MBAP header. Configure the gateway's downstream link to match its meter. The collector reuses one persistent TCP session per endpoint (shared with the RS-485 physical alarm coil when configured), reads supported metrics every five seconds, and reconnects on the next sweep after a transport failure. Use `capture:poll-seconds`, `capture:save-seconds` (default `300`), `capture:retention-months` (default `12`), and `capture:data-dir` (default `~/.cache/eastronsdmmonitor`) to customize collection and storage, and reload a running service live with `SIGHUP` (`systemctl --user reload eastronsdmmonitor.service`). Raw history is restored from `capture:data-dir` at startup; the dashboard reads only cached telemetry and displays timestamps, transport errors, and additive cross-meter totals.
 
 ### Configuration commands
 
-Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check` section holding the `disable-version-check` Selection parameter.
+Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `capture`, `alerting`, and `logging` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
 
 | Command | Behavior |
 | --- | --- |
@@ -257,6 +279,120 @@ Notification colors are not configurable. All colors live in one embedded intern
 
 Both colors drive the version-check notifications; no CLI option, configuration parameter, or environment variable can alter them. Likewise the version-check endpoint, timeout, and idle-delays are hardcoded and are not part of the configuration schema.
 
+## Web interface (PWA) and reverse-proxy deployment
+
+The `service` mode binds two loopback endpoints: the main HTTP/PWA server on `http://127.0.0.1:18080` and a standalone CORS-enabled REST API on `http://127.0.0.1:18081`. The main HTTP server distributes all embedded web assets and delegates same-origin `/api/*` requests directly to the shared REST handler, so remote access through a reverse proxy requires only one upstream (`http://127.0.0.1:18080`). All frontend assets, Service Worker registration (`./sw.js`), Web App Manifest (`./manifest.webmanifest`), and API calls (`./api/status`, `./api/history`, `./api/push/*`) use strictly relative paths with `credentials: "same-origin"`, working unchanged at either the domain root (`/`) or a subpath (such as `/sdm/`).
+
+### Deploying behind nginx (TLS and authentication delegated to nginx)
+
+TLS termination and user authentication (for example `auth_basic`, `auth_request`, or OIDC/SSO middleware) belong in `nginx`. Forward `Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto` so the backend automatically derives its public `https://<host>` VAPID contact claim for Web Push. When nginx returns `HTTP 401` or `403`, the web app displays an authentication banner with a **Reload & Sign In** button rather than failing with script errors.
+
+Root deployment (`https://monitor.example.com/`):
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name monitor.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/monitor.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/monitor.example.com/privkey.pem;
+
+    # Delegate authentication to nginx (HTTP Basic Auth, auth_request, or SSO).
+    auth_basic "Eastron SDM Monitor";
+    auth_basic_user_file /etc/nginx/htpasswd-sdm;
+
+    location / {
+        proxy_pass http://127.0.0.1:18080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_buffering off;
+    }
+}
+```
+
+Subpath deployment (`https://monitor.example.com/sdm/`):
+
+```nginx
+location = /sdm {
+    return 301 $scheme://$http_host/sdm/;
+}
+
+location /sdm/ {
+    # Delegate authentication to nginx (HTTP Basic Auth, auth_request, or SSO).
+    auth_basic "Eastron SDM Monitor";
+    auth_basic_user_file /etc/nginx/htpasswd-sdm;
+
+    # Trailing slash strips /sdm/ so upstream receives /, /sw.js, /api/*, etc.
+    proxy_pass http://127.0.0.1:18080/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+}
+```
+
+`/sw.js` is served with `Service-Worker-Allowed: ./` and `Cache-Control: no-store`, while static icon assets carry `Cache-Control: public, max-age=86400, immutable` and API responses carry `Cache-Control: no-store`.
+
+### Multi-device PWA layout and iPhone / iPad installation
+
+The web app classifies the client runtime (`desktop`, `tablet` including iPadOS, `mobile` including iPhone), standalone PWA mode, and screen orientation, adapting its layout automatically: desktop and tablet screens show multi-column telemetry cards, while phones switch to a compact bottom navigation bar (**Dashboard**, **History**, **Meters**, **System**) with iOS safe-area padding (`viewport-fit=cover`), `black-translucent` status bar styling, and opaque `apple-touch-icon` icons (`180x180`, `167x167`, `152x152`).
+
+Apple iOS and iPadOS (`16.4+`) deliver background Web Push notifications only to PWAs installed on the Home Screen:
+
+1. Open your HTTPS nginx URL in **Safari** on iPhone or iPad (non-standalone iOS visitors also see an in-app install guide banner).
+2. Tap the Safari **Share** button, then choose **Add to Home Screen** and confirm **SDM Monitor**.
+3. Launch **SDM Monitor** from the Home Screen icon so it opens in standalone PWA mode.
+4. In the **Alerting & Background Push** card, tap **Enable Push**, allow OS notifications, and tap **Send Test Alert** to verify end-to-end delivery.
+
+### Background Web Push alerts (RFC 8291 / RFC 8292) and `webpush.json`
+
+Background Web Push works independently of Pushover (both can run simultaneously or individually). On every confirmed overload alert transition, the alerting runner signs an RFC 8292 ES256 VAPID JWT and encrypts the notification payload with RFC 8291 `aes128gcm` before submitting it to each subscribed push endpoint:
+
+- **Alert armed**: displays a high-urgency OS notification (`Power Alert ARMED`) with current load, threshold, and timestamp, and sets the Home-Screen app badge to `1` where supported.
+- **Alert recovered**: displays a recovery notification (`Power Alert Recovered`) reporting current load and armed duration, and clears the app badge (`0`).
+- **Automatic cleanup**: expired subscriptions returning `HTTP 404` or `410` are pruned automatically without failing the alerting runner; tapping a notification focuses or opens the dashboard.
+- **Key and subscription storage**: on first run the service generates a NIST P-256 VAPID keypair and persists keys and up to 64 validated HTTPS subscriptions (rejecting private/loopback hosts) atomically with `0600` permissions at `$HOME/.config/eastronsdmmonitor/webpush.json`, leaving `config.json` untouched.
+- **Redacted telemetry**: `/api/status` (`application.alerting.web_push`) and syslog debug logs never expose VAPID private keys, subscription endpoints, `p256dh` keys, or `auth` secrets — only `enabled`, `subscription_count`, `last_outcome`, `last_sent_at`, and `last_error`.
+
+### 270-degree analog power gauge
+
+The **Active Power Gauge** renders live combined active power across all configured meters as an industrial 270-degree pressure-gauge SVG dial (`-135°` to `+135°`) whose full scale rounds cleanly to at least `1.35×` `alerting:threshold-watts` (default threshold `4200 W`), paired with a red setpoint triangle marker, an inset digital readout, and four KPI tiles (**Live Load**, **Alert Setpoint**, **Warning Margin**, **Peak Hold**):
+
+- **Green zone (`NORMAL`)**: load below 80% of `alerting:threshold-watts`.
+- **Yellow warning margin (`PRE-ALARM`)**: load between 80% and 100% of `alerting:threshold-watts` (or while the hysteresis state machine is `arming`).
+- **Red alert zone (`ALERT` / `OVER RANGE`)**: load at or above 100% of `alerting:threshold-watts` (or while `armed`), clamping the needle at full scale with an `OVER RANGE` readout when load exceeds dial maximum.
+- **Peak-hold**: a dashed orange secondary needle records the session's highest observed load and can be zeroed back to the current reading with **Reset Peak**.
+
+### Interactive stacked historical consumption chart
+
+The **Historical Consumption** card plots per-meter stacked vertical bars from `./api/history` (auto-refreshed every 30 seconds while **● Live** is active):
+
+- **Time windows and navigation**: select quick presets (`15m`, `1h`, `6h`, `24h`, `7d`, `30d`, `90d`, `1y`), step backward or forward with **‹ Prev** / **Next ›**, return to real time with **● Live**, or enter an exact **From** / **To** range and click **Apply Range**.
+- **Metric and scale switching**: toggle between **Energy (Wh)** (`Wh`/`kWh`, automatically falling back to trapezoidal active-power integration when coarse meter energy counters yield zero delta) and **Power (W)** (`W`/`kW`, overlaying a dashed red alert threshold line), and switch the Y-axis between **Linear** and **Log** (`log10(1 + value)`) scales.
+- **Bucket granularity and legend filtering**: leave **Bucket** on `Auto` (clean durations clamped to at most 360 buckets) or choose `1 min`, `5 min`, `15 min`, `1 hour`, or `1 day`; click any meter pill in the legend to toggle that meter's visibility and recalculate totals immediately.
+- **Zoom and bar inspection**: click **＋** / **－** / **Reset**, click-and-drag (or single-finger touch-drag) across the plot to brush-select a detail window, or scroll with the mouse wheel anchored at the cursor (down to a 60-second span, refetching higher-resolution buckets from the server); hover or tap any bar for a per-meter breakdown and click **Zoom into bucket** to drill into that interval.
+
+### HTTP and REST endpoints
+
+All routes below are served by the main upstream `http://127.0.0.1:18080`; `/api/*` routes are also available directly with `Access-Control-Allow-Origin: *` on `http://127.0.0.1:18081`. Request heads and POST bodies are each bounded to 16 KiB (`HTTP 413` when exceeded).
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `GET`, `HEAD` | `/`, `/index.html`, `/styles.css`, `/app.js`, `/manifest.webmanifest` | Embedded PWA application shell and Web App Manifest (`Cache-Control: no-store`). |
+| `GET`, `HEAD` | `/sw.js` | Progressive Web App Service Worker (`Service-Worker-Allowed: ./`, `Cache-Control: no-store`). |
+| `GET`, `HEAD` | `/favicon.ico`, `/apple-touch-icon.png`, `/icons/*` | Pre-rendered SVG/PNG/ICO app, iOS touch, maskable PWA, and notification badge icons (`Cache-Control: public, max-age=86400, immutable`). |
+| `GET`, `HEAD` | `/api/status` | Live status JSON (`application`, `threads`, `time`, `system`), including cached meter snapshots, redacted configuration, and alerting/Web Push state. |
+| `GET`, `HEAD` | `/api/history` | Bucketed per-meter consumption (`?from=<epoch>&to=<epoch>&bucket=<auto\|sec>`), returning energy (`Wh`), average/peak power (`W`), and available history bounds. |
+| `GET`, `HEAD` | `/api/push/vapid-public-key` | Returns the base64url P-256 VAPID public key and active subscription count. |
+| `POST` | `/api/push/subscribe` | Validates and stores a browser/PWA `PushSubscription` JSON payload in `webpush.json`. |
+| `POST` | `/api/push/unsubscribe` | Removes a stored push subscription matching `{"endpoint": "..."}`. |
+| `POST` | `/api/push/test` | Dispatches a test Web Push alert to one endpoint (`{"endpoint": "..."}`) or all active subscribers. |
+
 # Documentation
 
 TODO: Complete this section with all information that cannot be placed in the other sections due to requirement incompatibilities (e.g., architectural notes, design, etc.). Information must be well-organized into logical sub-sections (H2, H3), in the most appropriate order and following documentation best practices.
@@ -279,6 +415,8 @@ On every invocation the tool runs an online new-version check **before** argumen
 | `scripts/build.sh` | Pre-built distribution packager: cleans the generated state, removes stale `target/package/*.crate`, runs `cargo build --release` and `cargo package --no-verify`, and assembles `dist/` with the bundle archive `eastronsdmmonitor-<version>-<triple>.tar.gz` (`bin/eastronsdmmonitor`, `bin/sdm`, `README.md`, `LICENSE`), the `.crate` archive, and `SHA256SUMS`. |
 | `scripts/clean.sh` | Removes every repository-internal execution-generated temporary artifact, restores the canonical startup state, and preserves the tracked `dist/` build artifacts. |
 | `scripts/pre-release-check.sh` | Fail-fast release verification (shell syntax, `cargo check --all-targets`, `cargo test`, out-of-tree build, artifact validation) with baseline-guarded cleanup. |
+| `scripts/systemctl_install.sh` | Renders `scripts/eastronsdmmonitor.service` with the resolved binary path, installs it into `$HOME/.config/systemd/user/`, and enables/restarts the user unit. |
+| `scripts/systemctl_uninstall.sh` | Stops, disables, removes `$HOME/.config/systemd/user/eastronsdmmonitor.service`, reloads systemd, and clears failed state (idempotent when absent). |
 | `scripts/rename-me.sh` | One-shot template instantiation: renames a copy of the template across file contents, filenames, and paths. |
 
 `scripts/clean.sh` removes every `target/` directory at any depth, the `*.profraw` coverage raw data files, and the `lcov.info`, `cobertura.xml`, and `tarpaulin-report.html` coverage reports, preserving the `dist/` distribution directory with its tracked build artifacts. It is idempotent (absent targets are a successful no-op), never touches tracked files, untracked user files, `$HOME` application data, and never runs destructive git commands.
@@ -315,7 +453,7 @@ eslint src tests
 ./scripts/pre-release-check.sh
 ```
 
-The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, the meter list parsing, the Modbus RTU transaction validation, the reading history and its retention window, the capture runner against a scripted two-unit gateway, the status application rendering (`tests/status_application.test.js`, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
+The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, meter list parsing, Modbus RTU transaction validation, reading history and bucketed consumption queries, the capture runner against a scripted two-unit gateway, overload alerting hysteresis, Pushover and RS-485 physical alarm control, RFC 8291/8292 Web Push signing/encryption/storage, reverse-proxy HTTP/REST endpoints, the multi-device PWA status application (analog gauge, stacked history chart, zoom, iOS install guide, and Web Push controls in `tests/status_application.test.js`, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
 
 # License
 
