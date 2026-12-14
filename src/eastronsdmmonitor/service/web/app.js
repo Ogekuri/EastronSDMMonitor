@@ -172,6 +172,8 @@ const elements = {
   pushStatusText: document.getElementById("push-status-text"),
   pushToggleBtn: document.getElementById("push-toggle-btn"),
   pushTestBtn: document.getElementById("push-test-btn"),
+  pushIosGuide: document.getElementById("push-ios-guide"),
+  pushIosGuideBtn: document.getElementById("push-ios-guide-btn"),
   pushFeedback: document.getElementById("push-feedback"),
   historySummary: document.getElementById("history-summary"),
   historyPresets: document.getElementById("history-presets"),
@@ -217,6 +219,7 @@ const appState = {
   activeTab: "dashboard",
   swRegistration: null,
   pushSubscription: null,
+  vapidPublicKey: null,
   history: {
     windowSeconds: 86400,
     live: true,
@@ -479,7 +482,25 @@ function detectDeviceProfile(env) {
 }
 
 /**
- * @brief Apply the detected device profile to `document.documentElement`, header badge, and iOS install banner (REQ-121, REQ-122).
+ * @brief Synchronize inline iOS Home-Screen install guidance controls inside `#push-controls` (REQ-110, REQ-122).
+ * @details Shows the inline install steps and "How to Install" button exclusively when running
+ *          in non-standalone iOS Safari so users see why Push is disabled even if the top banner
+ *          was dismissed or scrolled out of view. Complexity: O(1).
+ * @param {object} profile Output of `detectDeviceProfile`.
+ * @satisfies REQ-110 REQ-122
+ */
+function syncIosInstallGuidance(profile) {
+  const needsIosInstall = Boolean(profile && profile.os === "ios" && !profile.standalone);
+  if (elements.pushIosGuide) {
+    elements.pushIosGuide.hidden = !needsIosInstall;
+  }
+  if (elements.pushIosGuideBtn) {
+    elements.pushIosGuideBtn.hidden = !needsIosInstall;
+  }
+}
+
+/**
+ * @brief Apply the detected device profile to `document.documentElement`, header badge, and iOS install guides (REQ-121, REQ-122).
  * @param {object} profile Output of `detectDeviceProfile`.
  * @satisfies REQ-121 REQ-122
  */
@@ -503,6 +524,7 @@ function applyDeviceProfile(profile) {
   if (elements.iosInstallBanner) {
     elements.iosInstallBanner.hidden = !(profile.os === "ios" && !profile.standalone && !dismissed);
   }
+  syncIosInstallGuidance(profile);
 }
 
 /**
@@ -1662,9 +1684,10 @@ function urlBase64ToUint8Array(base64Url) {
 }
 
 /**
- * @brief Update the Web Push control buttons and status summary text (REQ-110, REQ-122, REQ-123).
+ * @brief Update the Web Push control buttons, inline iOS install guidance, and status summary text (REQ-110, REQ-122, REQ-123).
  * @param {string} [feedback] Optional transient status message.
  * @param {boolean} [isError] When `true`, styles feedback as an error.
+ * @satisfies REQ-110 REQ-122 REQ-123
  */
 function updatePushUi(feedback, isError) {
   const profile = appState.deviceProfile || detectDeviceProfile();
@@ -1672,6 +1695,8 @@ function updatePushUi(feedback, isError) {
   const hasPush = typeof window !== "undefined" && "PushManager" in window;
   const hasNotif = typeof Notification !== "undefined";
   const subscribed = Boolean(appState.pushSubscription);
+
+  syncIosInstallGuidance(profile);
 
   if (elements.pushStatusText) {
     if (profile.os === "ios" && !profile.standalone) {
@@ -1704,9 +1729,51 @@ function updatePushUi(feedback, isError) {
 }
 
 /**
- * @brief Register the relative-scope Service Worker and inspect existing push subscription (REQ-123).
- * @return {Promise<void>} Resolves once SW state is inspected.
- * @satisfies REQ-123
+ * @brief Prefetch and cache the server VAPID public key from `./api/push/vapid-public-key` (REQ-117, REQ-120, REQ-123).
+ * @details Preloads the base64url VAPID public key into `appState.vapidPublicKey` during startup
+ *          so `toggleWebPushSubscription()` can invoke `pushManager.subscribe()` immediately after
+ *          `Notification.requestPermission()` without losing iOS Safari transient user activation.
+ *          Handles reverse-proxy `401`/`403` cleanly via `showAuthBanner()` and ignores transient
+ *          network or HTTP failures without disrupting startup. Complexity: O(1).
+ * @return {Promise<string|null>} Cached base64url public key or `null` when unavailable.
+ * @satisfies REQ-117 REQ-120 REQ-123
+ */
+async function prefetchVapidPublicKey() {
+  if (typeof fetch !== "function") {
+    return null;
+  }
+  try {
+    const keyResp = await fetch(PUSH_VAPID_URL, {
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (keyResp.status === 401 || keyResp.status === 403) {
+      showAuthBanner(keyResp.status);
+      return null;
+    }
+    if (!keyResp.ok) {
+      return null;
+    }
+    const keyDoc = await keyResp.json();
+    if (keyDoc && typeof keyDoc.public_key === "string" && keyDoc.public_key.length > 0) {
+      appState.vapidPublicKey = keyDoc.public_key;
+      return appState.vapidPublicKey;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @brief Register the relative-scope Service Worker, await active readiness, inspect existing subscription, and prefetch the VAPID key (REQ-117, REQ-120, REQ-123).
+ * @details Awaits `navigator.serviceWorker.ready` (with safe fallback when unavailable in stub or
+ *          restricted environments) so `appState.swRegistration` holds an active registration, then
+ *          prefetches the VAPID public key to preserve iOS Safari user activation on subscription.
+ *          Complexity: O(1).
+ * @return {Promise<void>} Resolves once SW state and VAPID prefetch complete.
+ * @satisfies REQ-117 REQ-120 REQ-123
  */
 async function initServiceWorkerAndPush() {
   updatePushUi();
@@ -1714,11 +1781,23 @@ async function initServiceWorkerAndPush() {
     return;
   }
   try {
-    const registration = await navigator.serviceWorker.register(SW_URL, { scope: "./" });
-    appState.swRegistration = registration;
-    if (registration.pushManager && typeof registration.pushManager.getSubscription === "function") {
+    const registered = await navigator.serviceWorker.register(SW_URL, { scope: "./" });
+    appState.swRegistration = registered;
+    if (navigator.serviceWorker.ready && typeof navigator.serviceWorker.ready.then === "function") {
+      try {
+        const readyRegistration = await navigator.serviceWorker.ready;
+        if (readyRegistration) {
+          appState.swRegistration = readyRegistration;
+        }
+      } catch {
+        // Keep the registered handle when ready rejects in stub/restricted runtimes.
+      }
+    }
+    const registration = appState.swRegistration;
+    if (registration && registration.pushManager && typeof registration.pushManager.getSubscription === "function") {
       appState.pushSubscription = await registration.pushManager.getSubscription();
     }
+    await prefetchVapidPublicKey();
     updatePushUi();
   } catch (error) {
     updatePushUi(`Service Worker registration skipped: ${error.message}`, false);
@@ -1726,11 +1805,34 @@ async function initServiceWorkerAndPush() {
 }
 
 /**
- * @brief Subscribe or unsubscribe this browser/iOS PWA from background Web Push alerts (REQ-117, REQ-123).
+ * @brief Subscribe or unsubscribe this browser/iOS PWA from background Web Push alerts (REQ-117, REQ-120, REQ-123).
+ * @details Preserves iOS Safari transient user activation by calling `Notification.requestPermission()`
+ *          and immediately invoking `pushManager.subscribe()` with the prefetched `appState.vapidPublicKey`
+ *          (falling back to an on-demand `./api/push/vapid-public-key` fetch only when uncached)
+ *          before posting the resulting subscription to `./api/push/subscribe`. Complexity: O(1).
  * @return {Promise<void>} Resolves when subscription state is synchronized with the server.
+ * @satisfies REQ-117 REQ-120 REQ-123
  */
 async function toggleWebPushSubscription() {
-  if (!appState.swRegistration || !appState.swRegistration.pushManager) {
+  let registration = appState.swRegistration;
+  if (
+    (!registration || (Object.prototype.hasOwnProperty.call(registration, "active") && !registration.active)) &&
+    typeof navigator !== "undefined" &&
+    navigator.serviceWorker &&
+    navigator.serviceWorker.ready &&
+    typeof navigator.serviceWorker.ready.then === "function"
+  ) {
+    try {
+      const readyRegistration = await navigator.serviceWorker.ready;
+      if (readyRegistration) {
+        registration = readyRegistration;
+        appState.swRegistration = readyRegistration;
+      }
+    } catch {
+      // Keep existing registration handle if ready rejects.
+    }
+  }
+  if (!registration || !registration.pushManager) {
     updatePushUi("Service Worker push manager unavailable.", true);
     return;
   }
@@ -1754,21 +1856,26 @@ async function toggleWebPushSubscription() {
       updatePushUi("Notification permission was not granted.", true);
       return;
     }
-    const keyResp = await fetch(PUSH_VAPID_URL, {
-      cache: "no-store",
-      credentials: "same-origin",
-      headers: { Accept: "application/json" },
-    });
-    if (keyResp.status === 401 || keyResp.status === 403) {
-      showAuthBanner(keyResp.status);
-      return;
+    let vapidKey = appState.vapidPublicKey;
+    if (!vapidKey) {
+      const keyResp = await fetch(PUSH_VAPID_URL, {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
+      if (keyResp.status === 401 || keyResp.status === 403) {
+        showAuthBanner(keyResp.status);
+        return;
+      }
+      if (!keyResp.ok) {
+        throw new Error(`VAPID key HTTP ${keyResp.status}`);
+      }
+      const keyDoc = await keyResp.json();
+      vapidKey = keyDoc.public_key;
+      appState.vapidPublicKey = vapidKey;
     }
-    if (!keyResp.ok) {
-      throw new Error(`VAPID key HTTP ${keyResp.status}`);
-    }
-    const keyDoc = await keyResp.json();
-    const applicationServerKey = urlBase64ToUint8Array(keyDoc.public_key);
-    const subscription = await appState.swRegistration.pushManager.subscribe({
+    const applicationServerKey = urlBase64ToUint8Array(vapidKey);
+    const subscription = await registration.pushManager.subscribe({
       userVisibleOnly: true,
       applicationServerKey,
     });
@@ -1783,6 +1890,10 @@ async function toggleWebPushSubscription() {
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(payload),
     });
+    if (subResp.status === 401 || subResp.status === 403) {
+      showAuthBanner(subResp.status);
+      return;
+    }
     if (!subResp.ok) {
       const errBody = await subResp.json().catch(() => ({}));
       throw new Error(errBody.error || `HTTP ${subResp.status}`);
@@ -2329,6 +2440,33 @@ function bindControls() {
     sendTestWebPush();
   });
 
+  on(elements.pushIosGuideBtn, "click", () => {
+    const profile = appState.deviceProfile || detectDeviceProfile();
+    if (profile.os !== "ios" || profile.standalone) {
+      return;
+    }
+    try {
+      if (typeof localStorage !== "undefined") {
+        if (typeof localStorage.removeItem === "function") {
+          localStorage.removeItem(IOS_DISMISS_STORAGE_KEY);
+        } else if (typeof localStorage.setItem === "function") {
+          localStorage.setItem(IOS_DISMISS_STORAGE_KEY, "0");
+        }
+      }
+    } catch {
+      // Ignore storage quota / privacy mode errors.
+    }
+    if (elements.iosInstallBanner) {
+      elements.iosInstallBanner.hidden = false;
+      if (typeof elements.iosInstallBanner.scrollIntoView === "function") {
+        elements.iosInstallBanner.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+    if (elements.pushIosGuide) {
+      elements.pushIosGuide.hidden = false;
+    }
+  });
+
   if (elements.historyPresets && elements.historyPresets.children) {
     for (const btn of Array.from(elements.historyPresets.children)) {
       on(btn, "click", () => {
@@ -2449,8 +2587,11 @@ window.EastronSDMMonitor = {
   setHistoryWindow,
   setActiveTab,
   fetchHistory,
+  initServiceWorkerAndPush,
+  prefetchVapidPublicKey,
   toggleWebPushSubscription,
   sendTestWebPush,
+  updatePushUi,
   appState,
 };
 

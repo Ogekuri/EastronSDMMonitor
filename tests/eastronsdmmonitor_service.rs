@@ -1430,7 +1430,7 @@ fn test_service_http_and_rest_routes_content_types_and_headers() {
 
     let sw_js = http_request(HTTP_ENDPOINT, "GET", "/sw.js").expect("GET /sw.js");
     assert_response_policy(&sw_js, 200, Some("application/javascript; charset=utf-8"));
-    assert_eq!(sw_js.header("Service-Worker-Allowed"), Some("./"));
+    assert_eq!(sw_js.header("Service-Worker-Allowed"), Some("/"));
 
     let styles = http_request(HTTP_ENDPOINT, "GET", "/styles.css").expect("GET /styles.css");
     assert_response_policy(&styles, 200, Some("text/css; charset=utf-8"));
@@ -1500,6 +1500,7 @@ fn test_service_bounded_post_413_proxy_delegation_history_and_push_routes() {
     for (asset_path, expected_mime) in [
         ("/favicon.ico", "image/x-icon"),
         ("/apple-touch-icon.png", "image/png"),
+        ("/apple-touch-icon-precomposed.png", "image/png"),
         ("/icons/apple-touch-icon-180.png", "image/png"),
         ("/icons/apple-touch-icon-167.png", "image/png"),
         ("/icons/apple-touch-icon-152.png", "image/png"),

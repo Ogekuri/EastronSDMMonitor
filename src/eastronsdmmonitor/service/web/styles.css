@@ -354,6 +354,10 @@ body {
   cursor: not-allowed;
 }
 
+.btn[hidden] {
+  display: none;
+}
+
 .btn-sm {
   padding: 0.35rem 0.65rem;
   font-size: 0.78rem;
@@ -628,6 +632,29 @@ body {
 
 .push-feedback.error {
   color: var(--bad);
+}
+
+.push-ios-guide {
+  margin-top: 0.65rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 9px;
+  border: 1px solid var(--banner-ios-border);
+  background: var(--banner-ios-bg);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.push-ios-guide[hidden] {
+  display: none;
+}
+
+.push-ios-steps {
+  margin: 0.35rem 0 0;
+  padding-left: 1.2rem;
+}
+
+.push-ios-steps li + li {
+  margin-top: 0.2rem;
 }
 
 /* Historical Stacked Bar Chart */

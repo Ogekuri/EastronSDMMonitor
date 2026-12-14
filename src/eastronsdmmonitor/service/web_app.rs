@@ -6,9 +6,10 @@
 //!          listen endpoint (REQ-130, REQ-131; default `127.0.0.1:18080`,
 //!          CTN-015) so an nginx reverse proxy requires only one upstream at
 //!          root or any subpath. Serves `/`, `/index.html`, `/styles.css`,
-//!          `/app.js`, `/sw.js` (with `Service-Worker-Allowed: ./`),
+//!          `/app.js`, `/sw.js` (with `Service-Worker-Allowed: /`),
 //!          `/manifest.webmanifest`, `/favicon.ico`, `/apple-touch-icon.png`,
-//!          and `/icons/*` with accurate MIME types and cache policies
+//!          `/apple-touch-icon-precomposed.png`, and `/icons/*` with accurate
+//!          MIME types and cache policies
 //!          (REQ-068, REQ-069, REQ-076). Rejects unsupported methods with
 //!          `405 Method Not Allowed` carrying an accurate `Allow` header and
 //!          unknown paths with `404 Not Found` (REQ-070). Complexity: O(asset
@@ -191,7 +192,7 @@ impl http::Handler for WebHandler {
     /// @brief Delegate `/api/*` to `RestHandler` and map static paths to embedded PWA assets.
     /// @details Enforces `GET`/`HEAD` on static assets (`405` with `Allow: GET, HEAD, OPTIONS`
     ///          otherwise), emits `Cache-Control: no-store` on HTML/CSS/JS/SW/manifest,
-    ///          `Service-Worker-Allowed: ./` on `/sw.js`, and immutable cache headers on icons
+    ///          `Service-Worker-Allowed: /` on `/sw.js`, and immutable cache headers on icons
     ///          (REQ-068, REQ-069, REQ-070, REQ-076). Complexity: O(asset size).
     /// @param request Parsed request.
     /// @return Response of the matched route or asset.
@@ -209,13 +210,15 @@ impl http::Handler for WebHandler {
                 "/styles.css" => Response::ok(TEXT_CSS, STYLES_CSS),
                 "/app.js" => Response::ok(TEXT_JAVASCRIPT, APP_JS),
                 "/sw.js" => Response::ok(TEXT_JAVASCRIPT, SW_JS)
-                    .with_header("Service-Worker-Allowed", "./"),
+                    .with_header("Service-Worker-Allowed", "/"),
                 "/manifest.webmanifest" => Response::ok(APPLICATION_MANIFEST, MANIFEST_WEBMANIFEST),
                 "/favicon.ico" | "/icons/favicon.ico" => {
                     Response::ok(IMAGE_ICO, ICON_FAVICON_ICO)
                         .with_cache_control(CACHE_CONTROL_IMMUTABLE_ASSET)
                 }
-                "/apple-touch-icon.png" | "/icons/apple-touch-icon-180.png" => {
+                "/apple-touch-icon.png"
+                | "/apple-touch-icon-precomposed.png"
+                | "/icons/apple-touch-icon-180.png" => {
                     Response::ok(IMAGE_PNG, ICON_APPLE_180)
                         .with_cache_control(CACHE_CONTROL_IMMUTABLE_ASSET)
                 }

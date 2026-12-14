@@ -11,11 +11,12 @@
   <meta name="apple-mobile-web-app-title" content="SDM Monitor">
   <meta name="description" content="Eastron SDM Monitor — live power pressure gauge, historical consumption analytics, and Web Push alerts.">
   <title>Eastron SDM Monitor</title>
-  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials">
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="./icons/favicon-16.png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon-180.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png">
   <link rel="apple-touch-icon" sizes="167x167" href="./icons/apple-touch-icon-167.png">
   <link rel="apple-touch-icon" sizes="152x152" href="./icons/apple-touch-icon-152.png">
@@ -52,7 +53,7 @@
   <div id="ios-install-banner" class="banner banner-ios" hidden>
     <div class="banner-body">
       <strong>Install on iPhone / iPad for Background Alerts</strong>
-      <span>Tap the Safari <strong>Share</strong> button, then choose <strong>Add to Home Screen</strong> to receive background Web Push notifications.</span>
+      <span>In Safari, tap <strong>•••</strong> or <strong>Share</strong>, choose <strong>Add to Home Screen</strong>, ensure <strong>Open as Web App</strong> is enabled, then launch SDM Monitor from the Home Screen icon to enable background Web Push alerts.</span>
     </div>
     <button id="ios-install-dismiss" type="button" class="btn btn-ghost">Dismiss</button>
   </div>
@@ -95,7 +96,17 @@
           <div class="push-actions">
             <button id="push-toggle-btn" type="button" class="btn btn-primary">Enable Push</button>
             <button id="push-test-btn" type="button" class="btn btn-secondary">Send Test Alert</button>
+            <button id="push-ios-guide-btn" type="button" class="btn btn-ghost" hidden>How to Install</button>
           </div>
+        </div>
+        <div id="push-ios-guide" class="push-ios-guide" hidden>
+          <strong>Enable Background Push on iPhone / iPad</strong>
+          <ol class="push-ios-steps">
+            <li>Open this page in <strong>Safari</strong>.</li>
+            <li>Tap <strong>•••</strong> or the <strong>Share</strong> button in the toolbar.</li>
+            <li>Choose <strong>Add to Home Screen</strong> and ensure <strong>Open as Web App</strong> is enabled.</li>
+            <li>Launch <strong>SDM Monitor</strong> from the Home Screen icon, then tap <strong>Enable Push</strong>.</li>
+          </ol>
         </div>
         <div id="push-feedback" class="push-feedback" aria-live="polite"></div>
       </div>

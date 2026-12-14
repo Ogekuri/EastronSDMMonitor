@@ -143,7 +143,13 @@ function createDocument() {
     getElementById(id) {
       if (!byId.has(id)) {
         const el = new Element("div");
-        if (id === "auth-banner" || id === "ios-install-banner" || id === "theme-toggle-wrap") {
+        if (
+          id === "auth-banner" ||
+          id === "ios-install-banner" ||
+          id === "theme-toggle-wrap" ||
+          id === "push-ios-guide" ||
+          id === "push-ios-guide-btn"
+        ) {
           el.hidden = true;
         }
         if (id === "theme-dark-toggle") {
@@ -267,6 +273,9 @@ function loadApplication(documents, options = {}) {
     maxTouchPoints: env.maxTouchPoints != null ? env.maxTouchPoints : 0,
     standalone: Boolean(env.navigatorStandalone),
   };
+  if (options.serviceWorker) {
+    navigatorObj.serviceWorker = options.serviceWorker;
+  }
 
   const storageObj = options.storageThrows
     ? {
@@ -276,13 +285,17 @@ function loadApplication(documents, options = {}) {
         setItem: () => {
           throw new Error("storage blocked");
         },
+        removeItem: () => {
+          throw new Error("storage blocked");
+        },
       }
     : {
         getItem: (k) => (store.has(k) ? store.get(k) : null),
         setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
       };
 
-  const context = vm.createContext({
+  const vmGlobals = {
     document,
     window: windowObj,
     navigator: navigatorObj,
@@ -291,6 +304,16 @@ function loadApplication(documents, options = {}) {
     localStorage: storageObj,
     fetch: async (url, opts) => {
       requests.push({ url, options: opts });
+      if (typeof options.onFetch === "function") {
+        options.onFetch(String(url), opts);
+      }
+      if (String(url).startsWith("./api/push/")) {
+        const handler = options.pushFetch;
+        if (typeof handler === "function") {
+          return handler(String(url), opts);
+        }
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
       if (String(url).startsWith("./api/history")) {
         const body = options.historyResponse || {
           from: SAMPLE_EPOCH - 3600,
@@ -321,7 +344,11 @@ function loadApplication(documents, options = {}) {
       intervals.push({ callback, delay });
       return intervals.length;
     },
-  });
+  };
+  if (options.notification) {
+    vmGlobals.Notification = options.notification;
+  }
+  const context = vm.createContext(vmGlobals);
   vm.runInContext(
     "Number.prototype.toLocaleString = function toLocaleStringPinned() { return String(this); };",
     context,
@@ -839,7 +866,11 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
   assert.match(HTML_SOURCE, /viewport-fit=cover/);
   assert.match(HTML_SOURCE, /apple-mobile-web-app-capable/);
   assert.match(HTML_SOURCE, /black-translucent/);
-  assert.match(HTML_SOURCE, /href="\.\/manifest\.webmanifest"/);
+  assert.match(HTML_SOURCE, /<link\s+rel="manifest"\s+href="\.\/manifest\.webmanifest"\s+crossorigin="use-credentials">/);
+  assert.match(HTML_SOURCE, /<link\s+rel="apple-touch-icon"\s+href="\.\/icons\/apple-touch-icon-180\.png">/);
+  assert.match(HTML_SOURCE, /Open as Web App/);
+  assert.match(HTML_SOURCE, /id="push-ios-guide"/);
+  assert.match(HTML_SOURCE, /id="push-ios-guide-btn"/);
   assert.match(HTML_SOURCE, /src="\.\/app\.js"/);
 
   assert.match(SW_SOURCE, /\/api\//, "Service Worker bypasses /api/* cache");
@@ -1000,4 +1031,197 @@ test("SVG gauge and stacked history chart synchronize dark and light palettes wi
   assert.match(CSS_SOURCE, /@media \(prefers-color-scheme: light\)/);
   assert.match(CSS_SOURCE, /html\[data-theme="light"\]/);
   assert.match(CSS_SOURCE, /\.theme-toggle\[hidden\]/);
+});
+
+// @satisfies REQ-110 REQ-122 TST-069
+test("iOS Safari non-standalone shows inline install guide even after dismissing top banner and hides it in standalone PWA", async () => {
+  const app = loadApplication([statusWith(null)], {
+    env: {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+      platform: "iPhone",
+      maxTouchPoints: 5,
+      innerWidth: 390,
+      innerHeight: 844,
+      coarsePointer: true,
+      standalone: false,
+    },
+  });
+  await settled();
+
+  const banner = app.document.getElementById("ios-install-banner");
+  const inlineGuide = app.document.getElementById("push-ios-guide");
+  const guideBtn = app.document.getElementById("push-ios-guide-btn");
+  const pushToggle = app.document.getElementById("push-toggle-btn");
+
+  assert.equal(banner.hidden, false, "top iOS install banner starts visible");
+  assert.equal(inlineGuide.hidden, false, "inline iOS install guide is visible in push-controls");
+  assert.equal(guideBtn.hidden, false, "How to Install button is visible in push-controls");
+  assert.equal(pushToggle.disabled, true, "Enable Push is disabled in iOS Safari tab mode");
+
+  // Dismissing the top banner keeps the inline push install guide visible
+  app.document.getElementById("ios-install-dismiss").dispatch("click");
+  assert.equal(banner.hidden, true, "top banner hides when dismissed");
+  assert.equal(app.storage.get("eastronsdm_ios_install_dismissed"), "1");
+  assert.equal(inlineGuide.hidden, false, "inline guide stays visible after dismissing top banner");
+  assert.equal(guideBtn.hidden, false, "How to Install button stays visible after dismissing top banner");
+
+  // Clicking How to Install re-opens the top install banner and clears dismissal
+  guideBtn.dispatch("click");
+  assert.equal(banner.hidden, false, "How to Install re-shows top install banner");
+  assert.notEqual(app.storage.get("eastronsdm_ios_install_dismissed"), "1");
+
+  // Switching to iOS standalone PWA hides both top banner and inline install controls
+  const iphonePwa = app.api.detectDeviceProfile({
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)",
+    platform: "iPhone",
+    maxTouchPoints: 5,
+    innerWidth: 390,
+    innerHeight: 844,
+    coarsePointer: true,
+    standalone: true,
+  });
+  app.api.applyDeviceProfile(iphonePwa);
+  assert.equal(banner.hidden, true, "standalone PWA hides top install banner");
+  assert.equal(inlineGuide.hidden, true, "standalone PWA hides inline install guide");
+  assert.equal(guideBtn.hidden, true, "standalone PWA hides How to Install button");
+});
+
+// @satisfies REQ-117 REQ-120 REQ-123 TST-069
+test("Service Worker init awaits ready, prefetches VAPID key, and preserves user gesture on Web Push subscribe", async () => {
+  const sampleVapidKey = Buffer.alloc(65, 0x04).toString("base64url");
+  const events = [];
+  const fakeSubscription = {
+    endpoint: "https://web.push.apple.com/QTestEndpoint",
+    toJSON() {
+      return {
+        endpoint: this.endpoint,
+        keys: { p256dh: "p256dh-key", auth: "auth-key" },
+      };
+    },
+    unsubscribe: async () => true,
+  };
+  const activeRegistration = {
+    active: { state: "activated" },
+    pushManager: {
+      getSubscription: async () => null,
+      subscribe: async (opts) => {
+        events.push("pushManager.subscribe");
+        assert.equal(opts.userVisibleOnly, true);
+        assert.equal(opts.applicationServerKey.length, 65);
+        return fakeSubscription;
+      },
+    },
+  };
+  const installingRegistration = {
+    active: null,
+    pushManager: {
+      getSubscription: async () => null,
+      subscribe: async () => {
+        throw new Error("should use ready active registration");
+      },
+    },
+  };
+
+  const app = loadApplication([statusWith(null)], {
+    env: {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)",
+      platform: "iPhone",
+      maxTouchPoints: 5,
+      innerWidth: 390,
+      innerHeight: 844,
+      coarsePointer: true,
+      standalone: true,
+    },
+    serviceWorker: {
+      register: async (url, opts) => {
+        assert.equal(url, "./sw.js");
+        assert.equal(opts.scope, "./");
+        return installingRegistration;
+      },
+      ready: Promise.resolve(activeRegistration),
+    },
+    notification: {
+      permission: "default",
+      requestPermission: async () => {
+        events.push("requestPermission");
+        return "granted";
+      },
+    },
+    onFetch: (url) => {
+      if (url.startsWith("./api/push/")) {
+        events.push(`fetch:${url}`);
+      }
+    },
+    pushFetch: async (url) => {
+      if (url === "./api/push/vapid-public-key") {
+        return { ok: true, status: 200, json: async () => ({ enabled: true, public_key: sampleVapidKey }) };
+      }
+      if (url === "./api/push/subscribe") {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  await settled();
+
+  assert.equal(app.api.appState.swRegistration, activeRegistration, "awaits navigator.serviceWorker.ready");
+  assert.equal(app.api.appState.vapidPublicKey, sampleVapidKey, "prefetches VAPID public key on startup");
+  assert.deepEqual(events, ["fetch:./api/push/vapid-public-key"]);
+
+  // Reset event trace and subscribe: zero fetch calls between requestPermission and pushManager.subscribe
+  events.length = 0;
+  await app.api.toggleWebPushSubscription();
+  assert.deepEqual(
+    events,
+    ["requestPermission", "pushManager.subscribe", "fetch:./api/push/subscribe"],
+    "preserves iOS Safari transient user activation by avoiding network fetch before subscribe()",
+  );
+  assert.equal(app.api.appState.pushSubscription, fakeSubscription);
+  assert.equal(app.document.getElementById("push-toggle-btn").textContent, "Disable Push");
+
+  // 401 during VAPID prefetch triggers auth banner cleanly without breaking startup
+  const authApp = loadApplication([statusWith(null)], {
+    serviceWorker: {
+      register: async () => activeRegistration,
+      ready: Promise.resolve(activeRegistration),
+    },
+    notification: { permission: "default", requestPermission: async () => "granted" },
+    pushFetch: async (url) => {
+      if (url === "./api/push/vapid-public-key") {
+        return { ok: false, status: 401, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  await settled();
+  assert.equal(authApp.document.getElementById("auth-banner").hidden, false, "401 on VAPID prefetch shows auth banner");
+  assert.equal(authApp.api.appState.vapidPublicKey, null);
+
+  // Transient error during VAPID prefetch falls back to on-demand fetch during subscribe
+  let vapidCalls = 0;
+  const fallbackApp = loadApplication([statusWith(null)], {
+    serviceWorker: {
+      register: async () => activeRegistration,
+      ready: Promise.resolve(activeRegistration),
+    },
+    notification: { permission: "default", requestPermission: async () => "granted" },
+    pushFetch: async (url) => {
+      if (url === "./api/push/vapid-public-key") {
+        vapidCalls += 1;
+        if (vapidCalls === 1) {
+          return { ok: false, status: 503, json: async () => ({}) };
+        }
+        return { ok: true, status: 200, json: async () => ({ enabled: true, public_key: sampleVapidKey }) };
+      }
+      if (url === "./api/push/subscribe") {
+        return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    },
+  });
+  await settled();
+  assert.equal(fallbackApp.api.appState.vapidPublicKey, null, "transient 503 leaves key uncached");
+  await fallbackApp.api.toggleWebPushSubscription();
+  assert.equal(vapidCalls, 2, "fetches VAPID key on-demand when not yet cached");
+  assert.equal(fallbackApp.api.appState.pushSubscription, fakeSubscription);
 });
