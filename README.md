@@ -55,7 +55,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 - **Self-upgrade** from crates.io (`--upgrade`), forced full re-download (`--force`), or the GitHub `develop` branch (`--develop`).
 - **One-command removal** (`--uninstall`) — on non-Linux systems the exact manual command is printed instead.
 - **Colored console notifications** (bright green for availability, bright red for errors), hardcoded in the embedded internal color JSON of `src/eastronsdmmonitor/colors.rs`.
-- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `http`, `rest`, `capture`, `alerting`, `logging`, and `auto_update`.
+- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `http`, `capture`, `alerting`, `logging`, and `auto_update`.
 - **Release automation**: a GitHub release for every version tag and OIDC Trusted Publishing to crates.io for `master` tags.
 
 # Quick Start
@@ -216,10 +216,8 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | Section | Parameter | Type | Allowed values | Default | Description |
 | --- | --- | --- | --- | --- | --- |
 | `version_check` | `disable-version-check` | Selection | `no`, `yes` | `no` | Disable the automatic online version check executed before argument parsing; `--ver` and `--version` stay active. |
-| `http` | `host` | Host | IPv4, IPv6, or hostname | `127.0.0.1` | Listen address for the HTTP/PWA server; rebinds live on `SIGHUP` when changed. |
-| `http` | `port` | Positive integer | `1..65535` | `18080` | TCP listen port for the HTTP/PWA server; rebinds live on `SIGHUP` when changed. |
-| `rest` | `host` | Host | IPv4, IPv6, or hostname | `127.0.0.1` | Listen address for the standalone REST API; rebinds live on `SIGHUP` when changed. |
-| `rest` | `port` | Positive integer | `1..65535` | `18081` | TCP listen port for the standalone REST API; rebinds live on `SIGHUP` when changed. |
+| `http` | `host` | Host | IPv4, IPv6, or hostname | `127.0.0.1` | Listen address for the unified HTTP/PWA and `/api/*` server; rebinds live on `SIGHUP` when changed. |
+| `http` | `port` | Positive integer | `1..65535` | `18080` | TCP listen port for the unified HTTP/PWA and `/api/*` server; rebinds live on `SIGHUP` when changed. |
 | `capture` | `devices` | Meters | comma-separated `IP:port/unit[=Label]` entries (`1..247`; optional label 1–64 chars, no commas or control chars) or empty | `""` | Meter addresses, Modbus unit numbers, and optional human-readable labels to poll. |
 | `capture` | `poll-seconds` | Positive integer | `1..65535` | `5` | Meter acquisition period in seconds. |
 | `capture` | `save-seconds` | Positive integer | `1..65535` | `300` | History disk checkpoint period in seconds. |
@@ -239,7 +237,7 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | `auto_update` | `check-seconds` | Positive integer | `60..65535` | `300` | Interval in seconds between automatic release checks in service mode. |
 | `auto_update` | `pushover-priority` | Selection | `-2`, `-1`, `0`, `1`, `2` | `0` | Pushover priority for post-update confirmation notifications (`-2` lowest to `2` emergency). |
 
-`http:host` and `rest:host` accept IPv4 addresses, bare IPv6 addresses (without brackets), or RFC 1123 hostnames. Configuration validation rejects colliding HTTP and REST endpoints when both share the same TCP port with equal normalized IP addresses, same-family unspecified wildcard addresses (`0.0.0.0` for IPv4 or `::` for IPv6), or hostnames matching case-insensitively.
+`http:host` accepts IPv4 addresses, bare IPv6 addresses (without brackets), or RFC 1123 hostnames, and `http:port` accepts TCP ports in `1..65535` (default `18080`).
 
 ### Meter capture and systemd service
 
@@ -260,7 +258,7 @@ The gateway must carry transparent RTU frames over TCP, not Modbus TCP with an M
 
 ### Configuration commands
 
-Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `http`, `rest`, `capture`, `alerting`, `logging`, and `auto_update` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
+Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `http`, `capture`, `alerting`, `logging`, and `auto_update` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
 
 | Command | Behavior |
 | --- | --- |
@@ -283,15 +281,11 @@ eastronsdmmonitor --get version_check:disable-version-check
 eastronsdmmonitor --set version_check:disable-version-check yes
 eastronsdmmonitor --unset version_check:disable-version-check
 
-# Customize the HTTP/PWA and standalone REST listen endpoints (applied live on SIGHUP) and restore defaults.
+# Customize the unified HTTP/PWA and /api/* listen endpoint (applied live on SIGHUP) and restore defaults.
 eastronsdmmonitor --set http:host 0.0.0.0
 eastronsdmmonitor --set http:port 8080
 eastronsdmmonitor --get http
-eastronsdmmonitor --set rest:host ::1
-eastronsdmmonitor --set rest:port 18091
-eastronsdmmonitor --get rest:port
 eastronsdmmonitor --unset http
-eastronsdmmonitor --unset rest
 ```
 
 On any configuration failure the tool exits with code `1`, prints a diagnostic on stderr, and emits nothing on stdout.
@@ -307,7 +301,7 @@ Both colors drive the version-check notifications; no CLI option, configuration 
 
 ## Web interface (PWA) and reverse-proxy deployment
 
-By default, `service` mode binds two loopback endpoints: the main HTTP/PWA server on `http://127.0.0.1:18080` and a standalone CORS-enabled REST API on `http://127.0.0.1:18081`. Both listen addresses and ports can be customized via `http:host`, `http:port`, `rest:host`, and `rest:port` and are rebound live on `SIGHUP` when changed (conflicting HTTP and REST endpoints are rejected). The main HTTP server distributes all embedded web assets and delegates same-origin `/api/*` requests directly to the shared REST handler, so remote access through a reverse proxy requires only one upstream (default `http://127.0.0.1:18080`). All frontend assets, Service Worker registration (`./sw.js`), Web App Manifest (`./manifest.webmanifest`), and API calls (`./api/status`, `./api/history`, `./api/push/*`) use strictly relative paths with `credentials: "same-origin"`, working unchanged at either the domain root (`/`) or a subpath (such as `/sdm/`).
+In `service` mode, the supervisor runs four slots (`http-server`, `data-capture-monitoring`, `alerting`, `auto-update`), with `http-server` binding a single unified loopback listener (default `http://127.0.0.1:18080`). The listen address and port can be customized via `http:host` and `http:port` and are rebound live on `SIGHUP` when changed. This single-socket listener distributes all embedded web assets and delegates all same-origin `/api/*` requests directly to the internal REST handler without standalone wildcard CORS headers, so remote access through a reverse proxy requires only one upstream (default `http://127.0.0.1:18080`). All frontend assets, Service Worker registration (`./sw.js`), Web App Manifest (`./manifest.webmanifest`), and API calls (`./api/status`, `./api/history`, `./api/push/*`) use strictly relative paths with `credentials: "same-origin"`, working unchanged at either the domain root (`/`) or a subpath (such as `/sdm/`).
 
 ### Deploying behind nginx (TLS and authentication delegated to nginx)
 
@@ -443,7 +437,7 @@ The **Historical Consumption** card plots per-meter stacked vertical bars from `
 
 ### HTTP and REST endpoints
 
-All routes below are served by the main HTTP/PWA listener (default `http://127.0.0.1:18080`, configured via `http:host` and `http:port`); `/api/*` routes are also available directly with `Access-Control-Allow-Origin: *` on the standalone REST API listener (default `http://127.0.0.1:18081`, configured via `rest:host` and `rest:port`), and both listeners rebind live on `SIGHUP` when updated. Request heads and POST bodies are each bounded to 16 KiB (`HTTP 413` when exceeded).
+All routes below are served by the unified `http-server` listener (default `http://127.0.0.1:18080`, configured via `http:host` and `http:port`), which rebinds live on `SIGHUP` when updated and serves same-origin `/api/*` endpoints without standalone wildcard CORS headers. Request heads and POST bodies are each bounded to 16 KiB (`HTTP 413` when exceeded).
 
 | Method | Route | Purpose |
 | --- | --- | --- |
