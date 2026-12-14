@@ -540,14 +540,14 @@ fn test_read_metric_validates_replies_over_loopback() {
 // L3: embedded status application
 // ---------------------------------------------------------------------------
 
-/// @brief REQ-077, REQ-096, REQ-097, REQ-120..REQ-127 (TST-060, TST-069..TST-072): the
+/// @brief REQ-077, REQ-096, REQ-097, REQ-120..REQ-129 (TST-060, TST-069..TST-073): the
 ///        embedded status application executed under Node renders units, placeholders, totals,
-///        reverse-proxy relative URLs, multi-device profiles, pressure gauge, and stacked history
-///        chart.
-/// @details expected_output = `node --test --test-reporter=tap` exits `0` with ten passing
+///        reverse-proxy relative URLs, multi-device profiles, pressure gauge, stacked history
+///        chart, and automatic light/dark theming with conditional dark-theme fallback.
+/// @details expected_output = `node --test --test-reporter=tap` exits `0` with thirteen passing
 ///          subtests and no failing line; expected_exception = none. Installed-only condition:
 ///          Node absent prints `SKIP:` and returns.
-/// @satisfies REQ-077 REQ-096 REQ-097 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 TST-060 TST-069 TST-070 TST-071 TST-072
+/// @satisfies REQ-077 REQ-096 REQ-097 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073
 #[test]
 fn test_status_application_node_suite_renders_cached_meters() {
     let node = match optional_tool("node") {
@@ -572,7 +572,7 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 10\n"), "{stdout}");
+    assert!(stdout.contains("# pass 13\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
 }

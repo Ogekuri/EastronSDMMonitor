@@ -11,8 +11,11 @@
  *          interactive stacked historical consumption bar chart with variable window, scale
  *          switching, legend filtering, and brush/wheel/button zoom (REQ-125 to REQ-127), and
  *          manages Service Worker registration and RFC 8291/8292 Web Push subscriptions
- *          (REQ-110, REQ-122, REQ-123). Complexity: O(buckets x devices) per chart render.
- * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127
+ *          (REQ-110, REQ-122, REQ-123). Automatically detects browser light/dark
+ *          `prefers-color-scheme` with reactive live updates and renders a conditional
+ *          dark-theme fallback toggle (enabled by default) only when automatic detection is
+ *          unavailable (REQ-128, REQ-129). Complexity: O(buckets x devices) per chart render.
+ * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129
  */
 
 const STATUS_URL = "./api/status";
@@ -35,19 +38,119 @@ const GAUGE_END_DEG = 135;
 const GAUGE_SPAN_DEG = GAUGE_END_DEG - GAUGE_START_DEG;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const IOS_DISMISS_STORAGE_KEY = "eastronsdm_ios_install_dismissed";
+const THEME_FALLBACK_STORAGE_KEY = "eastronsdm_fallback_dark_theme";
 
-const SERIES_PALETTE = [
-  "#38bdf8",
-  "#a855f7",
-  "#22c55e",
-  "#f59e0b",
-  "#f43f5e",
-  "#14b8a6",
-  "#eab308",
-  "#818cf8",
-];
+/**
+ * @brief Theme-aware color palettes for PWA metadata, analog gauge SVGs, and stacked history charts (REQ-128).
+ * @details Defines WCAG-AA dark and light palettes synchronized with CSS custom properties in `styles.css`.
+ * @satisfies REQ-128
+ */
+const THEME_PALETTES = Object.freeze({
+  dark: Object.freeze({
+    metaThemeColor: "#0b1120",
+    colorScheme: "dark",
+    series: [
+      "#38bdf8",
+      "#a855f7",
+      "#22c55e",
+      "#f59e0b",
+      "#f43f5e",
+      "#14b8a6",
+      "#eab308",
+      "#818cf8",
+    ],
+    gauge: Object.freeze({
+      bezelStops: ["#475569", "#1e293b", "#334155"],
+      bezelStroke: "#64748b",
+      dialStops: ["#1a2842", "#0c1425", "#050914"],
+      dialStroke: "#0f172a",
+      trackStroke: "#1e293b",
+      zoneNormal: "#22c55e",
+      zoneWarning: "#f59e0b",
+      zoneAlert: "#ef4444",
+      zoneUnavailable: "#94a3b8",
+      tickMajor: "#e2e8f0",
+      tickMinor: "#64748b",
+      tickLabel: "#94a3b8",
+      setpointFill: "#ef4444",
+      setpointStroke: "#fee2e2",
+      peakStroke: "#fb923c",
+      needlePrimary: "#f8fafc",
+      needleAccent: "#38bdf8",
+      hubFill: "#334155",
+      hubStroke: "#94a3b8",
+      hubCenter: "#38bdf8",
+      lcdFill: "#070c17",
+      lcdStroke: "#243451",
+      lcdPrimaryText: "#f8fafc",
+      lcdSecondaryText: "#94a3b8",
+    }),
+    chart: Object.freeze({
+      gridStroke: "#1e293b",
+      axisText: "#94a3b8",
+      selectedFill: "rgba(56, 189, 248, 0.14)",
+      thresholdStroke: "#ef4444",
+      thresholdLabel: "#f87171",
+      brushFill: "rgba(56, 189, 248, 0.24)",
+      brushStroke: "#38bdf8",
+    }),
+  }),
+  light: Object.freeze({
+    metaThemeColor: "#f1f5f9",
+    colorScheme: "light",
+    series: [
+      "#0284c7",
+      "#7c3aed",
+      "#16a34a",
+      "#d97706",
+      "#e11d48",
+      "#0d9488",
+      "#ca8a04",
+      "#4f46e5",
+    ],
+    gauge: Object.freeze({
+      bezelStops: ["#e2e8f0", "#cbd5e1", "#94a3b8"],
+      bezelStroke: "#94a3b8",
+      dialStops: ["#ffffff", "#f8fafc", "#e2e8f0"],
+      dialStroke: "#cbd5e1",
+      trackStroke: "#e2e8f0",
+      zoneNormal: "#16a34a",
+      zoneWarning: "#d97706",
+      zoneAlert: "#dc2626",
+      zoneUnavailable: "#64748b",
+      tickMajor: "#1e293b",
+      tickMinor: "#94a3b8",
+      tickLabel: "#475569",
+      setpointFill: "#dc2626",
+      setpointStroke: "#ffffff",
+      peakStroke: "#ea580c",
+      needlePrimary: "#0f172a",
+      needleAccent: "#0284c7",
+      hubFill: "#cbd5e1",
+      hubStroke: "#475569",
+      hubCenter: "#0284c7",
+      lcdFill: "#f1f5f9",
+      lcdStroke: "#cbd5e1",
+      lcdPrimaryText: "#0f172a",
+      lcdSecondaryText: "#475569",
+    }),
+    chart: Object.freeze({
+      gridStroke: "#cbd5e1",
+      axisText: "#475569",
+      selectedFill: "rgba(2, 132, 199, 0.14)",
+      thresholdStroke: "#dc2626",
+      thresholdLabel: "#b91c1c",
+      brushFill: "rgba(2, 132, 199, 0.2)",
+      brushStroke: "#0284c7",
+    }),
+  }),
+});
 
 const elements = {
+  metaThemeColor: document.getElementById("meta-theme-color"),
+  metaColorScheme: document.getElementById("meta-color-scheme"),
+  themeToggleWrap: document.getElementById("theme-toggle-wrap"),
+  themeDarkToggle: document.getElementById("theme-dark-toggle"),
   connection: document.getElementById("connection"),
   deviceBadge: document.getElementById("device-badge"),
   headerAlertBadge: document.getElementById("header-alert-badge"),
@@ -103,6 +206,8 @@ const elements = {
 
 const appState = {
   systemSampledAt: "",
+  theme: "dark",
+  themeMode: "auto",
   deviceProfile: null,
   peakPowerWatts: 0,
   lastPowerWatts: null,
@@ -129,6 +234,167 @@ const appState = {
 };
 
 /**
+ * @brief Return the SVG and metadata palette matching the requested theme (REQ-128).
+ * @details Maps `"light"` to `THEME_PALETTES.light` and all other values to `THEME_PALETTES.dark`.
+ *          Complexity: O(1). Side effects: none.
+ * @param {string} [theme] Target theme name (`"light"` or `"dark"`, defaults to `appState.theme`).
+ * @return {object} Immutable theme palette object.
+ * @satisfies REQ-128
+ */
+function getThemePalette(theme) {
+  const active = theme != null ? theme : appState.theme;
+  return active === "light" ? THEME_PALETTES.light : THEME_PALETTES.dark;
+}
+
+/**
+ * @brief Detect browser `prefers-color-scheme` or resolve the conditional dark-theme fallback (REQ-128, REQ-129).
+ * @details Treats automatic detection as available only when `matchMedia` executes without throwing
+ *          and at least one of `(prefers-color-scheme: dark)` or `(prefers-color-scheme: light)`
+ *          matches with `media !== "not all"`. When unavailable, enters manual fallback mode,
+ *          reading `THEME_FALLBACK_STORAGE_KEY` from `localStorage` on a best-effort basis and
+ *          defaulting to `"dark"` (dark flag enabled). Complexity: O(1). Side effects: none.
+ * @param {object} [env] Optional `{ matchMedia, storage }` override for deterministic unit testing.
+ * @return {{theme: string, mode: string, autoSupported: boolean}} Resolved theme state.
+ * @satisfies REQ-128 REQ-129
+ */
+function detectThemePreference(env) {
+  const source = env || {};
+  const hasEnvMatchMedia = Object.prototype.hasOwnProperty.call(source, "matchMedia");
+  const hasMatchMedia = hasEnvMatchMedia
+    ? typeof source.matchMedia === "function"
+    : typeof window !== "undefined" && typeof window.matchMedia === "function";
+
+  if (hasMatchMedia) {
+    try {
+      const queryMedia = (query) => (hasEnvMatchMedia ? source.matchMedia(query) : window.matchMedia(query));
+      const darkMql = queryMedia("(prefers-color-scheme: dark)");
+      const lightMql = queryMedia("(prefers-color-scheme: light)");
+      const darkMatches = Boolean(darkMql && darkMql.media !== "not all" && darkMql.matches === true);
+      const lightMatches = Boolean(lightMql && lightMql.media !== "not all" && lightMql.matches === true);
+      if (darkMatches || lightMatches) {
+        return {
+          theme: darkMatches ? "dark" : "light",
+          mode: "auto",
+          autoSupported: true,
+        };
+      }
+    } catch {
+      // Fall back to manual dark-theme toggle when matchMedia throws.
+    }
+  }
+
+  let stored = null;
+  try {
+    const storage = Object.prototype.hasOwnProperty.call(source, "storage")
+      ? source.storage
+      : typeof localStorage !== "undefined"
+        ? localStorage
+        : null;
+    if (storage && typeof storage.getItem === "function") {
+      stored = storage.getItem(THEME_FALLBACK_STORAGE_KEY);
+    }
+  } catch {
+    // Keep dark default when storage is unavailable or restricted.
+  }
+
+  const isLight = stored === "0" || stored === "false" || stored === "light";
+  return {
+    theme: isLight ? "light" : "dark",
+    mode: "manual",
+    autoSupported: false,
+  };
+}
+
+/**
+ * @brief Apply the active theme to root attributes, PWA metadata, fallback toggle visibility, and SVG views (REQ-128, REQ-129).
+ * @details Sets `data-theme` and `data-theme-mode` on `document.documentElement`, synchronizes
+ *          `meta[name="theme-color"]` and `meta[name="color-scheme"]`, shows `#theme-toggle-wrap`
+ *          only when `mode === "manual"`, reflects dark state on `#theme-dark-toggle`, and
+ *          re-renders the SVG power gauge and historical chart unless `options.rerender === false`.
+ *          Complexity: O(1) plus SVG render cost. Side effects: mutates DOM and `appState`.
+ * @param {string} theme Target theme (`"light"` or `"dark"`).
+ * @param {string} [mode] Theme mode (`"auto"` or `"manual"`, defaults to `appState.themeMode`).
+ * @param {object} [options] Optional `{ rerender }` control flag.
+ * @return {{theme: string, mode: string, palette: object}} Applied theme snapshot.
+ * @satisfies REQ-128 REQ-129
+ */
+function applyTheme(theme, mode, options) {
+  const resolvedTheme = theme === "light" ? "light" : "dark";
+  const resolvedMode = mode === "manual" || mode === "auto" ? mode : appState.themeMode;
+  const opts = options || {};
+  const palette = getThemePalette(resolvedTheme);
+
+  appState.theme = resolvedTheme;
+  appState.themeMode = resolvedMode;
+
+  if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
+    document.documentElement.setAttribute("data-theme", resolvedTheme);
+    document.documentElement.setAttribute("data-theme-mode", resolvedMode);
+  }
+  if (elements.metaThemeColor && typeof elements.metaThemeColor.setAttribute === "function") {
+    elements.metaThemeColor.setAttribute("content", palette.metaThemeColor);
+  }
+  if (elements.metaColorScheme && typeof elements.metaColorScheme.setAttribute === "function") {
+    elements.metaColorScheme.setAttribute("content", palette.colorScheme);
+  }
+  if (elements.themeToggleWrap) {
+    elements.themeToggleWrap.hidden = resolvedMode !== "manual";
+  }
+  if (elements.themeDarkToggle) {
+    elements.themeDarkToggle.checked = resolvedTheme === "dark";
+  }
+
+  if (opts.rerender !== false) {
+    renderPowerGauge(appState.lastPowerWatts, appState.lastThresholdWatts, appState.lastAlerting);
+    if (appState.history.data) {
+      renderHistoryChart();
+    }
+  }
+  return { theme: resolvedTheme, mode: resolvedMode, palette };
+}
+
+/**
+ * @brief Initialize automatic theme detection with reactive media listeners or conditional dark-theme fallback (REQ-128, REQ-129).
+ * @details Runs initial detection via `detectThemePreference()`, applies root attributes and
+ *          metadata prior to initial SVG rendering, and registers `change` listeners (with legacy
+ *          `addListener` fallback) on `prefers-color-scheme` queries when automatic detection is
+ *          available. Complexity: O(1). Side effects: updates DOM theme state and binds listeners.
+ * @return {{theme: string, mode: string, autoSupported: boolean}} Initial detected theme state.
+ * @satisfies REQ-128 REQ-129
+ */
+function initTheme() {
+  const initial = detectThemePreference();
+  applyTheme(initial.theme, initial.mode, { rerender: false });
+
+  if (initial.autoSupported && typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    const handleChange = () => {
+      const updated = detectThemePreference();
+      if (updated.theme !== appState.theme || updated.mode !== appState.themeMode) {
+        applyTheme(updated.theme, updated.mode);
+      }
+    };
+    const bindMediaListener = (query) => {
+      try {
+        const mql = window.matchMedia(query);
+        if (!mql) {
+          return;
+        }
+        if (typeof mql.addEventListener === "function") {
+          mql.addEventListener("change", handleChange);
+        } else if (typeof mql.addListener === "function") {
+          mql.addListener(handleChange);
+        }
+      } catch {
+        // Ignore listener registration errors on restricted runtimes.
+      }
+    };
+    bindMediaListener("(prefers-color-scheme: dark)");
+    bindMediaListener("(prefers-color-scheme: light)");
+  }
+  return initial;
+}
+
+/**
  * @brief Classify client device type, OS (including iPadOS), PWA standalone mode, orientation, and input mode (REQ-121).
  * @param {object} [env] Optional environment override for deterministic unit testing.
  * @return {object} Device profile `{ deviceType, os, standalone, orientation, inputMode, label }`.
@@ -145,17 +411,25 @@ function detectDeviceProfile(env) {
   );
   const width = Number(source.innerWidth != null ? source.innerWidth : win.innerWidth || 1280);
   const height = Number(source.innerHeight != null ? source.innerHeight : win.innerHeight || 800);
+  const safeQueryMatches = (query) => {
+    if (typeof win.matchMedia !== "function") {
+      return false;
+    }
+    try {
+      const mql = win.matchMedia(query);
+      return Boolean(mql && mql.matches);
+    } catch {
+      return false;
+    }
+  };
   const coarsePointer =
     source.coarsePointer != null
       ? Boolean(source.coarsePointer)
-      : typeof win.matchMedia === "function" &&
-        Boolean(win.matchMedia("(pointer: coarse)").matches);
+      : safeQueryMatches("(pointer: coarse)");
   const standalone =
     source.standalone != null
       ? Boolean(source.standalone)
-      : Boolean(nav.standalone === true) ||
-        (typeof win.matchMedia === "function" &&
-          Boolean(win.matchMedia("(display-mode: standalone)").matches));
+      : Boolean(nav.standalone === true) || safeQueryMatches("(display-mode: standalone)");
 
   const isIPhoneOrPod = /iPhone|iPod/i.test(ua);
   const isIPad = /iPad/i.test(ua) || (/MacIntel/i.test(platform) && maxTouchPoints > 1);
@@ -460,6 +734,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
   const cx = 160;
   const cy = 156;
   const arcRadius = 114;
+  const gPalette = getThemePalette().gauge;
   const svg = createSvgEl("svg", {
     class: "gauge-svg",
     viewBox: "0 0 320 294",
@@ -470,28 +745,28 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
   const defs = createSvgEl("defs");
   const bezelGrad = createSvgEl("linearGradient", { id: "gBezel", x1: "0", y1: "0", x2: "0", y2: "1" });
   bezelGrad.append(
-    createSvgEl("stop", { offset: "0%", "stop-color": "#475569" }),
-    createSvgEl("stop", { offset: "50%", "stop-color": "#1e293b" }),
-    createSvgEl("stop", { offset: "100%", "stop-color": "#334155" }),
+    createSvgEl("stop", { offset: "0%", "stop-color": gPalette.bezelStops[0] }),
+    createSvgEl("stop", { offset: "50%", "stop-color": gPalette.bezelStops[1] }),
+    createSvgEl("stop", { offset: "100%", "stop-color": gPalette.bezelStops[2] }),
   );
   const dialGrad = createSvgEl("radialGradient", { id: "gDial", cx: "50%", cy: "45%", r: "56%" });
   dialGrad.append(
-    createSvgEl("stop", { offset: "0%", "stop-color": "#1a2842" }),
-    createSvgEl("stop", { offset: "78%", "stop-color": "#0c1425" }),
-    createSvgEl("stop", { offset: "100%", "stop-color": "#050914" }),
+    createSvgEl("stop", { offset: "0%", "stop-color": gPalette.dialStops[0] }),
+    createSvgEl("stop", { offset: "78%", "stop-color": gPalette.dialStops[1] }),
+    createSvgEl("stop", { offset: "100%", "stop-color": gPalette.dialStops[2] }),
   );
   defs.append(bezelGrad, dialGrad);
   svg.appendChild(defs);
 
   // Metallic bezel & dial face
-  svg.appendChild(createSvgEl("circle", { cx, cy, r: 146, fill: "url(#gBezel)", stroke: "#64748b", "stroke-width": 2 }));
-  svg.appendChild(createSvgEl("circle", { cx, cy, r: 136, fill: "url(#gDial)", stroke: "#0f172a", "stroke-width": 2 }));
+  svg.appendChild(createSvgEl("circle", { cx, cy, r: 146, fill: "url(#gBezel)", stroke: gPalette.bezelStroke, "stroke-width": 2 }));
+  svg.appendChild(createSvgEl("circle", { cx, cy, r: 136, fill: "url(#gDial)", stroke: gPalette.dialStroke, "stroke-width": 2 }));
 
   // Background track
   svg.appendChild(createSvgEl("path", {
     d: describeArc(cx, cy, arcRadius, model.startAngle, model.endAngle),
     fill: "none",
-    stroke: "#1e293b",
+    stroke: gPalette.trackStroke,
     "stroke-width": 16,
     "stroke-linecap": "round",
   }));
@@ -500,7 +775,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
   svg.appendChild(createSvgEl("path", {
     d: describeArc(cx, cy, arcRadius, model.startAngle, model.yellowStartAngle),
     fill: "none",
-    stroke: "#22c55e",
+    stroke: gPalette.zoneNormal,
     "stroke-width": 13,
     "stroke-linecap": "butt",
     "data-zone": "normal",
@@ -510,7 +785,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
   svg.appendChild(createSvgEl("path", {
     d: describeArc(cx, cy, arcRadius, model.yellowStartAngle, model.thresholdAngle),
     fill: "none",
-    stroke: "#f59e0b",
+    stroke: gPalette.zoneWarning,
     "stroke-width": 13,
     "stroke-linecap": "butt",
     "data-zone": "warning",
@@ -520,7 +795,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
   svg.appendChild(createSvgEl("path", {
     d: describeArc(cx, cy, arcRadius, model.thresholdAngle, model.endAngle),
     fill: "none",
-    stroke: "#ef4444",
+    stroke: gPalette.zoneAlert,
     "stroke-width": 13,
     "stroke-linecap": "butt",
     "data-zone": "alert",
@@ -536,7 +811,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
       y1: outer.y.toFixed(1),
       x2: inner.x.toFixed(1),
       y2: inner.y.toFixed(1),
-      stroke: tick.major ? "#e2e8f0" : "#64748b",
+      stroke: tick.major ? gPalette.tickMajor : gPalette.tickMinor,
       "stroke-width": tick.major ? 2.2 : 1.2,
       "stroke-linecap": "round",
     }));
@@ -545,7 +820,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
       tickGroup.appendChild(createSvgEl("text", {
         x: labelPos.x.toFixed(1),
         y: (labelPos.y + 4).toFixed(1),
-        fill: "#94a3b8",
+        fill: gPalette.tickLabel,
         "font-size": "10.5",
         "font-weight": "600",
         "text-anchor": "middle",
@@ -560,8 +835,8 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
   const markerRight = polarToCartesian(cx, cy, arcRadius + 16, model.thresholdAngle + 4.5);
   svg.appendChild(createSvgEl("polygon", {
     points: `${markerTip.x.toFixed(1)},${markerTip.y.toFixed(1)} ${markerLeft.x.toFixed(1)},${markerLeft.y.toFixed(1)} ${markerRight.x.toFixed(1)},${markerRight.y.toFixed(1)}`,
-    fill: "#ef4444",
-    stroke: "#fee2e2",
+    fill: gPalette.setpointFill,
+    stroke: gPalette.setpointStroke,
     "stroke-width": "0.8",
     "data-setpoint": String(model.thresholdWatts),
   }));
@@ -577,7 +852,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
       y1: cy,
       x2: cx,
       y2: cy - (arcRadius - 8),
-      stroke: "#fb923c",
+      stroke: gPalette.peakStroke,
       "stroke-width": 2,
       "stroke-dasharray": "4 3",
       opacity: "0.85",
@@ -586,7 +861,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
       cx,
       cy: cy - (arcRadius - 8),
       r: 3.5,
-      fill: "#fb923c",
+      fill: gPalette.peakStroke,
     }));
     svg.appendChild(peakGroup);
   }
@@ -599,18 +874,18 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
   });
   needleGroup.appendChild(createSvgEl("polygon", {
     points: `${cx - 4.5},${cy + 22} ${cx},${cy - (arcRadius - 12)} ${cx + 4.5},${cy + 22} ${cx},${cy + 30}`,
-    fill: "#f8fafc",
+    fill: gPalette.needlePrimary,
   }));
   needleGroup.appendChild(createSvgEl("polygon", {
     points: `${cx},${cy - (arcRadius - 12)} ${cx + 4.5},${cy + 22} ${cx},${cy + 30}`,
-    fill: "#38bdf8",
+    fill: gPalette.needleAccent,
     opacity: "0.45",
   }));
   svg.appendChild(needleGroup);
 
   // Center metallic hub
-  svg.appendChild(createSvgEl("circle", { cx, cy, r: 14, fill: "#334155", stroke: "#94a3b8", "stroke-width": 2.5 }));
-  svg.appendChild(createSvgEl("circle", { cx, cy, r: 5.5, fill: "#38bdf8" }));
+  svg.appendChild(createSvgEl("circle", { cx, cy, r: 14, fill: gPalette.hubFill, stroke: gPalette.hubStroke, "stroke-width": 2.5 }));
+  svg.appendChild(createSvgEl("circle", { cx, cy, r: 5.5, fill: gPalette.hubCenter }));
 
   // Digital LCD readout inset
   svg.appendChild(createSvgEl("rect", {
@@ -619,16 +894,16 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
     width: 152,
     height: 76,
     rx: 10,
-    fill: "#070c17",
-    stroke: "#243451",
+    fill: gPalette.lcdFill,
+    stroke: gPalette.lcdStroke,
     "stroke-width": 1.5,
   }));
 
   const zoneColorMap = {
-    normal: "#22c55e",
-    warning: "#f59e0b",
-    alert: "#ef4444",
-    unavailable: "#94a3b8",
+    normal: gPalette.zoneNormal,
+    warning: gPalette.zoneWarning,
+    alert: gPalette.zoneAlert,
+    unavailable: gPalette.zoneUnavailable,
   };
   const zoneTextMap = {
     normal: "NORMAL",
@@ -636,12 +911,12 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
     alert: model.overRange ? "OVER RANGE" : "ALERT",
     unavailable: "WAITING",
   };
-  const zoneColor = zoneColorMap[model.zone] || "#94a3b8";
+  const zoneColor = zoneColorMap[model.zone] || gPalette.zoneUnavailable;
 
   svg.appendChild(createSvgEl("text", {
     x: cx,
     y: 232,
-    fill: "#f8fafc",
+    fill: gPalette.lcdPrimaryText,
     "font-size": "21",
     "font-weight": "700",
     "text-anchor": "middle",
@@ -653,7 +928,7 @@ function renderPowerGauge(watts, thresholdWatts, alerting) {
   svg.appendChild(createSvgEl("text", {
     x: cx,
     y: 250,
-    fill: "#94a3b8",
+    fill: gPalette.lcdSecondaryText,
     "font-size": "11",
     "font-weight": "600",
     "text-anchor": "middle",
@@ -743,9 +1018,10 @@ function computeChartModel(historyData, options) {
   const rawDevices = historyData && Array.isArray(historyData.devices) ? historyData.devices : [];
   const rawBuckets = historyData && Array.isArray(historyData.buckets) ? historyData.buckets : [];
 
+  const seriesPalette = getThemePalette(opts.theme).series;
   const devices = rawDevices.map((dev, index) => ({
     id: dev.id,
-    color: SERIES_PALETTE[index % SERIES_PALETTE.length],
+    color: seriesPalette[index % seriesPalette.length],
     hidden: hidden.has(dev.id),
     totalEnergyWh: Number(dev.total_energy_wh) || 0,
   }));
@@ -1029,7 +1305,9 @@ function renderHistoryChart() {
     scale: appState.history.scale,
     hiddenDevices: appState.history.hiddenDevices,
     thresholdWatts: appState.lastThresholdWatts,
+    theme: appState.theme,
   });
+  const cPalette = getThemePalette().chart;
 
   if (elements.historySummary) {
     const bucketLabel = formatBucketDuration(model.bucketSeconds);
@@ -1053,13 +1331,13 @@ function renderHistoryChart() {
       y1: tick.y.toFixed(1),
       x2: model.padLeft + model.plotW,
       y2: tick.y.toFixed(1),
-      stroke: "#1e293b",
+      stroke: cPalette.gridStroke,
       "stroke-width": 1,
     }));
     svg.appendChild(createSvgEl("text", {
       x: model.padLeft - 8,
       y: (tick.y + 4).toFixed(1),
-      fill: "#94a3b8",
+      fill: cPalette.axisText,
       "font-size": "10.5",
       "text-anchor": "end",
     }, tick.label));
@@ -1070,7 +1348,7 @@ function renderHistoryChart() {
     svg.appendChild(createSvgEl("text", {
       x: tick.x.toFixed(1),
       y: model.height - 10,
-      fill: "#94a3b8",
+      fill: cPalette.axisText,
       "font-size": "10.5",
       "text-anchor": "middle",
     }, tick.label));
@@ -1084,7 +1362,7 @@ function renderHistoryChart() {
       y: model.padTop,
       width: Math.max(1, bar.slotW).toFixed(1),
       height: model.plotH,
-      fill: appState.history.selectedBucketIndex === bar.index ? "rgba(56, 189, 248, 0.14)" : "transparent",
+      fill: appState.history.selectedBucketIndex === bar.index ? cPalette.selectedFill : "transparent",
     });
     if (typeof hit.addEventListener === "function") {
       hit.addEventListener("mouseenter", () => renderHistoryDetail(bar, model));
@@ -1124,7 +1402,7 @@ function renderHistoryChart() {
       y1: model.thresholdLineY.toFixed(1),
       x2: model.padLeft + model.plotW,
       y2: model.thresholdLineY.toFixed(1),
-      stroke: "#ef4444",
+      stroke: cPalette.thresholdStroke,
       "stroke-width": 1.6,
       "stroke-dasharray": "6 4",
       "data-threshold-line": String(model.thresholdWatts),
@@ -1132,7 +1410,7 @@ function renderHistoryChart() {
     svg.appendChild(createSvgEl("text", {
       x: model.padLeft + model.plotW - 4,
       y: Math.max(model.padTop + 12, model.thresholdLineY - 4).toFixed(1),
-      fill: "#f87171",
+      fill: cPalette.thresholdLabel,
       "font-size": "10",
       "font-weight": "700",
       "text-anchor": "end",
@@ -1145,8 +1423,8 @@ function renderHistoryChart() {
     y: model.padTop,
     width: 0,
     height: model.plotH,
-    fill: "rgba(56, 189, 248, 0.24)",
-    stroke: "#38bdf8",
+    fill: cPalette.brushFill,
+    stroke: cPalette.brushStroke,
     "stroke-width": 1.2,
     visibility: "hidden",
   });
@@ -2006,6 +2284,19 @@ function bindControls() {
     }
   };
 
+  on(elements.themeDarkToggle, "change", () => {
+    const darkEnabled = Boolean(elements.themeDarkToggle && elements.themeDarkToggle.checked);
+    const nextTheme = darkEnabled ? "dark" : "light";
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(THEME_FALLBACK_STORAGE_KEY, darkEnabled ? "1" : "0");
+      }
+    } catch {
+      // Ignore storage quota / privacy mode errors.
+    }
+    applyTheme(nextTheme, "manual");
+  });
+
   on(elements.authReloadBtn, "click", () => {
     if (window.location && typeof window.location.reload === "function") {
       window.location.reload();
@@ -2143,6 +2434,10 @@ function bindControls() {
 
 // Expose pure helpers on window for deterministic unit tests and inspection.
 window.EastronSDMMonitor = {
+  THEME_PALETTES,
+  getThemePalette,
+  detectThemePreference,
+  applyTheme,
   detectDeviceProfile,
   applyDeviceProfile,
   computeGaugeModel,
@@ -2159,6 +2454,7 @@ window.EastronSDMMonitor = {
   appState,
 };
 
+initTheme();
 applyDeviceProfile(detectDeviceProfile());
 syncHistoryControls();
 bindControls();

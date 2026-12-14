@@ -2,16 +2,17 @@
 
 /**
  * @file status_application.test.js
- * @brief Node test suite of the embedded status application `app.js`, Service Worker `sw.js`, manifest, and icons (TST-060, TST-069, TST-070, TST-071, TST-072).
+ * @brief Node test suite of the embedded status application `app.js`, Service Worker `sw.js`, manifest, and icons (TST-060, TST-069, TST-070, TST-071, TST-072, TST-073).
  * @details Executes `app.js` inside a `node:vm` context built from a lightweight DOM stub, a
  *          scripted `fetch` router, and recorded `setInterval` callbacks so no timer, network, or
  *          browser is involved. Verifies reverse-proxy relative URLs (`./api/*`), `same-origin`
  *          credentials, `401`/`403` proxy re-authentication banner, multi-device detection
  *          (desktop, tablet, iPadOS, mobile/iPhone, standalone PWA), iOS Home-Screen install coach,
  *          270-degree analog pressure-gauge geometry and zones, stacked historical bar chart window,
- *          Energy/Power metric switching, Linear/Log scaling, legend filtering, zoom math, and PWA
- *          manifest/icon integrity. Complexity: O(number of test scenarios).
- * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 TST-060 TST-069 TST-070 TST-071 TST-072
+ *          Energy/Power metric switching, Linear/Log scaling, legend filtering, zoom math,
+ *          automatic light/dark theme detection with reactive listeners and conditional dark-theme
+ *          fallback toggle, and PWA manifest/icon integrity. Complexity: O(number of test scenarios).
+ * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073
  */
 
 const test = require("node:test");
@@ -31,6 +32,7 @@ const WEB_DIR = path.join(
 const SOURCE = fs.readFileSync(path.join(WEB_DIR, "app.js"), "utf8");
 const SW_SOURCE = fs.readFileSync(path.join(WEB_DIR, "sw.js"), "utf8");
 const HTML_SOURCE = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
+const CSS_SOURCE = fs.readFileSync(path.join(WEB_DIR, "styles.css"), "utf8");
 const MANIFEST_SOURCE = fs.readFileSync(path.join(WEB_DIR, "manifest.webmanifest"), "utf8");
 
 const SAMPLE_EPOCH = 1797156000;
@@ -54,6 +56,7 @@ class Element {
     this.max = 0;
     this.hidden = false;
     this.disabled = false;
+    this.checked = false;
     this.ownText = "";
   }
 
@@ -140,8 +143,17 @@ function createDocument() {
     getElementById(id) {
       if (!byId.has(id)) {
         const el = new Element("div");
-        if (id === "auth-banner" || id === "ios-install-banner") {
+        if (id === "auth-banner" || id === "ios-install-banner" || id === "theme-toggle-wrap") {
           el.hidden = true;
+        }
+        if (id === "theme-dark-toggle") {
+          el.checked = true;
+        }
+        if (id === "meta-theme-color") {
+          el.setAttribute("content", "#0b1120");
+        }
+        if (id === "meta-color-scheme") {
+          el.setAttribute("content", "dark light");
         }
         byId.set(id, el);
       }
@@ -169,16 +181,80 @@ function loadApplication(documents, options = {}) {
   const document = createDocument();
   const store = new Map(Object.entries(options.storage || {}));
   const env = options.env || {};
+  let currentColorScheme = env.colorScheme !== undefined ? env.colorScheme : "dark";
+  const mediaListeners = new Map();
+
+  const buildMatchMedia = () => {
+    if (env.matchMedia === null) {
+      return undefined;
+    }
+    if (typeof env.matchMedia === "function") {
+      return env.matchMedia;
+    }
+    if (env.matchMediaThrows) {
+      return () => {
+        throw new Error("matchMedia unsupported");
+      };
+    }
+    return (query) => {
+      let matches = false;
+      let media = query;
+      if (query.includes("standalone")) {
+        matches = Boolean(env.standalone);
+      } else if (query.includes("coarse")) {
+        matches = Boolean(env.coarsePointer);
+      } else if (query.includes("prefers-color-scheme")) {
+        if (currentColorScheme === "unsupported") {
+          media = "not all";
+          matches = false;
+        } else if (currentColorScheme === "none") {
+          matches = false;
+        } else if (query.includes("dark")) {
+          matches = currentColorScheme === "dark";
+        } else if (query.includes("light")) {
+          matches = currentColorScheme === "light";
+        }
+      }
+      const mql = {
+        media,
+        matches,
+      };
+      const register = (fn) => {
+        if (!mediaListeners.has(query)) {
+          mediaListeners.set(query, []);
+        }
+        mediaListeners.get(query).push(fn);
+      };
+      if (env.legacyMediaListener) {
+        mql.addListener = (fn) => register(fn);
+      } else {
+        mql.addEventListener = (name, fn) => {
+          if (name === "change") {
+            register(fn);
+          }
+        };
+      }
+      return mql;
+    };
+  };
+
+  const setColorScheme = (nextScheme) => {
+    currentColorScheme = nextScheme;
+    for (const [query, callbacks] of mediaListeners.entries()) {
+      const nextMatches =
+        (query.includes("dark") && nextScheme === "dark") ||
+        (query.includes("light") && nextScheme === "light");
+      for (const fn of callbacks) {
+        fn({ media: query, matches: nextMatches });
+      }
+    }
+  };
 
   const windowObj = {
     location: { hostname: "monitor.example.com", reload: () => {} },
     innerWidth: env.innerWidth != null ? env.innerWidth : 1440,
     innerHeight: env.innerHeight != null ? env.innerHeight : 900,
-    matchMedia: (query) => ({
-      matches:
-        (query.includes("standalone") && Boolean(env.standalone)) ||
-        (query.includes("coarse") && Boolean(env.coarsePointer)),
-    }),
+    matchMedia: buildMatchMedia(),
     addEventListener: () => {},
   };
   if (options.pushManager !== false) {
@@ -192,16 +268,27 @@ function loadApplication(documents, options = {}) {
     standalone: Boolean(env.navigatorStandalone),
   };
 
+  const storageObj = options.storageThrows
+    ? {
+        getItem: () => {
+          throw new Error("storage blocked");
+        },
+        setItem: () => {
+          throw new Error("storage blocked");
+        },
+      }
+    : {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+      };
+
   const context = vm.createContext({
     document,
     window: windowObj,
     navigator: navigatorObj,
     URLSearchParams,
     atob,
-    localStorage: {
-      getItem: (k) => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => store.set(k, String(v)),
-    },
+    localStorage: storageObj,
     fetch: async (url, opts) => {
       requests.push({ url, options: opts });
       if (String(url).startsWith("./api/history")) {
@@ -245,6 +332,8 @@ function loadApplication(documents, options = {}) {
     window: windowObj,
     intervals,
     requests,
+    storage: store,
+    setColorScheme,
     panel: document.getElementById("meters"),
     api: windowObj.EastronSDMMonitor,
   };
@@ -783,4 +872,132 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
       assert.deepEqual(bytes.subarray(0, 4), Buffer.from([0x89, 0x50, 0x4e, 0x47]), `${name} has PNG magic`);
     }
   }
+});
+
+// @satisfies REQ-128 REQ-129 TST-073
+test("automatic prefers-color-scheme detection hides fallback flag and reacts live to theme changes", async () => {
+  // Light preference detected automatically
+  const lightApp = loadApplication([statusWith(TWO_METERS)], {
+    env: { colorScheme: "light" },
+    historyResponse: SAMPLE_HISTORY,
+  });
+  await settled();
+  assert.equal(lightApp.document.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(lightApp.document.documentElement.getAttribute("data-theme-mode"), "auto");
+  assert.equal(lightApp.document.getElementById("theme-toggle-wrap").hidden, true, "fallback toggle hidden in auto mode");
+  assert.equal(lightApp.document.getElementById("theme-dark-toggle").checked, false);
+  assert.equal(lightApp.document.getElementById("meta-theme-color").getAttribute("content"), "#f1f5f9");
+  assert.equal(lightApp.document.getElementById("meta-color-scheme").getAttribute("content"), "light");
+
+  // Reactive OS switch from light -> dark updates DOM, metadata, and stays in auto mode
+  lightApp.setColorScheme("dark");
+  assert.equal(lightApp.document.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(lightApp.document.documentElement.getAttribute("data-theme-mode"), "auto");
+  assert.equal(lightApp.document.getElementById("theme-toggle-wrap").hidden, true);
+  assert.equal(lightApp.document.getElementById("theme-dark-toggle").checked, true);
+  assert.equal(lightApp.document.getElementById("meta-theme-color").getAttribute("content"), "#0b1120");
+  assert.equal(lightApp.document.getElementById("meta-color-scheme").getAttribute("content"), "dark");
+
+  // Legacy MediaQueryList.addListener fallback also reacts live
+  const legacyApp = loadApplication([statusWith(TWO_METERS)], {
+    env: { colorScheme: "dark", legacyMediaListener: true },
+  });
+  await settled();
+  assert.equal(legacyApp.document.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(legacyApp.document.getElementById("theme-toggle-wrap").hidden, true);
+  legacyApp.setColorScheme("light");
+  assert.equal(legacyApp.document.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(legacyApp.document.documentElement.getAttribute("data-theme-mode"), "auto");
+  assert.equal(legacyApp.document.getElementById("theme-toggle-wrap").hidden, true);
+});
+
+// @satisfies REQ-128 REQ-129 TST-073
+test("unavailable automatic detection shows dark-theme fallback flag enabled by default with localStorage persistence", async () => {
+  // Missing matchMedia activates manual mode with dark theme checked by default
+  const noMatchMediaApp = loadApplication([statusWith(TWO_METERS)], {
+    env: { matchMedia: null },
+    historyResponse: SAMPLE_HISTORY,
+  });
+  await settled();
+  assert.equal(noMatchMediaApp.document.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(noMatchMediaApp.document.documentElement.getAttribute("data-theme-mode"), "manual");
+  assert.equal(noMatchMediaApp.document.getElementById("theme-toggle-wrap").hidden, false, "fallback toggle visible when auto detection unavailable");
+  assert.equal(noMatchMediaApp.document.getElementById("theme-dark-toggle").checked, true, "dark theme enabled by default");
+
+  // Unchecking the fallback toggle switches to light theme and persists best-effort
+  const toggle = noMatchMediaApp.document.getElementById("theme-dark-toggle");
+  toggle.checked = false;
+  toggle.dispatch("change");
+  assert.equal(noMatchMediaApp.document.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(noMatchMediaApp.document.documentElement.getAttribute("data-theme-mode"), "manual");
+  assert.equal(noMatchMediaApp.document.getElementById("theme-toggle-wrap").hidden, false);
+  assert.equal(noMatchMediaApp.document.getElementById("meta-theme-color").getAttribute("content"), "#f1f5f9");
+  assert.equal(noMatchMediaApp.storage.get("eastronsdm_fallback_dark_theme"), "0");
+
+  // Reloading in unsupported environment restores persisted light preference
+  const restoredLightApp = loadApplication([statusWith(null)], {
+    env: { colorScheme: "unsupported" },
+    storage: { eastronsdm_fallback_dark_theme: "0" },
+  });
+  await settled();
+  assert.equal(restoredLightApp.document.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(restoredLightApp.document.documentElement.getAttribute("data-theme-mode"), "manual");
+  assert.equal(restoredLightApp.document.getElementById("theme-toggle-wrap").hidden, false);
+  assert.equal(restoredLightApp.document.getElementById("theme-dark-toggle").checked, false);
+
+  // Throwing matchMedia and throwing localStorage degrade safely to manual dark default without errors
+  const resilientApp = loadApplication([statusWith(null)], {
+    env: { matchMediaThrows: true },
+    storageThrows: true,
+  });
+  await settled();
+  assert.equal(resilientApp.document.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(resilientApp.document.documentElement.getAttribute("data-theme-mode"), "manual");
+  assert.equal(resilientApp.document.getElementById("theme-toggle-wrap").hidden, false);
+  assert.equal(resilientApp.document.getElementById("theme-dark-toggle").checked, true);
+  const resilientToggle = resilientApp.document.getElementById("theme-dark-toggle");
+  resilientToggle.checked = false;
+  resilientToggle.dispatch("change");
+  assert.equal(resilientApp.document.documentElement.getAttribute("data-theme"), "light");
+});
+
+// @satisfies REQ-128 REQ-129 TST-073
+test("SVG gauge and stacked history chart synchronize dark and light palettes with HTML/CSS anti-FOUC theme tokens", async () => {
+  const app = loadApplication([statusWith(TWO_METERS)], {
+    env: { colorScheme: "dark" },
+    historyResponse: SAMPLE_HISTORY,
+  });
+  await settled();
+  const { THEME_PALETTES, getThemePalette } = app.api;
+
+  // Verify dark SVG gauge & chart colors
+  const darkGaugeSvg = app.document.getElementById("power-gauge").children[0];
+  const darkLcdRect = darkGaugeSvg.children.find((c) => c.tag === "rect");
+  assert.equal(darkLcdRect.getAttribute("fill"), THEME_PALETTES.dark.gauge.lcdFill);
+
+  const darkChartSvg = app.document.getElementById("history-chart").children[0];
+  const darkGridLine = darkChartSvg.children.find((c) => c.tag === "line");
+  assert.equal(darkGridLine.getAttribute("stroke"), THEME_PALETTES.dark.chart.gridStroke);
+
+  // Switch OS preference to light and confirm immediate SVG re-render with light palette
+  app.setColorScheme("light");
+  assert.deepEqual(getThemePalette(), THEME_PALETTES.light);
+
+  const lightGaugeSvg = app.document.getElementById("power-gauge").children[0];
+  const lightLcdRect = lightGaugeSvg.children.find((c) => c.tag === "rect");
+  assert.equal(lightLcdRect.getAttribute("fill"), THEME_PALETTES.light.gauge.lcdFill);
+  assert.notEqual(lightLcdRect.getAttribute("fill"), darkLcdRect.getAttribute("fill"));
+
+  const lightChartSvg = app.document.getElementById("history-chart").children[0];
+  const lightGridLine = lightChartSvg.children.find((c) => c.tag === "line");
+  assert.equal(lightGridLine.getAttribute("stroke"), THEME_PALETTES.light.chart.gridStroke);
+  assert.notEqual(lightGridLine.getAttribute("stroke"), darkGridLine.getAttribute("stroke"));
+
+  // Verify static HTML and CSS theming contracts
+  assert.match(HTML_SOURCE, /id="theme-toggle-wrap"[^>]*hidden/);
+  assert.match(HTML_SOURCE, /id="theme-dark-toggle"[^>]*checked/);
+  assert.match(HTML_SOURCE, /id="meta-color-scheme"[^>]*content="dark light"/);
+  assert.match(CSS_SOURCE, /@media \(prefers-color-scheme: light\)/);
+  assert.match(CSS_SOURCE, /html\[data-theme="light"\]/);
+  assert.match(CSS_SOURCE, /\.theme-toggle\[hidden\]/);
 });

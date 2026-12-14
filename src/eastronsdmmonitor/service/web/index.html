@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0b1120">
-  <meta name="color-scheme" content="dark">
+  <meta id="meta-theme-color" name="theme-color" content="#0b1120">
+  <meta id="meta-color-scheme" name="color-scheme" content="dark light">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -31,6 +31,10 @@
       </div>
     </div>
     <div class="header-badges">
+      <label id="theme-toggle-wrap" class="theme-toggle" hidden title="Manual theme fallback when automatic browser theme detection is unavailable">
+        <input id="theme-dark-toggle" type="checkbox" checked>
+        <span>Dark theme</span>
+      </label>
       <span id="header-alert-badge" class="badge alert-normal">Normal</span>
       <span id="device-badge" class="badge device-badge" title="Detected client profile">Desktop</span>
       <span id="connection" class="badge offline">connecting</span>

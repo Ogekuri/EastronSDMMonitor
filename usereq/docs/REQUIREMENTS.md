@@ -449,6 +449,8 @@ Options:
 - **REQ-125**: MUST render an interactive per-meter stacked vertical bar chart displaying historical consumption over a variable time window with presets, custom `from`/`to` pickers, pan controls, and live mode.
 - **REQ-126**: MUST support switching the historical chart between Energy (`Wh`/`kWh`) and Power (`W`/`kW`) metrics, Linear and Logarithmic Y-axis scales, bucket granularities, and clickable per-meter legend filters.
 - **REQ-127**: MUST support interactive detail zoom on the historical chart via zoom buttons, pointer/touch drag brush selection, mouse wheel zoom, and bucket tap inspection with high-resolution refetch.
+- **REQ-128**: MUST automatically detect browser light or dark `prefers-color-scheme`, react live to preference changes, and synchronize CSS theme tokens, SVG gauge and chart palettes, `color-scheme`, and `theme-color` metadata.
+- **REQ-129**: MUST display a dark-theme toggle flag only when automatic `prefers-color-scheme` detection is unavailable, defaulting to dark enabled and persisting manual changes in `localStorage` on a best-effort basis.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -520,3 +522,4 @@ Options:
 - **TST-070**: MUST verify REQ-124 under Node by validating analog pressure-gauge geometry, green/yellow/red zone boundaries, needle angle clamping, over-range indicator, and peak-hold tracking.
 - **TST-071**: MUST verify REQ-125 to REQ-127 under Node by validating stacked bar chart window presets, linear/logarithmic scaling, energy/power switching, legend filtering, and brush/button zoom transitions.
 - **TST-072**: MUST verify DES-134 and end-to-end rendering across desktop, tablet, and iPhone viewports: valid icon dimensions, manifest schema, zero console errors, and working gauge/chart interactions.
+- **TST-073**: MUST verify REQ-128 and REQ-129 under Node with a stub DOM: automatic dark/light detection hiding the flag, reactive listeners, missing `matchMedia` dark fallback, manual toggle with `localStorage`, and themed SVG output.
