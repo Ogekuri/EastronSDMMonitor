@@ -461,9 +461,6 @@ const GOLDEN_PRINT: &str = r#"Application_Configuration - Current configuration
 ├── http - [Path: http] HTTP/PWA server listen address and port.
 │   ├── host = "127.0.0.1" (default)
 │   └── port = "18080" (default)
-├── rest - [Path: rest] Standalone REST API listen address and port.
-│   ├── host = "127.0.0.1" (default)
-│   └── port = "18081" (default)
 ├── capture - [Path: capture] Meter acquisition and history.
 │   ├── devices = "" (default)
 │   ├── poll-seconds = "5" (default)
@@ -553,15 +550,6 @@ const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema an
 │   └── port - [Positive integer: 1..65535] TCP listen port for the HTTP/PWA server.
 │       Default : "18080" (restored via: --unset http:port)
 │       Set cmd : --set http:port 18080
-├── rest - [Path: rest] Standalone REST API listen address and port.
-│   Full overwrite : --set rest '{"host":"127.0.0.1","port":"18081"}'
-│   Reset block : --unset rest
-│   ├── host - [Host: IPv4, IPv6, or hostname] Listen IPv4, IPv6, or hostname for the standalone REST API.
-│   │   Default : "127.0.0.1" (restored via: --unset rest:host)
-│   │   Set cmd : --set rest:host 127.0.0.1
-│   └── port - [Positive integer: 1..65535] TCP listen port for the standalone REST API.
-│       Default : "18081" (restored via: --unset rest:port)
-│       Set cmd : --set rest:port 18081
 ├── capture - [Path: capture] Meter acquisition and history.
 │   Full overwrite : --set capture '{"devices":"","poll-seconds":"5","save-seconds":"300","retention-months":"12","data-dir":"~/.cache/eastronsdmmonitor"}'
 │   Reset block : --unset capture
@@ -1965,8 +1953,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
     write_config(&home, r#"{"version_check":{"disable-version-check":"no"}}"#);
     let before = fs::read_to_string(config_file(&home)).unwrap();
     let cases: [(&[&str], &str); 15] = [
-        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update\n"),
-        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update\n"),
+        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, http, capture, alerting, logging, auto_update\n"),
+        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, http, capture, alerting, logging, auto_update\n"),
         (&["--get", "version_check:nope"], "Error: unknown parameter 'nope' in section version_check; valid parameters: disable-version-check\n"),
         (&["--get", "version_check:disable-version-check:extra"], "Error: invalid configuration path 'version_check:disable-version-check:extra': the schema defines at most Section:Parameter; array, map, and index tokens are not part of this schema\n"),
         (&["--get", ""], "Error: configuration path must not be empty\n"),
@@ -1977,7 +1965,7 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         (&["--set", "version_check:disable-version-check"], "Error: --set expects exactly 2 operand(s); usage examples: '--set version_check:disable-version-check no' or '--set version_check {\"disable-version-check\":\"no\"}'\n"),
         (&["--set", "version_check", "nope"], "Error: value for section version_check is not valid JSON: "),
         (&["--set", "version_check", "{\"disable-version-check\":\"maybe\"}"], "Error: invalid value for version_check:disable-version-check: \"maybe\"; allowed values: no, yes\n"),
-        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update\n"),
+        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, capture, alerting, logging, auto_update\n"),
         (&["--print-raw", "extra"], "Error: --print-raw expects exactly 0 operand(s); usage examples: '--print-raw' or '--print-raw version_check'\n"),
         (&["--info", "x", "y"], "Error: --info expects 0 or 1 operand(s); usage examples: '--info' or '--info version_check'\n"),
     ];
@@ -1998,8 +1986,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), before);
     }
     for (args, diagnostic) in [
-        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update"),
-        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update"),
+        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, http, capture, alerting, logging, auto_update"),
+        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, capture, alerting, logging, auto_update"),
         (&["--info", "version_check:nope"][..], "Error: unknown parameter 'nope' in section version_check"),
         (&["--print", ""][..], "Error: configuration path must not be empty"),
     ] {
@@ -3585,52 +3573,31 @@ fn test_listen_host_and_endpoint_validation_atomic() {
     assert_eq!(config::format_endpoint("127.0.0.1", 18080), "127.0.0.1:18080");
     assert_eq!(config::format_endpoint("localhost", 8080), "localhost:8080");
     assert_eq!(config::format_endpoint("::1", 18080), "[::1]:18080");
-    assert_eq!(config::format_endpoint("::", 18081), "[::]:18081");
+    assert_eq!(config::format_endpoint("::", 18080), "[::]:18080");
 
     let defaults = config::default_config();
     assert_eq!(
         config::listen_endpoint(&defaults, "http"),
         Some(("127.0.0.1".to_owned(), 18080))
     );
-    assert_eq!(
-        config::listen_endpoint(&defaults, "rest"),
-        Some(("127.0.0.1".to_owned(), 18081))
-    );
+    assert_eq!(config::listen_endpoint(&defaults, "rest"), None);
     assert_eq!(config::listen_endpoint(&defaults, "unknown"), None);
-
-    // Collisions
-    assert!(config::endpoints_conflict("127.0.0.1", 18080, "127.0.0.1", 18080));
-    assert!(config::endpoints_conflict("0.0.0.0", 18080, "127.0.0.1", 18080));
-    assert!(config::endpoints_conflict("127.0.0.1", 18080, "0.0.0.0", 18080));
-    assert!(config::endpoints_conflict("0:0:0:0:0:0:0:1", 18080, "::1", 18080));
-    assert!(config::endpoints_conflict("::", 18080, "::1", 18080));
-    assert!(config::endpoints_conflict("::1", 18080, "::", 18080));
-    assert!(config::endpoints_conflict("localhost", 18080, "LOCALHOST", 18080));
-
-    // Non-collisions
-    assert!(!config::endpoints_conflict("127.0.0.1", 18080, "127.0.0.1", 18081));
-    assert!(!config::endpoints_conflict("0.0.0.0", 18080, "0.0.0.0", 18081));
-    assert!(!config::endpoints_conflict("0.0.0.0", 18080, "::1", 18080));
-    assert!(!config::endpoints_conflict("127.0.0.1", 18080, "127.0.0.2", 18080));
-    assert!(!config::endpoints_conflict("host-a.local", 18080, "host-b.local", 18080));
-    assert!(!config::endpoints_conflict("127.0.0.1", 18080, "localhost", 18080));
 }
 
-/// @brief CTN-015, REQ-130 (TST-074): `http` and `rest` parameters round-trip
+/// @brief CTN-015, REQ-130, REQ-053 (TST-074): `http` parameters round-trip
 ///        through `--get`, `--set`, `--unset`, `--print`, `--info`, and `--print-raw`,
-///        prune default values, and reject invalid hosts, ports, and endpoint collisions.
-/// @satisfies CTN-015 REQ-130 TST-074
+///        prune default values, reject invalid hosts/ports, and reject the removed
+///        `rest` section with zero backward-compatibility shim.
+/// @satisfies CTN-015 REQ-053 REQ-130 TST-074
 #[test]
-fn test_http_and_rest_parameters_config_cli_round_trip() {
-    let sandbox = TempDir::new("http-rest-config");
+fn test_http_parameters_config_cli_round_trip_and_rest_rejection() {
+    let sandbox = TempDir::new("http-config");
     let home = sandbox.home();
 
     // Defaults reported without persisting them (sparse storage).
     for (path, expected) in [
         ("http:host", "\"127.0.0.1\"\n"),
         ("http:port", "\"18080\"\n"),
-        ("rest:host", "\"127.0.0.1\"\n"),
-        ("rest:port", "\"18081\"\n"),
     ] {
         let out = run(&["--get", path], &mut gated_runtime(&home));
         assert_eq!((out.code, out.stderr.as_str()), (0, ""), "get {path}");
@@ -3642,8 +3609,6 @@ fn test_http_and_rest_parameters_config_cli_round_trip() {
     for (path, value) in [
         ("http:host", "0.0.0.0"),
         ("http:port", "19080"),
-        ("rest:host", "::1"),
-        ("rest:port", "19081"),
     ] {
         let out = run(&["--set", path, value], &mut gated_runtime(&home));
         assert_eq!((out.code, out.stdout.as_str(), out.stderr.as_str()), (0, "", ""), "set {path} {value}");
@@ -3651,38 +3616,42 @@ fn test_http_and_rest_parameters_config_cli_round_trip() {
     let http_section = run(&["--get", "http"], &mut gated_runtime(&home));
     assert_eq!(http_section.code, 0);
     assert_eq!(http_section.stdout, "{\"host\": \"0.0.0.0\", \"port\": \"19080\"}\n");
-    let rest_section = run(&["--get", "rest"], &mut gated_runtime(&home));
-    assert_eq!(rest_section.code, 0);
-    assert_eq!(rest_section.stdout, "{\"host\": \"::1\", \"port\": \"19081\"}\n");
 
     let print_http = run(&["--print", "http"], &mut gated_runtime(&home));
     assert_eq!(print_http.code, 0);
     assert!(print_http.stdout.contains("host = \"0.0.0.0\" (custom | default: \"127.0.0.1\")"));
     assert!(print_http.stdout.contains("port = \"19080\" (custom | default: \"18080\")"));
 
-    let info_rest = run(&["--info", "rest"], &mut gated_runtime(&home));
-    assert_eq!(info_rest.code, 0);
-    assert!(info_rest.stdout.contains("host - [Host: IPv4, IPv6, or hostname]"));
-    assert!(info_rest.stdout.contains("port - [Positive integer: 1..65535]"));
+    let info_http = run(&["--info", "http"], &mut gated_runtime(&home));
+    assert_eq!(info_http.code, 0);
+    assert!(info_http.stdout.contains("host - [Host: IPv4, IPv6, or hostname]"));
+    assert!(info_http.stdout.contains("port - [Positive integer: 1..65535]"));
 
     let raw = run(&["--print-raw"], &mut gated_runtime(&home));
     assert_eq!(raw.code, 0);
     assert!(raw.stdout.contains("\"19080\""));
-    assert!(raw.stdout.contains("\"::1\""));
+    assert!(raw.stdout.contains("\"0.0.0.0\""));
 
-    // Invalid hosts, out-of-range ports, and colliding endpoints are rejected without mutating file.
+    // Invalid hosts, out-of-range ports, and any removed `rest` path are rejected without mutating file.
     let before = fs::read_to_string(config_file(&home)).unwrap();
     for args in [
         &["--set", "http:host", ""][..],
         &["--set", "http:host", "[::1]"][..],
         &["--set", "http:host", "999.999.999.999"][..],
         &["--set", "http:host", "bad host"][..],
-        &["--set", "rest:host", "http://localhost"][..],
         &["--set", "http:port", "0"][..],
         &["--set", "http:port", "65536"][..],
         &["--set", "http:port", "-1"][..],
-        &["--set", "rest:port", "not-a-port"][..],
-        &["--set", "rest", r#"{"host":"127.0.0.1","port":"19080"}"#][..],
+        &["--set", "http:port", "not-a-port"][..],
+        &["--get", "rest"][..],
+        &["--get", "rest:host"][..],
+        &["--get", "rest:port"][..],
+        &["--set", "rest:host", "127.0.0.1"][..],
+        &["--set", "rest:port", "18083"][..],
+        &["--set", "rest", r#"{"host":"127.0.0.1","port":"18081"}"#][..],
+        &["--unset", "rest"][..],
+        &["--print", "rest"][..],
+        &["--info", "rest"][..],
     ] {
         let out = run(args, &mut gated_runtime(&home));
         assert_eq!((out.code, out.stdout.as_str()), (1, ""), "expected error for {args:?}");
@@ -3690,41 +3659,23 @@ fn test_http_and_rest_parameters_config_cli_round_trip() {
         assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), before, "file unchanged for {args:?}");
     }
 
+    // Port 18081 is now a regular valid HTTP port with no standalone REST conflict.
+    let port_18081 = run(&["--set", "http:port", "18081"], &mut gated_runtime(&home));
+    assert_eq!((port_18081.code, port_18081.stdout.as_str(), port_18081.stderr.as_str()), (0, "", ""));
+
     // Setting back to default prunes sparse storage cleanly.
-    for path in ["http", "rest"] {
-        let out = run(&["--unset", path], &mut gated_runtime(&home));
-        assert_eq!((out.code, out.stdout.as_str(), out.stderr.as_str()), (0, "", ""));
-    }
+    let unset_http = run(&["--unset", "http"], &mut gated_runtime(&home));
+    assert_eq!((unset_http.code, unset_http.stdout.as_str(), unset_http.stderr.as_str()), (0, "", ""));
     assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), "{}\n");
 
-    // Collision with default REST port (18081) via single-param --set and wildcard host.
-    let collide_port = run(&["--set", "http:port", "18081"], &mut gated_runtime(&home));
-    assert_eq!((collide_port.code, collide_port.stdout.as_str()), (1, ""));
-    assert!(collide_port.stderr.contains("conflicts with REST listen endpoint"));
-    assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), "{}\n");
-
-    let collide_wildcard = run(
-        &["--set", "http", r#"{"host":"0.0.0.0","port":"18081"}"#],
-        &mut gated_runtime(&home),
-    );
-    assert_eq!((collide_wildcard.code, collide_wildcard.stdout.as_str()), (1, ""));
-    assert!(collide_wildcard.stderr.contains("conflicts with REST listen endpoint"));
-
-    // Hostname case-insensitive collision and --unset collision rejection.
-    assert_eq!(run(&["--set", "http:host", "localhost"], &mut gated_runtime(&home)).code, 0);
-    assert_eq!(run(&["--set", "rest:host", "LOCALHOST"], &mut gated_runtime(&home)).code, 0);
-    let collide_host = run(&["--set", "rest:port", "18080"], &mut gated_runtime(&home));
-    assert_eq!(collide_host.code, 1);
-    assert!(collide_host.stderr.contains("conflicts with REST listen endpoint"));
-
-    // Unsetting a parameter that would create a collision with the other server is rejected.
-    assert_eq!(run(&["--unset", "http"], &mut gated_runtime(&home)).code, 0);
-    assert_eq!(run(&["--unset", "rest"], &mut gated_runtime(&home)).code, 0);
-    assert_eq!(run(&["--set", "http:port", "18082"], &mut gated_runtime(&home)).code, 0);
-    assert_eq!(run(&["--set", "rest:port", "18080"], &mut gated_runtime(&home)).code, 0);
-    let collide_unset = run(&["--unset", "http:port"], &mut gated_runtime(&home));
-    assert_eq!(collide_unset.code, 1);
-    assert!(collide_unset.stderr.contains("conflicts with REST listen endpoint"));
+    // Legacy config.json containing a `"rest"` section is strictly rejected as an unknown section.
+    write_config(&home, r#"{"rest":{"host":"127.0.0.1","port":"18081"}}"#);
+    let parsed: serde_json::Value = serde_json::from_str(&fs::read_to_string(config_file(&home)).unwrap()).unwrap();
+    let err = config::validate_config(&parsed).expect_err("legacy rest section must fail validation");
+    assert!(err.message.contains("unknown sections: ['rest']"), "unexpected error: {}", err.message);
+    let cli_reject = run(&["--get", "http"], &mut gated_runtime(&home));
+    assert_eq!((cli_reject.code, cli_reject.stdout.as_str()), (1, ""));
+    assert!(cli_reject.stderr.contains("unknown sections: ['rest']"), "stderr: {}", cli_reject.stderr);
 }
 
 /// @brief REQ-134, REQ-111, DES-075, DES-135 (TST-076): `auto_update` configuration

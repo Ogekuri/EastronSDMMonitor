@@ -1,26 +1,19 @@
 //! @file rest_api.rs
-//! @brief `rest-api` slot of the service mode: `RestApi`, `RestHandler`, `REST_LISTEN_ENDPOINT`, and API route constants.
+//! @brief Shared REST request handler (`RestHandler`) and `/api/*` route constants delegated by `WebHandler`.
 //! @details Serves `GET /api/status` (REQ-071), `GET /api/history` (REQ-115,
 //!          REQ-116), `GET /api/push/vapid-public-key`,
 //!          `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and
-//!          `POST /api/push/test` (REQ-117) on the configured
-//!          `rest:host`/`rest:port` listen endpoint (REQ-130, REQ-131; default
-//!          `127.0.0.1:18081`, CTN-015) and is also shared by `WebHandler` for
-//!          same-origin reverse-proxy delegation (DES-130). `GET /api/status`
+//!          `POST /api/push/test` (REQ-117) via same-origin reverse-proxy
+//!          delegation inside `WebHandler` (DES-130). `GET /api/status`
 //!          renders one JSON document via `serde_json` preserving member order
 //!          `application`, `threads`, `time`, `system` (DES-124) with redacted
 //!          Web Push telemetry (REQ-109, REQ-119). Unknown paths yield `404`
 //!          and unsupported methods yield `405` with an accurate per-route
-//!          `Allow` header (REQ-070). The standalone REST server adds
-//!          `Access-Control-Allow-Origin: *` to every response (REQ-076) and
-//!          refreshes the system sampler once per second (REQ-075).
-//!          Complexity: O(slots) for status, O(samples in window) for history,
-//!          O(subscriptions) for push test.
-//! @satisfies DES-113 DES-124 DES-130 DES-133 REQ-055 REQ-067 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-075 REQ-076 REQ-087 REQ-095 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-131 REQ-135 CTN-015
+//!          `Allow` header (REQ-070). Complexity: O(slots) for status,
+//!          O(samples in window) for history, O(subscriptions) for push test.
+//! @satisfies DES-124 DES-130 DES-133 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-087 REQ-095 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-135
 
-use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -28,17 +21,12 @@ use crate::eastronsdmmonitor::config::{self, ConfiguredMeter};
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
 use crate::eastronsdmmonitor::service::http::{
-    self, Request, Response, ServeHooks, ALLOWED_METHODS, ALLOWED_POST_METHODS,
+    self, Request, Response, ALLOWED_METHODS, ALLOWED_POST_METHODS,
 };
-use crate::eastronsdmmonitor::service::supervisor::{
-    ConfigHandle, Service, ServiceBoard, ServiceContext, ServiceError, SlotId,
-};
+use crate::eastronsdmmonitor::service::supervisor::{ConfigHandle, ServiceBoard};
 use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
 use crate::eastronsdmmonitor::version_check;
-
-/// @brief Default loopback listen endpoint of the REST service when unconfigured (CTN-015).
-pub const REST_LISTEN_ENDPOINT: &str = "127.0.0.1:18081";
 
 /// @brief Path of the status document (REQ-071).
 pub const STATUS_PATH: &str = "/api/status";
@@ -58,96 +46,10 @@ pub const PUSH_UNSUBSCRIBE_PATH: &str = "/api/push/unsubscribe";
 /// @brief Path triggering a test Web Push alert notification (REQ-117).
 pub const PUSH_TEST_PATH: &str = "/api/push/test";
 
-/// @brief Delay between two system metrics refreshes (REQ-075).
-const TICK_INTERVAL: Duration = Duration::from_secs(1);
-
 /// @brief Default history query span in seconds (`24` hours) when `from` is omitted.
 const DEFAULT_HISTORY_SPAN_SECONDS: i64 = 86_400;
 
-/// @brief Resolve the default TCP port of the REST listen endpoint (CTN-015).
-/// @details Returns the text after the last colon of `REST_LISTEN_ENDPOINT`. Complexity: O(1).
-/// @return Default port digits (`"18081"`).
-/// @satisfies CTN-015
-#[must_use]
-pub fn rest_port() -> &'static str {
-    REST_LISTEN_ENDPOINT
-        .rsplit(':')
-        .next()
-        .unwrap_or(REST_LISTEN_ENDPOINT)
-}
-
-/// @brief Runner of the `rest-api` slot.
-/// @details Stateless; every run binds a fresh listener.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RestApi;
-
-impl RestApi {
-    /// @brief Build the runner.
-    /// @details Complexity: O(1).
-    /// @return Runner instance.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Service for RestApi {
-    /// @brief Bind the configured REST endpoint and serve until the stop token is set.
-    /// @details Reads the effective `(host, port)` from `context.configuration` via
-    ///          `config::listen_endpoint` (falling back to the CTN-015 default when
-    ///          unavailable). A bind failure is `ServiceError::Fatal` (REQ-067); the idle
-    ///          tick refreshes the system sampler through `SystemSampler::refresh`
-    ///          and records a failure without logging it every second.
-    ///          Complexity: O(requests) plus O(file size) per tick.
-    /// @param context Execution context of the current run.
-    /// @return `Ok(())` after a requested stop.
-    /// @exception ServiceError::Fatal When the configured REST listen endpoint cannot be bound.
-    /// @exception ServiceError::Failure When the accept loop cannot continue.
-    /// @satisfies CTN-015 REQ-067 REQ-071 REQ-075 REQ-076 REQ-131
-    fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
-        let (host, port) = context
-            .configuration
-            .read()
-            .ok()
-            .and_then(|effective| config::listen_endpoint(&effective.schema, config::REST.token))
-            .unwrap_or_else(|| {
-                (
-                    config::DEFAULT_REST_HOST.to_owned(),
-                    config::DEFAULT_REST_PORT.parse().unwrap_or(18081),
-                )
-            });
-        let endpoint = config::format_endpoint(&host, port);
-        let listener = TcpListener::bind((host.as_str(), port))
-            .map_err(|error| ServiceError::Fatal(format!("cannot bind {endpoint}: {error}")))?;
-        let handler = Arc::new(RestHandler::new(
-            Arc::clone(&context.board),
-            Arc::clone(&context.configuration),
-            Arc::clone(&context.metrics),
-            Arc::clone(&context.logger),
-            std::process::id(),
-        ));
-        let on_request = || context.board.record_request(SlotId::RestApi);
-        let on_tick = || {
-            if let Ok(mut sampler) = context.metrics.lock() {
-                if let Err(error) = sampler.refresh() {
-                    sampler.record_failure(error);
-                }
-            }
-        };
-        let hooks = ServeHooks {
-            stop: &context.stop,
-            on_request: &on_request,
-            on_tick: &on_tick,
-            tick_interval: TICK_INTERVAL,
-            cross_origin: true,
-        };
-        http::serve(listener, handler, hooks).map_err(|error| match error {
-            http::ServeError::Fatal(text) => ServiceError::Fatal(text),
-            http::ServeError::Failure(text) => ServiceError::Failure(text),
-        })
-    }
-}
-
-/// @brief Shared REST request handler used by both `RestApi` and `WebHandler` (DES-130).
+/// @brief Shared REST request handler delegated by `WebHandler` for `/api/*` routes (DES-130).
 #[derive(Debug)]
 pub struct RestHandler {
     /// @brief Shared status board holding meters, alerting, history, and Web Push manager.

@@ -15,7 +15,7 @@
 //!          - `colors`: embedded internal color JSON document.
 //!          - `config`: canonical schema, validation, atomic persistence, configuration CLI handlers.
 //!          - `config_render`: shared data-driven tree and table renderer of `--print` and `--info`.
-//!          - `service`: long-running service mode: thread supervisor, lifecycle signals, PID file, syslog, HTTP and REST servers (PRJ-010).
+//!          - `service`: long-running service mode: thread supervisor, lifecycle signals, PID file, syslog, unified HTTP/REST server (PRJ-010).
 //! @satisfies DES-004 DES-005 DES-006 DES-011 DES-111
 
 pub mod colors;

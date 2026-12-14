@@ -1,14 +1,14 @@
 //! @file http.rs
 //! @brief Blocking HTTP/1.1 server of the service mode: `Request`, `Response`, `Handler`, `ServeHooks`, `ServeError`, and `serve`.
-//! @details Implements both listen endpoints on `std::net::TcpListener`
-//!          without a third-party HTTP crate (DES-115). The accept loop
-//!          polls a non-blocking listener every `POLL_INTERVAL`, so the stop
-//!          token is observed within one poll (DES-114), and invokes
-//!          `ServeHooks::on_tick` whenever `ServeHooks::tick_interval`
-//!          elapsed since the previous tick. Each accepted connection is
-//!          served on its own detached thread, so a slow or stalled peer
-//!          never delays the accept loop, the tick, or the stop poll
-//!          (DES-114, REQ-075); connection threads inherit the blocked
+//! @details Implements the single HTTP/REST listen endpoint on
+//!          `std::net::TcpListener` without a third-party HTTP crate (DES-115).
+//!          The accept loop polls a non-blocking listener every
+//!          `POLL_INTERVAL`, so the stop token is observed within one poll
+//!          (DES-114), and invokes `ServeHooks::on_tick` whenever
+//!          `ServeHooks::tick_interval` elapsed since the previous tick. Each
+//!          accepted connection is served on its own detached thread, so a slow
+//!          or stalled peer never delays the accept loop, the tick, or the stop
+//!          poll (DES-114, REQ-075); connection threads inherit the blocked
 //!          lifecycle signal mask of the runner thread (DES-116) and end with
 //!          the process. The request head is read under the total deadline
 //!          `CONNECTION_TIMEOUT`, bounded by `MAX_REQUEST_HEAD_BYTES`
@@ -20,9 +20,9 @@
 //!          `Allow` headers (REQ-070); `OPTIONS` yields `204`; malformed
 //!          heads or truncated bodies yield `400`; oversize bodies yield
 //!          `413`. Responses emit per-response `Cache-Control` (defaulting to
-//!          `no-store`), `Connection: close`, optional `Allow` and extra
-//!          headers, and `Access-Control-Allow-Origin: *` when `cross_origin`
-//!          is enabled (REQ-076). Complexity: O(request head + body size).
+//!          `no-store`), `Connection: close`, and optional `Allow` and extra
+//!          headers without wildcard CORS headers (REQ-076). Complexity:
+//!          O(request head + body size).
 //! @satisfies DES-114 DES-115 DES-116 DES-129 REQ-070 REQ-076 REQ-114
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -158,8 +158,6 @@ pub struct Response {
     pub body: Vec<u8>,
     /// @brief `Cache-Control` header value (REQ-076).
     pub cache_control: &'static str,
-    /// @brief Whether the `Access-Control-Allow-Origin: *` header is emitted.
-    pub cross_origin: bool,
     /// @brief Optional `Allow` header value emitted on `405 Method Not Allowed` responses.
     pub allow: Option<&'static str>,
     /// @brief Additional response headers emitted verbatim.
@@ -171,7 +169,7 @@ impl Response {
     /// @details Complexity: O(body size).
     /// @param content_type `Content-Type` header value.
     /// @param body Response body bytes.
-    /// @return Response without cross-origin and `Allow` headers.
+    /// @return Response without an `Allow` header.
     pub fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self {
         Self {
             status: 200,
@@ -179,7 +177,6 @@ impl Response {
             content_type,
             body: body.into(),
             cache_control: CACHE_CONTROL_NO_STORE,
-            cross_origin: false,
             allow: None,
             extra_headers: Vec::new(),
         }
@@ -206,7 +203,7 @@ impl Response {
         Self::json(value).with_status(status, reason)
     }
 
-    /// @brief Build a `204 No Content` response for `OPTIONS` preflights.
+    /// @brief Build a `204 No Content` response for `OPTIONS` requests.
     /// @details The response emits neither `Content-Type` nor `Content-Length`.
     /// @return Empty response.
     pub fn options() -> Self {
@@ -216,7 +213,6 @@ impl Response {
             content_type: "",
             body: Vec::new(),
             cache_control: CACHE_CONTROL_NO_STORE,
-            cross_origin: false,
             allow: None,
             extra_headers: Vec::new(),
         }
@@ -300,9 +296,9 @@ impl Response {
     }
 }
 
-/// @brief Request handler of one server.
-/// @details Implemented by the web application and by the REST API; called
-///          on the connection thread of the request.
+/// @brief Request handler of the HTTP server.
+/// @details Implemented by the web application and its delegated REST handler;
+///          called on the connection thread of the request.
 pub trait Handler: Send + Sync {
     /// @brief Answer one request.
     /// @param request Parsed request head and body.
@@ -321,8 +317,6 @@ pub struct ServeHooks<'a> {
     pub on_tick: &'a dyn Fn(),
     /// @brief Minimum delay between two `on_tick` calls.
     pub tick_interval: Duration,
-    /// @brief Whether every response carries `Access-Control-Allow-Origin: *`.
-    pub cross_origin: bool,
 }
 
 /// @brief Failure reported by `serve`.
@@ -357,7 +351,7 @@ enum BodyReadError {
 ///          plus one thread spawn per connection.
 /// @param listener Bound listener owned by the loop; closed when the loop returns.
 /// @param handler Handler invoked for routed requests on the connection threads.
-/// @param hooks Stop token, counters, tick callback, and cross-origin policy.
+/// @param hooks Stop token, counters, and tick callback.
 /// @return `Ok(())` when the stop token ended the loop.
 /// @exception ServeError::Fatal When the non-blocking mode cannot be set.
 /// @exception ServeError::Failure When the accept or spawn failure streak exceeds `MAX_ACCEPT_FAILURES`.
@@ -387,11 +381,10 @@ pub fn serve(
                 accept_failures = 0;
                 (hooks.on_request)();
                 let connection = Arc::clone(&handler);
-                let cross_origin = hooks.cross_origin;
                 let spawned = thread::Builder::new()
                     .name(CONNECTION_THREAD_NAME.to_owned())
                     .spawn(move || {
-                        let _ = handle_connection(stream, connection.as_ref(), cross_origin);
+                        let _ = handle_connection(stream, connection.as_ref());
                     });
                 if let Err(error) = spawned {
                     spawn_failures += 1;
@@ -427,14 +420,9 @@ pub fn serve(
 ///          O(request head + body size).
 /// @param stream Accepted connection.
 /// @param handler Handler invoked for routed requests.
-/// @param cross_origin Whether responses carry the cross-origin header.
 /// @return `Ok(())` when the response was written or the peer was dropped; `Err` on a local setup failure.
 /// @satisfies DES-129 REQ-070 REQ-114
-fn handle_connection(
-    stream: TcpStream,
-    handler: &dyn Handler,
-    cross_origin: bool,
-) -> io::Result<()> {
+fn handle_connection(stream: TcpStream, handler: &dyn Handler) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
     let deadline = Instant::now() + CONNECTION_TIMEOUT;
@@ -448,24 +436,12 @@ fn handle_connection(
         Ok(mut request) => match read_request_body(&stream, &mut reader, &request, deadline) {
             Ok(body) => {
                 request.body = body;
-                route(&request, handler, cross_origin)
+                route(&request, handler)
             }
-            Err(BodyReadError::PayloadTooLarge) => {
-                let mut response = Response::payload_too_large();
-                response.cross_origin = cross_origin;
-                response
-            }
-            Err(BodyReadError::BadRequest) => {
-                let mut response = Response::bad_request();
-                response.cross_origin = cross_origin;
-                response
-            }
+            Err(BodyReadError::PayloadTooLarge) => Response::payload_too_large(),
+            Err(BodyReadError::BadRequest) => Response::bad_request(),
         },
-        Err(_) => {
-            let mut response = Response::bad_request();
-            response.cross_origin = cross_origin;
-            response
-        }
+        Err(_) => Response::bad_request(),
     };
     let _ = write_response(&stream, &response, include_body);
     let _ = stream.shutdown(Shutdown::Write);
@@ -619,37 +595,24 @@ pub fn parse_request(head: &[u8]) -> Result<Request, &'static str> {
 /// @details `GET`, `HEAD`, `POST`, and `DELETE` reach the handler so each
 ///          route enforces its own allowed methods with an accurate `Allow`
 ///          header; `OPTIONS` yields `204`; every other method yields `405`
-///          with `Allow`. The cross-origin flag is applied to every produced
-///          response (REQ-076). Complexity: O(handler cost).
+///          with `Allow` (REQ-070). Complexity: O(handler cost).
 /// @param request Parsed request.
 /// @param handler Handler of the server.
-/// @param cross_origin Whether the response carries the cross-origin header.
 /// @return Response of the selected branch.
-fn route(request: &Request, handler: &dyn Handler, cross_origin: bool) -> Response {
-    let mut response = match request.method.as_str() {
+fn route(request: &Request, handler: &dyn Handler) -> Response {
+    match request.method.as_str() {
         "GET" | "HEAD" | "POST" | "DELETE" => handler.handle(request),
-        "OPTIONS" => {
-            let mut resp = Response::options();
-            if cross_origin {
-                resp = resp
-                    .with_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
-                    .with_header("Access-Control-Allow-Headers", "Content-Type, Accept");
-            }
-            resp
-        }
+        "OPTIONS" => Response::options(),
         _ => Response::method_not_allowed(),
-    };
-    response.cross_origin = cross_origin;
-    response
+    }
 }
 
 /// @brief Write one response and close the connection.
 /// @details Renders the status line, `Content-Type`, `Content-Length`,
 ///          per-response `Cache-Control`, `Connection: close`, optional
-///          `Access-Control-Allow-Origin`, `Allow`, and extra headers, the
-///          blank line, and the body unless `include_body` is `false` (`HEAD`).
-///          A `204` response omits the entity headers. Complexity: O(response
-///          size).
+///          `Allow`, and extra headers, the blank line, and the body unless
+///          `include_body` is `false` (`HEAD`). A `204` response omits the
+///          entity headers. Complexity: O(response size).
 /// @param stream Connection to write.
 /// @param response Response to render.
 /// @param include_body Whether the body bytes are written.
@@ -676,9 +639,6 @@ fn write_response(
         "Cache-Control: {}\r\nConnection: close\r\n",
         response.cache_control
     ));
-    if response.cross_origin {
-        head.push_str("Access-Control-Allow-Origin: *\r\n");
-    }
     if let Some(allow) = response.allow {
         head.push_str(&format!("Allow: {allow}\r\n"));
     }

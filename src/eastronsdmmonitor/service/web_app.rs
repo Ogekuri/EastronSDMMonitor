@@ -12,9 +12,11 @@
 //!          MIME types and cache policies
 //!          (REQ-068, REQ-069, REQ-076). Rejects unsupported methods with
 //!          `405 Method Not Allowed` carrying an accurate `Allow` header and
-//!          unknown paths with `404 Not Found` (REQ-070). Complexity: O(asset
-//!          size) per static asset request, O(REST route) for `/api/*`.
-//! @satisfies DES-113 DES-119 DES-130 DES-134 REQ-055 REQ-067 REQ-068 REQ-069 REQ-070 REQ-076 REQ-131 CTN-015
+//!          unknown paths with `404 Not Found` (REQ-070), and refreshes the
+//!          system metrics sampler once per second via `SystemSampler::refresh`
+//!          (REQ-075). Complexity: O(asset size) per static asset request,
+//!          O(REST route) for `/api/*`, plus O(proc file size) per tick.
+//! @satisfies DES-113 DES-119 DES-130 DES-134 REQ-055 REQ-067 REQ-068 REQ-069 REQ-070 REQ-075 REQ-076 REQ-131 CTN-015
 
 use std::net::TcpListener;
 use std::sync::Arc;
@@ -131,13 +133,15 @@ impl Service for WebApp {
     /// @details Reads the effective `(host, port)` from `context.configuration` via
     ///          `config::listen_endpoint` (falling back to the CTN-015 default when
     ///          unavailable). A bind failure is `ServiceError::Fatal` (REQ-067); the
-    ///          shared `http::serve` loop handles connections and observes
-    ///          the stop token within one poll. Complexity: O(connections).
+    ///          shared `http::serve` loop handles connections, refreshes the system
+    ///          metrics sampler once per second via `SystemSampler::refresh`
+    ///          (REQ-075), and observes the stop token within one poll.
+    ///          Complexity: O(connections) plus O(proc file size) per tick.
     /// @param context Execution context of the current run.
     /// @return `Ok(())` after a requested stop.
     /// @exception ServiceError::Fatal When the configured HTTP listen endpoint cannot be bound.
     /// @exception ServiceError::Failure When the accept loop cannot continue.
-    /// @satisfies CTN-015 DES-130 REQ-067 REQ-068 REQ-069 REQ-131
+    /// @satisfies CTN-015 DES-130 REQ-067 REQ-068 REQ-069 REQ-075 REQ-131
     fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
         let (host, port) = context
             .configuration
@@ -165,12 +169,18 @@ impl Service for WebApp {
             logger: Arc::clone(&context.logger),
         });
         let on_request = || context.board.record_request(SlotId::HttpServer);
+        let on_tick = || {
+            if let Ok(mut sampler) = context.metrics.lock() {
+                if let Err(error) = sampler.refresh() {
+                    sampler.record_failure(error);
+                }
+            }
+        };
         let hooks = ServeHooks {
             stop: &context.stop,
             on_request: &on_request,
-            on_tick: &|| {},
+            on_tick: &on_tick,
             tick_interval: TICK_INTERVAL,
-            cross_origin: false,
         };
         http::serve(listener, handler, hooks).map_err(|error| match error {
             ServeError::Fatal(text) => ServiceError::Fatal(text),

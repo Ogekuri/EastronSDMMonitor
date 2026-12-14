@@ -4,11 +4,11 @@
 //!          - UUTs and levels: L0 = `service::lifecycle::is_service_invocation`,
 //!            `service::lifecycle::{EXIT_OK, EXIT_ALREADY_RUNNING, EXIT_HARD_RESTART, SHUTDOWN_GRACE, SERVICE_SUBCOMMAND}`,
 //!            `service::supervisor::SlotId::ALL`, `service::web_app::HTTP_LISTEN_ENDPOINT`,
-//!            `service::rest_api::{REST_LISTEN_ENDPOINT, STATUS_PATH, rest_port}`,
+//!            `service::rest_api::STATUS_PATH`,
 //!            `service::http::parse_request`; L3 = the deployed binary
 //!            `eastronsdmmonitor` in `service` mode (`run_service`,
 //!            `supervise`, `run_until_signal`, `event_loop`, `SignalHub`,
-//!            `PidFile`, `Supervisor`, `http::serve`, `WebApp`, `RestApi`,
+//!            `PidFile`, `Supervisor`, `http::serve`, `WebApp`,
 //!            `SystemSampler`), the tracked unit template
 //!            `scripts/eastronsdmmonitor.service`, and the scripts
 //!            `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh`.
@@ -26,7 +26,7 @@
 //!            systemd user manager (script scenarios run against a
 //!            `systemctl` shim that logs its argv and emulates the unit
 //!            state; the real-session variant is `#[ignore]`d opt-in), the
-//!            loopback endpoints 18080 and 18081 (probed before every
+//!            loopback endpoint 18080 (probed before every
 //!            start; the scenarios serialize on a process-wide guard and an
 //!            occupied endpoint skips the scenario, like the ShellCheck
 //!            phase of the existing suite).
@@ -91,7 +91,7 @@ use eastronsdmmonitor::service::lifecycle::{
     is_service_invocation, EXIT_ALREADY_RUNNING, EXIT_HARD_RESTART, EXIT_OK, SERVICE_SUBCOMMAND,
     SHUTDOWN_GRACE,
 };
-use eastronsdmmonitor::service::rest_api::{rest_port, REST_LISTEN_ENDPOINT, STATUS_PATH};
+use eastronsdmmonitor::service::rest_api::STATUS_PATH;
 use eastronsdmmonitor::service::supervisor::SlotId;
 #[cfg(target_os = "linux")]
 use eastronsdmmonitor::service::supervisor::{
@@ -112,11 +112,8 @@ const REPO_ROOT: &str = env!("CARGO_MANIFEST_DIR");
 /// @brief Deployed long-name binary under test (L3).
 const SERVICE_BINARY: &str = env!("CARGO_BIN_EXE_eastronsdmmonitor");
 
-/// @brief Loopback endpoint of the HTTP server probed by the scenarios (CTN-015).
+/// @brief Loopback endpoint of the unified HTTP/REST server probed by the scenarios (CTN-015).
 const HTTP_ENDPOINT: &str = "127.0.0.1:18080";
-
-/// @brief Loopback endpoint of the REST service probed by the scenarios (CTN-015).
-const REST_ENDPOINT: &str = "127.0.0.1:18081";
 
 /// @brief Path of the embedded HTML document on the HTTP server (REQ-068).
 const INDEX_PATH: &str = "/";
@@ -401,17 +398,17 @@ impl Drop for PortGuard {
 }
 
 #[cfg(target_os = "linux")]
-/// @brief Report whether both loopback endpoints are free to bind.
-/// @details Binds and immediately releases each endpoint; a bind failure means
+/// @brief Report whether the default loopback HTTP endpoint is free to bind.
+/// @details Binds and immediately releases the endpoint; a bind failure means
 ///          an external process occupies the endpoint.
-/// @return `true` when both endpoints can be bound.
+/// @return `true` when the endpoint can be bound.
 #[must_use]
 fn loopback_endpoints_free() -> bool {
-    TcpListener::bind(HTTP_ENDPOINT).is_ok() && TcpListener::bind(REST_ENDPOINT).is_ok()
+    TcpListener::bind(HTTP_ENDPOINT).is_ok()
 }
 
 #[cfg(target_os = "linux")]
-/// @brief Skip the calling scenario when a loopback endpoint is occupied.
+/// @brief Skip the calling scenario when the loopback HTTP endpoint is occupied.
 /// @details Mirrors the installed-only condition of the ShellCheck phase of
 ///          the existing suite: prints `SKIP:` on stderr and returns `false`.
 /// @return `true` when the scenario may run.
@@ -420,7 +417,7 @@ fn require_loopback_endpoints() -> bool {
         return true;
     }
     eprintln!(
-        "SKIP: loopback endpoint {HTTP_ENDPOINT} or {REST_ENDPOINT} is in use; the service scenario cannot run."
+        "SKIP: loopback endpoint {HTTP_ENDPOINT} is in use; the service scenario cannot run."
     );
     false
 }
@@ -631,11 +628,11 @@ impl ServiceProcess {
         assert_eq!(result, 0, "kill({signal}) must reach the service process");
     }
 
-    /// @brief Block until the default REST endpoint answers the status document.
-    /// @details Delegates to `wait_ready_on(REST_ENDPOINT)`.
+    /// @brief Block until the default HTTP endpoint answers the status document.
+    /// @details Delegates to `wait_ready_on(HTTP_ENDPOINT)`.
     /// @return First status document.
     fn wait_ready(&mut self) -> Value {
-        self.wait_ready_on(REST_ENDPOINT)
+        self.wait_ready_on(HTTP_ENDPOINT)
     }
 
     /// @brief Block until an arbitrary REST endpoint answers the status document.
@@ -672,17 +669,17 @@ impl ServiceProcess {
     /// @details One request; a non-`200` answer fails the scenario.
     /// @return Status document.
     fn status(&self) -> Value {
-        let response = http_request(REST_ENDPOINT, "GET", STATUS_PATH).expect("status request");
+        let response = http_request(HTTP_ENDPOINT, "GET", STATUS_PATH).expect("status request");
         assert_eq!(response.status, 200, "status document must answer 200");
         response.json()
     }
 
-    /// @brief Poll the default REST status document until a predicate holds.
-    /// @details Delegates to `wait_status_on(REST_ENDPOINT, predicate)`.
+    /// @brief Poll the default HTTP status document until a predicate holds.
+    /// @details Delegates to `wait_status_on(HTTP_ENDPOINT, predicate)`.
     /// @param predicate Acceptance predicate over the document.
     /// @return First accepted status document.
     fn wait_status(&mut self, predicate: impl Fn(&Value) -> bool) -> Value {
-        self.wait_status_on(REST_ENDPOINT, predicate)
+        self.wait_status_on(HTTP_ENDPOINT, predicate)
     }
 
     /// @brief Poll an arbitrary REST status document until a predicate holds.
@@ -848,7 +845,7 @@ fn assert_response_policy(
 ///          (REQ-072); the CPU and memory members (REQ-074).
 /// @param status Status document.
 /// @param pid PID of the serving process.
-/// @param http_state Expected state of the `http-server` and `rest-api` slots.
+/// @param http_state Expected state of every implemented slot.
 fn assert_status_document_shape(status: &Value, pid: u32, http_state: &str) {
     let members: Vec<&str> = status
         .as_object()
@@ -887,16 +884,12 @@ fn assert_status_document_shape(status: &Value, pid: u32, http_state: &str) {
         ids,
         [
             "http-server",
-            "rest-api",
             "data-capture-monitoring",
             "alerting",
             "auto-update"
         ]
     );
-    assert_eq!(
-        states,
-        [http_state, http_state, http_state, http_state, http_state]
-    );
+    assert_eq!(states, [http_state, http_state, http_state, http_state]);
     for thread in threads {
         for member in ["id", "name", "state", "since", "requests", "detail"] {
             assert!(thread.get(member).is_some(), "thread.{member} absent");
@@ -924,14 +917,17 @@ fn assert_status_document_shape(status: &Value, pid: u32, http_state: &str) {
     assert!(total > 0 && used <= total && available <= total);
 }
 
-/// @brief Return the `since` timestamps of the two implemented slots.
+/// @brief Return the `since` timestamps of the first two implemented slots.
 /// @param status Status document.
-/// @return `(http-server since, rest-api since)`.
+/// @return `(http-server since, data-capture-monitoring since)`.
 fn implemented_slot_since(status: &Value) -> (String, String) {
     let threads = status["threads"].as_array().expect("threads is an array");
     (
         threads[0]["since"].as_str().expect("http-server since").to_owned(),
-        threads[1]["since"].as_str().expect("rest-api since").to_owned(),
+        threads[1]["since"]
+            .as_str()
+            .expect("data-capture-monitoring since")
+            .to_owned(),
     )
 }
 
@@ -972,15 +968,12 @@ fn test_service_constants_match_srs_literals() {
         ids,
         [
             "http-server",
-            "rest-api",
             "data-capture-monitoring",
             "alerting",
             "auto-update"
         ]
     );
     assert_eq!(HTTP_LISTEN_ENDPOINT, HTTP_ENDPOINT);
-    assert_eq!(REST_LISTEN_ENDPOINT, REST_ENDPOINT);
-    assert_eq!(rest_port(), "18081");
     assert_eq!(STATUS_PATH, "/api/status");
 }
 
@@ -1279,11 +1272,11 @@ fn test_service_sigterm_with_stalled_connections_exits_zero_within_grace() {
     let status = service.wait_ready();
     assert_eq!(
         status["threads"].as_array().expect("threads").len(),
-        5
+        4
     );
     let release = Arc::new(AtomicBool::new(false));
-    let rest_stall = drip(
-        REST_ENDPOINT,
+    let api_stall = drip(
+        HTTP_ENDPOINT,
         "GET /api/status HTTP/1.1\r\nHost: x\r\nX-Slow: ",
         Arc::clone(&release),
     );
@@ -1294,7 +1287,7 @@ fn test_service_sigterm_with_stalled_connections_exits_zero_within_grace() {
     service.send_signal(SIGTERM);
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
     let elapsed = started.elapsed();
-    end_stall(&release, rest_stall);
+    end_stall(&release, api_stall);
     end_stall(&release, http_stall);
     assert!(
         elapsed < SHUTDOWN_GRACE / 2,
@@ -1365,7 +1358,7 @@ fn test_service_sigusr1_restarts_threads_in_process() {
     let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
     let status = service.wait_ready();
     let pid = service.pid();
-    let (http_since, rest_since) = implemented_slot_since(&status);
+    let (http_since, capture_since) = implemented_slot_since(&status);
     thread::sleep(TIMESTAMP_STEP);
 
     service.send_signal(SIGUSR1);
@@ -1375,15 +1368,18 @@ fn test_service_sigusr1_restarts_threads_in_process() {
             && status["threads"][1]["state"] == "running"
     });
     assert_status_document_shape(&status, pid, "running");
-    let (http_after, rest_after) = implemented_slot_since(&status);
+    let (http_after, capture_after) = implemented_slot_since(&status);
     assert_ne!(http_after, http_since, "http-server restarted with a new start time");
-    assert_ne!(rest_after, rest_since, "rest-api restarted with a new start time");
+    assert_ne!(
+        capture_after, capture_since,
+        "data-capture-monitoring restarted with a new start time"
+    );
     assert_eq!(
         fs::read_to_string(&service.pid_file).expect("PID file still present"),
         format!("{pid}\n")
     );
-    let after_restart = http_request(REST_ENDPOINT, "GET", STATUS_PATH)
-        .expect("REST service answers after the soft restart");
+    let after_restart = http_request(HTTP_ENDPOINT, "GET", STATUS_PATH)
+        .expect("HTTP server answers /api/status after the soft restart");
     assert_eq!(after_restart.status, 200);
 
     service.send_signal(SIGTERM);
@@ -1455,29 +1451,24 @@ fn test_service_http_and_rest_routes_content_types_and_headers() {
     assert_response_policy(&manifest, 200, Some("application/manifest+json; charset=utf-8"));
     assert_eq!(manifest.json()["display"], "standalone");
 
-    let status = http_request(REST_ENDPOINT, "GET", STATUS_PATH).expect("GET /api/status");
+    // Same-origin /api/* delegation on HTTP_ENDPOINT without wildcard CORS headers (DES-130, REQ-076)
+    let status = http_request(HTTP_ENDPOINT, "GET", STATUS_PATH).expect("GET /api/status");
     assert_response_policy(&status, 200, Some("application/json; charset=utf-8"));
-    assert_eq!(status.header("Access-Control-Allow-Origin"), Some("*"));
-
-    // Same-origin /api/* delegation on HTTP_ENDPOINT (DES-130)
-    let proxied_status =
-        http_request(HTTP_ENDPOINT, "GET", STATUS_PATH).expect("GET /api/status via HTTP");
-    assert_response_policy(&proxied_status, 200, Some("application/json; charset=utf-8"));
-    assert_eq!(proxied_status.header("Access-Control-Allow-Origin"), None);
+    assert_eq!(status.header("Access-Control-Allow-Origin"), None);
 
     let http_not_found = http_request(HTTP_ENDPOINT, "GET", "/nope").expect("GET /nope");
     assert_response_policy(&http_not_found, 404, None);
-    let rest_not_found = http_request(REST_ENDPOINT, "GET", "/api/other").expect("GET /api/other");
+    let rest_not_found = http_request(HTTP_ENDPOINT, "GET", "/api/other").expect("GET /api/other");
     assert_response_policy(&rest_not_found, 404, None);
-    assert_eq!(rest_not_found.header("Access-Control-Allow-Origin"), Some("*"));
+    assert_eq!(rest_not_found.header("Access-Control-Allow-Origin"), None);
 
     let post = http_request(HTTP_ENDPOINT, "POST", INDEX_PATH).expect("POST /");
     assert_response_policy(&post, 405, None);
     assert_eq!(post.header("Allow"), Some("GET, HEAD, OPTIONS"));
-    let delete = http_request(REST_ENDPOINT, "DELETE", STATUS_PATH).expect("DELETE /api/status");
+    let delete = http_request(HTTP_ENDPOINT, "DELETE", STATUS_PATH).expect("DELETE /api/status");
     assert_response_policy(&delete, 405, None);
     assert_eq!(delete.header("Allow"), Some("GET, HEAD, OPTIONS"));
-    assert_eq!(delete.header("Access-Control-Allow-Origin"), Some("*"));
+    assert_eq!(delete.header("Access-Control-Allow-Origin"), None);
 
     let head = http_request(HTTP_ENDPOINT, "HEAD", INDEX_PATH).expect("HEAD /");
     assert_response_policy(&head, 200, Some("text/html; charset=utf-8"));
@@ -1486,9 +1477,11 @@ fn test_service_http_and_rest_routes_content_types_and_headers() {
         head.header("Content-Length"),
         Some(index.body.len().to_string()).as_deref()
     );
-    let options = http_request(REST_ENDPOINT, "OPTIONS", STATUS_PATH).expect("OPTIONS /api/status");
+    let options = http_request(HTTP_ENDPOINT, "OPTIONS", STATUS_PATH).expect("OPTIONS /api/status");
     assert_response_policy(&options, 204, None);
-    assert_eq!(options.header("Access-Control-Allow-Origin"), Some("*"));
+    assert_eq!(options.header("Access-Control-Allow-Origin"), None);
+    assert_eq!(options.header("Access-Control-Allow-Methods"), None);
+    assert_eq!(options.header("Access-Control-Allow-Headers"), None);
     assert!(options.body.is_empty());
 
     service.send_signal(SIGTERM);
@@ -1637,7 +1630,9 @@ fn test_service_status_document_members_and_metrics_refresh() {
     let pid = service.pid();
     assert_status_document_shape(&first, pid, "running");
     let sampled_at = first["system"]["sampled_at"].as_str().expect("sampled_at").to_owned();
-    let requests = first["threads"][1]["requests"].as_u64().expect("rest-api requests");
+    let requests = first["threads"][0]["requests"]
+        .as_u64()
+        .expect("http-server requests");
 
     thread::sleep(TIMESTAMP_STEP);
     let second = service.status();
@@ -1648,7 +1643,7 @@ fn test_service_status_document_members_and_metrics_refresh() {
         "metrics refresh at least once per second"
     );
     assert!(
-        second["threads"][1]["requests"].as_u64().expect("requests") > requests,
+        second["threads"][0]["requests"].as_u64().expect("requests") > requests,
         "every served connection is counted"
     );
     assert_eq!(second["application"]["pid"], pid);
@@ -1675,8 +1670,8 @@ fn test_service_stalled_head_does_not_block_requests_nor_metrics_refresh() {
     let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
     service.wait_ready();
     let release = Arc::new(AtomicBool::new(false));
-    let rest_stall = drip(
-        REST_ENDPOINT,
+    let api_stall = drip(
+        HTTP_ENDPOINT,
         "GET /api/status HTTP/1.1\r\nHost: x\r\nX-Slow: ",
         Arc::clone(&release),
     );
@@ -1689,7 +1684,7 @@ fn test_service_stalled_head_does_not_block_requests_nor_metrics_refresh() {
     let started = Instant::now();
     let index = http_request(HTTP_ENDPOINT, "GET", INDEX_PATH).expect("GET / behind a stalled head");
     let index_latency = started.elapsed();
-    end_stall(&release, rest_stall);
+    end_stall(&release, api_stall);
     end_stall(&release, http_stall);
     assert_eq!(index.status, 200);
     assert!(
@@ -1750,7 +1745,7 @@ fn test_supervisor_joins_runner_thread_even_past_the_grace() {
         logger,
         configuration,
         metrics,
-        [Some(Arc::new(SlowRunner(delay))), None, None, None, None],
+        [Some(Arc::new(SlowRunner(delay))), None, None, None],
     );
     supervisor.start_all();
     let deadline = Instant::now() + READY_TIMEOUT;
@@ -1793,7 +1788,7 @@ fn test_service_second_instance_on_same_runtime_dir_exits_two() {
         format!("{first_pid}\n"),
         "the competing instance leaves the PID file untouched"
     );
-    let still_serving = http_request(REST_ENDPOINT, "GET", STATUS_PATH).expect("first instance serves");
+    let still_serving = http_request(HTTP_ENDPOINT, "GET", STATUS_PATH).expect("first instance serves");
     assert_eq!(still_serving.status, 200);
 
     first.send_signal(SIGTERM);
@@ -2300,7 +2295,7 @@ fn test_service_with_tty_stderr_and_debug_logging_does_not_deadlock() {
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
-        if let Ok(response) = http_request(REST_ENDPOINT, "GET", STATUS_PATH) {
+        if let Ok(response) = http_request(HTTP_ENDPOINT, "GET", STATUS_PATH) {
             if response.status == 200 {
                 break response.json();
             }
@@ -2348,7 +2343,7 @@ fn reserve_free_ports(count: usize) -> Vec<u16> {
         .collect()
 }
 
-/// @brief Extract `(http-server, rest-api, data-capture-monitoring, alerting)` `since` timestamps.
+/// @brief Extract `(http-server, data-capture-monitoring, alerting, auto-update)` `since` timestamps.
 /// @param status Parsed `/api/status` JSON document.
 /// @return Tuple of four `since` strings in slot order.
 #[cfg(target_os = "linux")]
@@ -2363,29 +2358,26 @@ fn all_slot_since(status: &Value) -> (String, String, String, String) {
 }
 
 /// @brief CTN-015, REQ-130, REQ-131 (TST-074): service mode binds custom hostname/IP
-///        and non-default HTTP and REST ports and publishes them in `/api/status`.
+///        and non-default HTTP port and publishes it in `/api/status` without any `rest` section.
 /// @satisfies CTN-015 REQ-130 REQ-131 TST-074
 #[test]
 #[cfg(target_os = "linux")]
 fn test_service_binds_custom_host_and_ports_and_publishes_config() {
     let _guard = PortGuard::acquire();
-    let ports = reserve_free_ports(2);
-    let (http_port, rest_port) = (ports[0], ports[1]);
+    let http_port = reserve_free_ports(1)[0];
     let sandbox = ServiceSandbox::new("custom-endpoints");
     write_config(
         sandbox.home(),
         &serde_json::json!({
             "version_check": { "disable-version-check": "yes" },
             "http": { "host": "localhost", "port": http_port.to_string() },
-            "rest": { "host": "127.0.0.1", "port": rest_port.to_string() },
         })
         .to_string(),
     );
 
-    let rest_ep = format!("127.0.0.1:{rest_port}");
     let http_ep = format!("localhost:{http_port}");
     let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
-    let status = service.wait_ready_on(&rest_ep);
+    let status = service.wait_ready_on(&http_ep);
 
     assert_eq!(
         status["application"]["configuration"]["http"]["host"],
@@ -2395,13 +2387,9 @@ fn test_service_binds_custom_host_and_ports_and_publishes_config() {
         status["application"]["configuration"]["http"]["port"],
         http_port.to_string()
     );
-    assert_eq!(
-        status["application"]["configuration"]["rest"]["host"],
-        "127.0.0.1"
-    );
-    assert_eq!(
-        status["application"]["configuration"]["rest"]["port"],
-        rest_port.to_string()
+    assert!(
+        status["application"]["configuration"].get("rest").is_none(),
+        "removed rest section must not appear in configuration"
     );
 
     let index = http_request(&http_ep, "GET", INDEX_PATH).expect("GET / on custom HTTP endpoint");
@@ -2414,58 +2402,53 @@ fn test_service_binds_custom_host_and_ports_and_publishes_config() {
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
 }
 
-/// @brief CTN-015, REQ-130, REQ-131 (TST-074): `SIGHUP` live-rebinds listeners to new
-///        ports (including swapping HTTP and REST ports) without restarting capture or
-///        alerting workers, and preserves active listeners when config is conflicting/invalid.
+/// @brief CTN-015, REQ-130, REQ-131 (TST-074): `SIGHUP` live-rebinds `http-server` to a new
+///        port without restarting capture, alerting, or auto-update workers, and preserves the
+///        active listener when config contains the removed legacy `rest` section.
 /// @satisfies CTN-015 REQ-130 REQ-131 TST-074
 #[test]
 #[cfg(target_os = "linux")]
 fn test_service_sighup_rebinds_listeners_and_swaps_ports_without_restarting_workers() {
     let _guard = PortGuard::acquire();
-    let ports = reserve_free_ports(4);
-    let (http1, rest1, http2, rest2) = (ports[0], ports[1], ports[2], ports[3]);
+    let ports = reserve_free_ports(2);
+    let (http1, http2) = (ports[0], ports[1]);
     let sandbox = ServiceSandbox::new("sighup-rebind");
     write_config(
         sandbox.home(),
         &serde_json::json!({
             "version_check": { "disable-version-check": "yes" },
             "http": { "host": "127.0.0.1", "port": http1.to_string() },
-            "rest": { "host": "127.0.0.1", "port": rest1.to_string() },
         })
         .to_string(),
     );
 
     let http1_ep = format!("127.0.0.1:{http1}");
-    let rest1_ep = format!("127.0.0.1:{rest1}");
     let http2_ep = format!("127.0.0.1:{http2}");
-    let rest2_ep = format!("127.0.0.1:{rest2}");
 
     let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
-    let initial = service.wait_ready_on(&rest1_ep);
+    let initial = service.wait_ready_on(&http1_ep);
     assert_eq!(
         http_request(&http1_ep, "GET", INDEX_PATH)
             .expect("initial HTTP GET /")
             .status,
         200
     );
-    let (http_since0, rest_since0, capture_since0, alerting_since0) = all_slot_since(&initial);
+    let (http_since0, capture_since0, alerting_since0, auto_update_since0) =
+        all_slot_since(&initial);
 
-    // Step 1: live-rebind both listeners to new ports without restarting capture/alerting.
+    // Step 1: live-rebind http-server to a new port without restarting worker slots.
     thread::sleep(TIMESTAMP_STEP);
     write_config(
         sandbox.home(),
         &serde_json::json!({
             "version_check": { "disable-version-check": "yes" },
             "http": { "host": "127.0.0.1", "port": http2.to_string() },
-            "rest": { "host": "127.0.0.1", "port": rest2.to_string() },
         })
         .to_string(),
     );
     service.send_signal(SIGHUP);
-    let after_rebind = service.wait_status_on(&rest2_ep, |status| {
-        status["application"]["reloads"] == 1
-            && status["threads"][0]["state"] == "running"
-            && status["threads"][1]["state"] == "running"
+    let after_rebind = service.wait_status_on(&http2_ep, |status| {
+        status["application"]["reloads"] == 1 && status["threads"][0]["state"] == "running"
     });
     assert_eq!(
         http_request(&http2_ep, "GET", INDEX_PATH)
@@ -2477,67 +2460,37 @@ fn test_service_sighup_rebinds_listeners_and_swaps_ports_without_restarting_work
         http_request(&http1_ep, "GET", INDEX_PATH).is_err(),
         "old HTTP port {http1} must stop accepting connections"
     );
-    assert!(
-        http_request(&rest1_ep, "GET", STATUS_PATH).is_err(),
-        "old REST port {rest1} must stop accepting connections"
-    );
-    let (http_since1, rest_since1, capture_since1, alerting_since1) = all_slot_since(&after_rebind);
+    let (http_since1, capture_since1, alerting_since1, auto_update_since1) =
+        all_slot_since(&after_rebind);
     assert_ne!(http_since1, http_since0, "http-server thread must restart on rebind");
-    assert_ne!(rest_since1, rest_since0, "rest-api thread must restart on rebind");
     assert_eq!(capture_since1, capture_since0, "data-capture-monitoring must stay uninterrupted");
     assert_eq!(alerting_since1, alerting_since0, "alerting must stay uninterrupted");
+    assert_eq!(auto_update_since1, auto_update_since0, "auto-update must stay uninterrupted");
 
-    // Step 2: swap HTTP and REST ports live (stops both before rebinding to avoid EADDRINUSE).
-    thread::sleep(TIMESTAMP_STEP);
+    // Step 2: SIGHUP with removed legacy `rest` section keeps existing active HTTP listener untouched.
     write_config(
         sandbox.home(),
         &serde_json::json!({
             "version_check": { "disable-version-check": "yes" },
-            "http": { "host": "127.0.0.1", "port": rest2.to_string() },
-            "rest": { "host": "127.0.0.1", "port": http2.to_string() },
-        })
-        .to_string(),
-    );
-    service.send_signal(SIGHUP);
-    let after_swap = service.wait_status_on(&http2_ep, |status| {
-        status["application"]["reloads"] == 2
-            && status["threads"][0]["state"] == "running"
-            && status["threads"][1]["state"] == "running"
-    });
-    assert_eq!(
-        http_request(&rest2_ep, "GET", INDEX_PATH)
-            .expect("swapped HTTP GET /")
-            .status,
-        200
-    );
-    let (_, _, capture_since2, alerting_since2) = all_slot_since(&after_swap);
-    assert_eq!(capture_since2, capture_since0, "data-capture-monitoring stays uninterrupted across swap");
-    assert_eq!(alerting_since2, alerting_since0, "alerting stays uninterrupted across swap");
-
-    // Step 3: SIGHUP with conflicting HTTP/REST endpoints keeps existing active listeners untouched.
-    write_config(
-        sandbox.home(),
-        &serde_json::json!({
-            "version_check": { "disable-version-check": "yes" },
-            "http": { "host": "127.0.0.1", "port": http2.to_string() },
+            "http": { "host": "127.0.0.1", "port": http1.to_string() },
             "rest": { "host": "127.0.0.1", "port": http2.to_string() },
         })
         .to_string(),
     );
     service.send_signal(SIGHUP);
     let after_invalid = service.wait_status_on(&http2_ep, |status| {
-        status["application"]["reloads"] == 3
+        status["application"]["reloads"] == 2
     });
     assert_eq!(
         after_invalid["application"]["configuration"]["http"]["port"],
-        rest2.to_string()
-    );
-    assert_eq!(
-        after_invalid["application"]["configuration"]["rest"]["port"],
         http2.to_string()
     );
+    assert!(
+        after_invalid["application"]["configuration"].get("rest").is_none(),
+        "invalid legacy rest section must be rejected"
+    );
     assert_eq!(
-        http_request(&rest2_ep, "GET", INDEX_PATH)
+        http_request(&http2_ep, "GET", INDEX_PATH)
             .expect("HTTP listener preserved after invalid SIGHUP")
             .status,
         200
@@ -2555,10 +2508,9 @@ fn test_service_sighup_rebinds_listeners_and_swaps_ports_without_restarting_work
 #[cfg(target_os = "linux")]
 fn test_service_history_endpoint_returns_configured_meter_labels() {
     let _guard = PortGuard::acquire();
-    let ports = reserve_free_ports(3);
-    let (http_port, rest_port, meter_port) = (ports[0], ports[1], ports[2]);
+    let ports = reserve_free_ports(2);
+    let (http_port, meter_port) = (ports[0], ports[1]);
     let http_ep = format!("127.0.0.1:{http_port}");
-    let rest_ep = format!("127.0.0.1:{rest_port}");
     let id1 = format!("127.0.0.1:{meter_port}/1");
     let id2 = format!("127.0.0.1:{meter_port}/3");
     let id3 = format!("127.0.0.1:{meter_port}/5");
@@ -2569,7 +2521,6 @@ fn test_service_history_endpoint_returns_configured_meter_labels() {
         &serde_json::json!({
             "version_check": { "disable-version-check": "yes" },
             "http": { "host": "127.0.0.1", "port": http_port.to_string() },
-            "rest": { "host": "127.0.0.1", "port": rest_port.to_string() },
             "capture": {
                 "devices": format!("{id1}=UPS,{id2}=Main,{id3}"),
                 "poll-seconds": "60"
@@ -2579,28 +2530,26 @@ fn test_service_history_endpoint_returns_configured_meter_labels() {
     );
 
     let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
-    service.wait_status_on(&rest_ep, |status| {
+    service.wait_status_on(&http_ep, |status| {
         status["threads"][0]["state"] == "running" && status["threads"][1]["state"] == "running"
     });
 
-    for ep in [&http_ep, &rest_ep] {
-        let resp = http_request(
-            ep,
-            "GET",
-            "/api/history?from=1797152400&to=1797156000&bucket=300",
-        )
-        .unwrap_or_else(|e| panic!("GET /api/history on {ep}: {e}"));
-        assert_response_policy(&resp, 200, Some("application/json; charset=utf-8"));
-        let doc = resp.json();
-        let devices = doc["devices"].as_array().expect("devices array");
-        assert_eq!(devices.len(), 3);
-        assert_eq!(devices[0]["id"], id1);
-        assert_eq!(devices[0]["label"], "UPS");
-        assert_eq!(devices[1]["id"], id2);
-        assert_eq!(devices[1]["label"], "Main");
-        assert_eq!(devices[2]["id"], id3);
-        assert!(devices[2]["label"].is_null());
-    }
+    let resp = http_request(
+        &http_ep,
+        "GET",
+        "/api/history?from=1797152400&to=1797156000&bucket=300",
+    )
+    .unwrap_or_else(|e| panic!("GET /api/history on {http_ep}: {e}"));
+    assert_response_policy(&resp, 200, Some("application/json; charset=utf-8"));
+    let doc = resp.json();
+    let devices = doc["devices"].as_array().expect("devices array");
+    assert_eq!(devices.len(), 3);
+    assert_eq!(devices[0]["id"], id1);
+    assert_eq!(devices[0]["label"], "UPS");
+    assert_eq!(devices[1]["id"], id2);
+    assert_eq!(devices[1]["label"], "Main");
+    assert_eq!(devices[2]["id"], id3);
+    assert!(devices[2]["label"].is_null());
 
     // Live SIGHUP rename/add/remove updates GET /api/history devices[].label immediately.
     write_config(
@@ -2608,7 +2557,6 @@ fn test_service_history_endpoint_returns_configured_meter_labels() {
         &serde_json::json!({
             "version_check": { "disable-version-check": "yes" },
             "http": { "host": "127.0.0.1", "port": http_port.to_string() },
-            "rest": { "host": "127.0.0.1", "port": rest_port.to_string() },
             "capture": {
                 "devices": format!("{id1}=RackUPS,{id2},{id3}=Aux"),
                 "poll-seconds": "60"
@@ -2617,7 +2565,7 @@ fn test_service_history_endpoint_returns_configured_meter_labels() {
         .to_string(),
     );
     service.send_signal(SIGHUP);
-    service.wait_status_on(&rest_ep, |status| status["application"]["reloads"] == 1);
+    service.wait_status_on(&http_ep, |status| status["application"]["reloads"] == 1);
 
     let after_sighup = http_request(
         &http_ep,
@@ -2649,7 +2597,6 @@ fn test_service_bind_failure_on_occupied_custom_port_exits_hard_restart() {
     let _guard = PortGuard::acquire();
     let blocker = TcpListener::bind("127.0.0.1:0").expect("occupy HTTP port");
     let occupied_port = blocker.local_addr().expect("blocker addr").port();
-    let free_rest_port = reserve_free_ports(1)[0];
 
     let sandbox = ServiceSandbox::new("bind-failure");
     write_config(
@@ -2657,7 +2604,6 @@ fn test_service_bind_failure_on_occupied_custom_port_exits_hard_restart() {
         &serde_json::json!({
             "version_check": { "disable-version-check": "yes" },
             "http": { "host": "127.0.0.1", "port": occupied_port.to_string() },
-            "rest": { "host": "127.0.0.1", "port": free_rest_port.to_string() },
         })
         .to_string(),
     );
@@ -2691,7 +2637,7 @@ fn test_systemctl_scripts_manage_real_user_unit() {
     let _guard = PortGuard::acquire();
     assert!(
         loopback_endpoints_free(),
-        "the loopback endpoints {HTTP_ENDPOINT} and {REST_ENDPOINT} must be free"
+        "the loopback endpoint {HTTP_ENDPOINT} must be free"
     );
 
     let install = Command::new(locate("bash"))
@@ -2714,12 +2660,12 @@ fn test_systemctl_scripts_manage_real_user_unit() {
 
     let deadline = Instant::now() + READY_TIMEOUT;
     loop {
-        if let Ok(response) = http_request(REST_ENDPOINT, "GET", STATUS_PATH) {
+        if let Ok(response) = http_request(HTTP_ENDPOINT, "GET", STATUS_PATH) {
             if response.status == 200 {
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "the real unit did not start the REST service");
+        assert!(Instant::now() < deadline, "the real unit did not start the HTTP server");
         thread::sleep(POLL_INTERVAL);
     }
 

@@ -1,7 +1,7 @@
 //! @file supervisor.rs
 //! @brief Thread supervisor of the service mode: slot registry, `StopToken`, `ServiceBoard`, `EffectiveConfig`, `ServiceContext`, `Service`, `ServiceError`, `StopOutcome`, and `Supervisor`.
 //! @details Structured thread execution (REQ-055): the registry holds
-//!          exactly five slots in the order `http-server`, `rest-api`,
+//!          exactly four slots in the order `http-server`,
 //!          `data-capture-monitoring`, `alerting`, `auto-update` (DES-112); a slot with a
 //!          runner is started as one named OS thread and stopped in software
 //!          through its `StopToken`, a slot without a runner stays
@@ -43,10 +43,8 @@ use crate::eastronsdmmonitor::version_check;
 /// @details The declaration order equals the registry order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotId {
-    /// @brief `http-server`: serves the status application (REQ-068, REQ-069).
+    /// @brief `http-server`: serves the status application and `/api/*` REST endpoints (REQ-068, REQ-069, REQ-071).
     HttpServer,
-    /// @brief `rest-api`: serves `/api/status` (REQ-071).
-    RestApi,
     /// @brief `data-capture-monitoring`: polls configured meter endpoints.
     DataCaptureMonitoring,
     /// @brief `alerting`: monitors combined power threshold, Pushover notifications, and physical alarm.
@@ -57,9 +55,8 @@ pub enum SlotId {
 
 impl SlotId {
     /// @brief Every slot in registry order.
-    pub const ALL: [SlotId; 5] = [
+    pub const ALL: [SlotId; 4] = [
         SlotId::HttpServer,
-        SlotId::RestApi,
         SlotId::DataCaptureMonitoring,
         SlotId::Alerting,
         SlotId::AutoUpdate,
@@ -71,7 +68,6 @@ impl SlotId {
     pub const fn id(self) -> &'static str {
         match self {
             SlotId::HttpServer => "http-server",
-            SlotId::RestApi => "rest-api",
             SlotId::DataCaptureMonitoring => "data-capture-monitoring",
             SlotId::Alerting => "alerting",
             SlotId::AutoUpdate => "auto-update",
@@ -84,7 +80,6 @@ impl SlotId {
     pub const fn name(self) -> &'static str {
         match self {
             SlotId::HttpServer => "HTTP server",
-            SlotId::RestApi => "REST API",
             SlotId::DataCaptureMonitoring => "Data capture and monitoring",
             SlotId::Alerting => "Alerting",
             SlotId::AutoUpdate => "Auto-update",
@@ -96,8 +91,7 @@ impl SlotId {
     #[must_use]
     pub const fn detail(self) -> &'static str {
         match self {
-            SlotId::HttpServer => "serves the status application",
-            SlotId::RestApi => "serves /api/status",
+            SlotId::HttpServer => "serves the status application and /api/* endpoints",
             SlotId::DataCaptureMonitoring => "polls configured meters",
             SlotId::Alerting => "monitors power threshold and alarms",
             SlotId::AutoUpdate => "monitors and applies live releases",
@@ -110,10 +104,9 @@ impl SlotId {
     pub const fn index(self) -> usize {
         match self {
             SlotId::HttpServer => 0,
-            SlotId::RestApi => 1,
-            SlotId::DataCaptureMonitoring => 2,
-            SlotId::Alerting => 3,
-            SlotId::AutoUpdate => 4,
+            SlotId::DataCaptureMonitoring => 1,
+            SlotId::Alerting => 2,
+            SlotId::AutoUpdate => 3,
         }
     }
 }
@@ -565,13 +558,13 @@ pub struct Supervisor {
     /// @brief Shared per-endpoint TCP-to-RS485 Modbus RTU bus (DES-126, REQ-089).
     bus: Arc<ModbusBus>,
     /// @brief Runner of every slot in registry order; `None` marks a reserved slot.
-    runners: [Option<Arc<dyn Service>>; 5],
+    runners: [Option<Arc<dyn Service>>; 4],
     /// @brief Running thread of every slot in registry order; `None` when not running.
-    handles: [Option<RunningService>; 5],
+    handles: [Option<RunningService>; 4],
 }
 
 impl Supervisor {
-    /// @brief Build a supervisor over the five registry slots.
+    /// @brief Build a supervisor over the four registry slots.
     /// @details Complexity: O(number of slots).
     /// @param board Shared status board.
     /// @param logger Shared syslog logger.
@@ -584,7 +577,7 @@ impl Supervisor {
         logger: Arc<SyslogLogger>,
         configuration: ConfigHandle,
         metrics: Arc<Mutex<SystemSampler>>,
-        runners: [Option<Arc<dyn Service>>; 5],
+        runners: [Option<Arc<dyn Service>>; 4],
     ) -> Self {
         Self::with_bus(
             board,
@@ -596,7 +589,7 @@ impl Supervisor {
         )
     }
 
-    /// @brief Build a supervisor over the five registry slots with an explicit shared `ModbusBus`.
+    /// @brief Build a supervisor over the four registry slots with an explicit shared `ModbusBus`.
     /// @details Complexity: O(number of slots).
     /// @param board Shared status board.
     /// @param logger Shared syslog logger.
@@ -611,7 +604,7 @@ impl Supervisor {
         configuration: ConfigHandle,
         metrics: Arc<Mutex<SystemSampler>>,
         bus: Arc<ModbusBus>,
-        runners: [Option<Arc<dyn Service>>; 5],
+        runners: [Option<Arc<dyn Service>>; 4],
     ) -> Self {
         Self {
             board,
@@ -620,7 +613,7 @@ impl Supervisor {
             metrics,
             bus,
             runners,
-            handles: [None, None, None, None, None],
+            handles: [None, None, None, None],
         }
     }
 

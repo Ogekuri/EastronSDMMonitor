@@ -385,7 +385,7 @@ fn test_auto_update_runner_defers_while_armed_then_installs_and_restarts() {
         logger,
         config_handle,
         metrics,
-        [None, None, None, None, Some(Arc::new(runner))],
+        [None, None, None, Some(Arc::new(runner))],
     );
     supervisor.start_all();
 
@@ -476,7 +476,7 @@ fn test_auto_update_rejects_bad_sha256_and_failed_smoke_test() {
         Arc::new(SyslogLogger::open("eastronsdmmonitor-test")),
         config_handle,
         Arc::new(Mutex::new(SystemSampler::new())),
-        [None, None, None, None, Some(Arc::new(runner))],
+        [None, None, None, Some(Arc::new(runner))],
     );
     supervisor.start_all();
     assert!(wait_until(Duration::from_secs(5), || {
@@ -546,7 +546,7 @@ fn test_auto_update_suspends_before_download_when_exe_dir_unwritable() {
         Arc::new(SyslogLogger::open("eastronsdmmonitor-test")),
         config_handle,
         Arc::new(Mutex::new(SystemSampler::new())),
-        [None, None, None, None, Some(Arc::new(runner))],
+        [None, None, None, Some(Arc::new(runner))],
     );
     supervisor.start_all();
     assert!(wait_until(Duration::from_secs(3), || {
@@ -613,7 +613,7 @@ fn test_auto_update_post_restart_pushover_notification_and_warning_on_error() {
         Arc::new(SyslogLogger::open("eastronsdmmonitor-test")),
         Arc::clone(&config_handle),
         Arc::new(Mutex::new(SystemSampler::new())),
-        [None, None, None, None, Some(Arc::new(runner))],
+        [None, None, None, Some(Arc::new(runner))],
     );
     supervisor.start_all();
     assert!(
@@ -648,7 +648,7 @@ fn test_auto_update_post_restart_pushover_notification_and_warning_on_error() {
         Arc::new(SyslogLogger::open("eastronsdmmonitor-test")),
         config_handle,
         Arc::new(Mutex::new(SystemSampler::new())),
-        [None, None, None, None, Some(Arc::new(runner_err))],
+        [None, None, None, Some(Arc::new(runner_err))],
     );
     supervisor_err.start_all();
     assert!(wait_until(Duration::from_secs(3), || {

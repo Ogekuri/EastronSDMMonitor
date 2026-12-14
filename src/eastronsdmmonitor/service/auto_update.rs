@@ -1,6 +1,6 @@
 //! @file auto_update.rs
 //! @brief `auto-update` registry slot: periodic release discovery, HTTPS allowlist, SHA-256 verification, safe extraction, pre-rename smoke-test, alert deferral, atomic replacement, restart, and post-restart Pushover notification.
-//! @details Runs as the fifth supervised service slot (`SlotId::AutoUpdate`,
+//! @details Runs as the fourth supervised service slot (`SlotId::AutoUpdate`,
 //!          DES-112, DES-113) polling `context.stop` at `TICK` resolution
 //!          (DES-114). When enabled (`auto_update:enabled == "yes"`, REQ-134),
 //!          periodically checks crates.io for a newer stable release (REQ-135),

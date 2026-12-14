@@ -63,12 +63,6 @@ pub const DEFAULT_HTTP_HOST: &str = "127.0.0.1";
 /// @brief Default HTTP/PWA server listen port (`http:port`, CTN-015, REQ-130).
 pub const DEFAULT_HTTP_PORT: &str = "18080";
 
-/// @brief Default standalone REST API listen host (`rest:host`, CTN-015, REQ-130).
-pub const DEFAULT_REST_HOST: &str = "127.0.0.1";
-
-/// @brief Default standalone REST API listen port (`rest:port`, CTN-015, REQ-130).
-pub const DEFAULT_REST_PORT: &str = "18081";
-
 /// @brief Default history database directory path (`capture:data-dir`, REQ-098).
 pub const DEFAULT_DATA_DIR: &str = "~/.cache/eastronsdmmonitor";
 
@@ -291,7 +285,7 @@ pub fn format_endpoint(host: &str, port: u16) -> String {
 /// @details Reads `<section_token>:host` and `<section_token>:port`, verifying `validate_host`
 ///          and non-zero `u16` port range. Complexity: O(host length).
 /// @param schema Full-schema configuration JSON projection.
-/// @param section_token Target section token (`"http"` or `"rest"`).
+/// @param section_token Target section token (`"http"`).
 /// @return `Some((host, port))` when both fields are present and valid, or `None` otherwise.
 /// @satisfies CTN-015 REQ-130 REQ-131
 #[must_use]
@@ -303,45 +297,6 @@ pub fn listen_endpoint(schema: &Value, section_token: &str) -> Option<(String, u
         return None;
     }
     Some((host.to_owned(), port))
-}
-
-/// @brief Report whether the effective HTTP and REST listen endpoints conflict.
-/// @details Two endpoints conflict when their TCP ports match and any of the following holds:
-///          both parse as equal normalized `IpAddr` values, both are IPv4 with at least one
-///          unspecified (`0.0.0.0`), both are IPv6 with at least one unspecified (`::`), or
-///          both are hostnames matching ASCII case-insensitively. Complexity: O(host lengths).
-/// @param http_host Effective `http:host` value.
-/// @param http_port Effective `http:port` value.
-/// @param rest_host Effective `rest:host` value.
-/// @param rest_port Effective `rest:port` value.
-/// @return `true` when the two endpoints collide and cannot both bind safely.
-/// @satisfies REQ-130
-#[must_use]
-pub fn endpoints_conflict(
-    http_host: &str,
-    http_port: u16,
-    rest_host: &str,
-    rest_port: u16,
-) -> bool {
-    if http_port != rest_port {
-        return false;
-    }
-    match (http_host.parse::<IpAddr>(), rest_host.parse::<IpAddr>()) {
-        (Ok(left), Ok(right)) => {
-            if left == right {
-                return true;
-            }
-            matches!(
-                (left, right),
-                (IpAddr::V4(a), IpAddr::V4(b)) if a.is_unspecified() || b.is_unspecified()
-            ) || matches!(
-                (left, right),
-                (IpAddr::V6(a), IpAddr::V6(b)) if a.is_unspecified() || b.is_unspecified()
-            )
-        }
-        (Err(_), Err(_)) => http_host.eq_ignore_ascii_case(rest_host),
-        _ => false,
-    }
 }
 
 /// @brief HTTP/PWA server listener settings (CTN-015, REQ-130).
@@ -362,29 +317,6 @@ pub const HTTP: SectionSpec = SectionSpec {
             type_label: "Positive integer",
             description: "TCP listen port for the HTTP/PWA server.",
             default: DEFAULT_HTTP_PORT,
-            enum_values: &[],
-        },
-    ],
-};
-
-/// @brief Standalone REST API server listener settings (CTN-015, REQ-130).
-/// @satisfies CTN-015 REQ-130
-pub const REST: SectionSpec = SectionSpec {
-    token: "rest",
-    description: "Standalone REST API listen address and port.",
-    params: &[
-        ParamSpec {
-            token: "host",
-            type_label: "Host",
-            description: "Listen IPv4, IPv6, or hostname for the standalone REST API.",
-            default: DEFAULT_REST_HOST,
-            enum_values: &[],
-        },
-        ParamSpec {
-            token: "port",
-            type_label: "Positive integer",
-            description: "TCP listen port for the standalone REST API.",
-            default: DEFAULT_REST_PORT,
             enum_values: &[],
         },
     ],
@@ -755,14 +687,13 @@ pub const AUTO_UPDATE: SectionSpec = SectionSpec {
 
 /// @brief Canonical configuration schema (DES-010).
 /// @details Declaration order defines canonical display order: `version_check`,
-///          `http`, `rest`, `capture`, `alerting`, `logging`, and `auto_update`.
+///          `http`, `capture`, `alerting`, `logging`, and `auto_update`.
 ///          Transport constants of the version check stay hardcoded (CTN-008)
 ///          and notification colors stay hardcoded in `colors.rs` (REQ-040).
 /// @satisfies CTN-015 DES-010 REQ-130 REQ-134
 pub const SCHEMA: &[SectionSpec] = &[
     VERSION_CHECK_SECTION,
     HTTP,
-    REST,
     CAPTURE,
     ALERTING,
     LOGGING,
@@ -1077,19 +1008,6 @@ pub fn validate_config(payload: &Value) -> Result<(), ConfigError> {
                     param.allowed_values()
                 )));
             }
-        }
-    }
-    let effective = effective_config(payload);
-    if let (Some((http_host, http_port)), Some((rest_host, rest_port))) = (
-        listen_endpoint(&effective, HTTP.token),
-        listen_endpoint(&effective, REST.token),
-    ) {
-        if endpoints_conflict(&http_host, http_port, &rest_host, rest_port) {
-            return Err(ConfigError::new(format!(
-                "HTTP listen endpoint {} conflicts with REST listen endpoint {}",
-                format_endpoint(&http_host, http_port),
-                format_endpoint(&rest_host, rest_port),
-            )));
         }
     }
     Ok(())

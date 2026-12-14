@@ -8,7 +8,7 @@
 //!             `EXIT_ALREADY_RUNNING`, REQ-062) and write the PID (REQ-063);
 //!          4. load the effective configuration (schema defaults when the
 //!             file is absent) and build the status board, the sampler, and
-//!             the supervisor holding the five registry slots (DES-112,
+//!             the supervisor holding the four registry slots (DES-112,
 //!             DES-113);
 //!          5. start every implemented slot, publish the `Running` phase, and
 //!             unblock the lifecycle signals;
@@ -41,8 +41,6 @@ use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
 use crate::eastronsdmmonitor::version_check;
 
-#[cfg(target_os = "linux")]
-use crate::eastronsdmmonitor::service::rest_api::{RestApi, REST_LISTEN_ENDPOINT};
 #[cfg(target_os = "linux")]
 use crate::eastronsdmmonitor::service::signal_hub::{SignalEvent, SignalHub};
 #[cfg(target_os = "linux")]
@@ -242,15 +240,14 @@ fn run_until_signal(
         let _ = supervisor.stop_all(SHUTDOWN_GRACE);
         return (EXIT_INIT_FAILURE, false);
     }
-    let (http_endpoint, rest_endpoint) = configured_endpoints(&configuration);
+    let http_endpoint = configured_http_endpoint(&configuration);
     logger.notice(&format!(
-        "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}, rest {}; started slots: http-server, rest-api, data-capture-monitoring, alerting, auto-update",
+        "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}; started slots: http-server, data-capture-monitoring, alerting, auto-update",
         std::process::id(),
         VERSION,
         pid_path.display(),
         recorded_pid.map_or_else(|| "unreadable".to_owned(), |pid| pid.to_string()),
-        http_endpoint,
-        rest_endpoint
+        http_endpoint
     ));
     let exit = event_loop(hub, logger, &board, &configuration, &mut supervisor);
     let StopOutcome { joined, timed_out } = supervisor.stop_all(SHUTDOWN_GRACE);
@@ -305,9 +302,9 @@ fn event_loop(
                         supervisor.stop_slots(&changed_slots, SHUTDOWN_GRACE);
                     supervisor.start_slots(&changed_slots);
                     let names: Vec<&str> = changed_slots.iter().map(|slot| slot.id()).collect();
-                    let (http_endpoint, rest_endpoint) = configured_endpoints(configuration);
+                    let http_endpoint = configured_http_endpoint(configuration);
                     logger.notice(&format!(
-                        "SIGHUP listener rebind completed for [{}]: stopped {joined} runner thread(s) within grace ({} timed out); http {http_endpoint}, rest {rest_endpoint}",
+                        "SIGHUP listener rebind completed for [{}]: stopped {joined} runner thread(s) within grace ({} timed out); http {http_endpoint}",
                         names.join(", "),
                         timed_out.len()
                     ));
@@ -336,40 +333,29 @@ fn event_loop(
     }
 }
 
-/// @brief Format the currently effective HTTP and REST listen endpoints for logging.
-/// @details Reads `http` and `rest` from `configuration`, falling back to `HTTP_LISTEN_ENDPOINT`
-///          and `REST_LISTEN_ENDPOINT` on missing entries or poisoned lock. Complexity: O(1).
+/// @brief Format the currently effective HTTP listen endpoint for logging.
+/// @details Reads `http` from `configuration`, falling back to `HTTP_LISTEN_ENDPOINT`
+///          on missing entries or poisoned lock. Complexity: O(1).
 /// @param configuration Shared effective configuration handle.
-/// @return Pair of formatted `(http_endpoint, rest_endpoint)` strings.
+/// @return Formatted `http_endpoint` string.
 /// @satisfies CTN-015 REQ-131
 #[cfg(target_os = "linux")]
-fn configured_endpoints(configuration: &Arc<RwLock<EffectiveConfig>>) -> (String, String) {
+fn configured_http_endpoint(configuration: &Arc<RwLock<EffectiveConfig>>) -> String {
     configuration
         .read()
         .map(|effective| {
-            let http = config::listen_endpoint(&effective.schema, config::HTTP.token).map_or_else(
+            config::listen_endpoint(&effective.schema, config::HTTP.token).map_or_else(
                 || HTTP_LISTEN_ENDPOINT.to_owned(),
                 |(host, port)| config::format_endpoint(&host, port),
-            );
-            let rest = config::listen_endpoint(&effective.schema, config::REST.token).map_or_else(
-                || REST_LISTEN_ENDPOINT.to_owned(),
-                |(host, port)| config::format_endpoint(&host, port),
-            );
-            (http, rest)
-        })
-        .unwrap_or_else(|_| {
-            (
-                HTTP_LISTEN_ENDPOINT.to_owned(),
-                REST_LISTEN_ENDPOINT.to_owned(),
             )
         })
+        .unwrap_or_else(|_| HTTP_LISTEN_ENDPOINT.to_owned())
 }
 
 /// @brief Reload the effective configuration from the persisted file (REQ-058, REQ-131).
 /// @details A readable and valid file replaces the published configuration and
-///          returns every listener slot (`HttpServer`, `RestApi`) whose effective
-///          `(host, port)` changed so the caller can stop all changed slots before
-///          starting them again (enabling port swaps without `EADDRINUSE`); an
+///          returns `[SlotId::HttpServer]` when its effective `(host, port)`
+///          changed so the caller can rebind the listener live; an
 ///          unreadable or invalid file keeps the previous value, logs the error
 ///          (REQ-059), and returns an empty list; a poisoned handle also keeps
 ///          the previous value. Complexity: O(file size).
@@ -386,15 +372,10 @@ fn reload_configuration(
         Ok(next) => match configuration.write() {
             Ok(mut current) => {
                 let prev_http = config::listen_endpoint(&current.schema, config::HTTP.token);
-                let prev_rest = config::listen_endpoint(&current.schema, config::REST.token);
                 let next_http = config::listen_endpoint(&next.schema, config::HTTP.token);
-                let next_rest = config::listen_endpoint(&next.schema, config::REST.token);
                 let mut changed_slots = Vec::new();
                 if prev_http != next_http {
                     changed_slots.push(SlotId::HttpServer);
-                }
-                if prev_rest != next_rest {
-                    changed_slots.push(SlotId::RestApi);
                 }
                 let debug_mask = SyslogLogger::debug_mask_from_config(&next.schema);
                 logger.set_debug_mask(debug_mask);
@@ -459,14 +440,13 @@ fn load_effective_configuration(logger: &Arc<SyslogLogger>) -> Result<EffectiveC
 }
 
 /// @brief Build the runner of every registry slot (DES-112, DES-113).
-/// @details All five registry slots have active runners: `http-server`,
-///          `rest-api`, `data-capture-monitoring`, `alerting`, and `auto-update`. Complexity: O(1).
+/// @details All four registry slots have active runners: `http-server`,
+///          `data-capture-monitoring`, `alerting`, and `auto-update`. Complexity: O(1).
 /// @return Runner array in registry order.
 #[cfg(target_os = "linux")]
-fn runners() -> [Option<Arc<dyn Service>>; 5] {
+fn runners() -> [Option<Arc<dyn Service>>; 4] {
     [
         Some(Arc::new(WebApp::new())),
-        Some(Arc::new(RestApi::new())),
         Some(Arc::new(super::capture::Capture)),
         Some(Arc::new(super::alerting::Alerting::new())),
         Some(Arc::new(super::auto_update::AutoUpdate::new())),
