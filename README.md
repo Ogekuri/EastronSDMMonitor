@@ -45,7 +45,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 
 - **Published on crates.io**: install with `cargo install eastronsdmmonitor`; the package ships two binaries, `eastronsdmmonitor` (long name) and `sdm` (short name), exposing the identical CLI.
 - **Meter acquisition and rolling history** (`sdm service`, `eastronsdmmonitor.service`): polls Eastron SDM meters over shared per-endpoint transparent Modbus RTU-over-TCP sessions, persists binary UTC-day history shards (default `~/.cache/eastronsdmmonitor`), and serves live cached telemetry plus bucketed consumption history.
-- **Reverse-proxy-ready multi-device PWA web interface**: serves all embedded PWA assets and same-origin `./api/*` routes from one upstream (`http://127.0.0.1:18080`) at root or any subpath, delegating TLS and authentication to nginx and adapting to desktop, tablet/iPadOS, and iPhone/mobile screens with Home-Screen install support.
+- **Reverse-proxy-ready multi-device PWA web interface**: serves all embedded PWA assets and same-origin `./api/*` routes from one configurable upstream (default `http://127.0.0.1:18080`, customizable via `http:host` and `http:port`) at root or any subpath, delegating TLS and authentication to nginx and adapting to desktop, tablet/iPadOS, and iPhone/mobile screens with Home-Screen install support.
 - **Automatic light/dark theme with conditional fallback**: follows browser/OS `prefers-color-scheme` with live updates across UI surfaces, PWA `theme-color`/`color-scheme` metadata, the SVG power gauge, and the stacked history chart; reveals a header **Dark theme** toggle (enabled by default, persisted in `localStorage`) only when automatic detection is unavailable.
 - **270-degree pressure-gauge analog power dial**: precision SVG dial showing combined active power with green normal, yellow 80% pre-alarm margin, and red alert zones, alert setpoint marker, over-range indicator, and resettable peak-hold needle.
 - **Interactive stacked historical consumption bar chart**: per-meter stacked vertical bars with time-window presets (`15m` to `1y`), custom date-time range, pan/live controls, **Energy (Wh)** / **Power (W)** and **Linear** / **Log** switching, clickable legend filtering, and drag-brush, mouse-wheel, button, and bucket drill-down zoom.
@@ -55,7 +55,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 - **Self-upgrade** from crates.io (`--upgrade`), forced full re-download (`--force`), or the GitHub `develop` branch (`--develop`).
 - **One-command removal** (`--uninstall`) — on non-Linux systems the exact manual command is printed instead.
 - **Colored console notifications** (bright green for availability, bright red for errors), hardcoded in the embedded internal color JSON of `src/eastronsdmmonitor/colors.rs`.
-- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `capture`, `alerting`, and `logging`.
+- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `http`, `rest`, `capture`, `alerting`, and `logging`.
 - **Release automation**: a GitHub release for every version tag and OIDC Trusted Publishing to crates.io for `master` tags.
 
 # Quick Start
@@ -86,7 +86,7 @@ TODO: Complete this section with a list of prerequisites necessary for installin
 - **Network access** — outbound HTTPS to `crates.io` (version check, upgrades) and `api.github.com` (latest-release query for the `--ver` report and `--develop` channel). The first local run through `scripts/eastronsdmmonitor.sh` also downloads the locked dependencies once (`cargo fetch --locked`); later runs work offline through `cargo run --frozen`.
 - **Linux** — required for `service` mode (`eastronsdmmonitor.service`, `/proc`, POSIX signals, syslog) and for the `--upgrade` and `--uninstall` side effects; on any other platform `--upgrade`/`--uninstall` print a warning and the exact manual command, and `service` exits `1`.
 - **Transparent RTU-over-TCP RS-485 gateway(s)** — required to poll Eastron SDM meters (and optionally control an RS-485 physical alarm coil).
-- **HTTPS reverse proxy (optional, required for remote access and Web Push)** — such as `nginx` terminating TLS and handling authentication in front of `http://127.0.0.1:18080`, required by browsers and iOS/iPadOS 16.4+ Home-Screen PWAs for Service Workers and background Web Push notifications.
+- **HTTPS reverse proxy (optional, required for remote access and Web Push)** — such as `nginx` terminating TLS and handling authentication in front of the HTTP/PWA listener (default `http://127.0.0.1:18080`), required by browsers and iOS/iPadOS 16.4+ Home-Screen PWAs for Service Workers and background Web Push notifications.
 - **ANSI-capable terminal** — required for colored notifications.
 
 # User's Guide
@@ -216,6 +216,10 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | Section | Parameter | Type | Allowed values | Default | Description |
 | --- | --- | --- | --- | --- | --- |
 | `version_check` | `disable-version-check` | Selection | `no`, `yes` | `no` | Disable the automatic online version check executed before argument parsing; `--ver` and `--version` stay active. |
+| `http` | `host` | Host | IPv4, IPv6, or hostname | `127.0.0.1` | Listen address for the HTTP/PWA server; rebinds live on `SIGHUP` when changed. |
+| `http` | `port` | Positive integer | `1..65535` | `18080` | TCP listen port for the HTTP/PWA server; rebinds live on `SIGHUP` when changed. |
+| `rest` | `host` | Host | IPv4, IPv6, or hostname | `127.0.0.1` | Listen address for the standalone REST API; rebinds live on `SIGHUP` when changed. |
+| `rest` | `port` | Positive integer | `1..65535` | `18081` | TCP listen port for the standalone REST API; rebinds live on `SIGHUP` when changed. |
 | `capture` | `devices` | Meters | comma-separated `IP:port/unit` entries (`1..247`) or empty | `""` | Meter addresses and Modbus unit numbers to poll. |
 | `capture` | `poll-seconds` | Positive integer | `1..65535` | `5` | Meter acquisition period in seconds. |
 | `capture` | `save-seconds` | Positive integer | `1..65535` | `300` | History disk checkpoint period in seconds. |
@@ -232,9 +236,11 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | `logging` | `debug` | Selection | `no`, `yes` | `no` | Enable `LOG_DEBUG` diagnostic logging to syslog. |
 | `logging` | `debug-sections` | Debug sections | `all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config` | `all` | Enabled syslog debug sections applied live on `SIGHUP`. |
 
+`http:host` and `rest:host` accept IPv4 addresses, bare IPv6 addresses (without brackets), or RFC 1123 hostnames. Configuration validation rejects colliding HTTP and REST endpoints when both share the same TCP port with equal normalized IP addresses, same-family unspecified wildcard addresses (`0.0.0.0` for IPv4 or `::` for IPv6), or hostnames matching case-insensitively.
+
 ### Meter capture and systemd service
 
-Configure the IP addresses, gateway ports, and Modbus unit numbers for your installation (example addresses below), then start the service directly or install the user-level systemd unit (`scripts/systemctl_install.sh`) and open <http://127.0.0.1:18080/>.
+Configure the IP addresses, gateway ports, and Modbus unit numbers for your installation (example addresses below), then start the service directly or install the user-level systemd unit (`scripts/systemctl_install.sh`) and open the HTTP/PWA dashboard (default <http://127.0.0.1:18080/>; customizable via `http:host` and `http:port`).
 
 ```sh
 sdm --set capture:devices '192.0.2.10:1470/1,192.0.2.11:1470/3'
@@ -245,7 +251,7 @@ The gateway must carry transparent RTU frames over TCP, not Modbus TCP with an M
 
 ### Configuration commands
 
-Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `capture`, `alerting`, and `logging` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
+Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `http`, `rest`, `capture`, `alerting`, and `logging` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
 
 | Command | Behavior |
 | --- | --- |
@@ -267,6 +273,16 @@ eastronsdmmonitor --print-raw
 eastronsdmmonitor --get version_check:disable-version-check
 eastronsdmmonitor --set version_check:disable-version-check yes
 eastronsdmmonitor --unset version_check:disable-version-check
+
+# Customize the HTTP/PWA and standalone REST listen endpoints (applied live on SIGHUP) and restore defaults.
+eastronsdmmonitor --set http:host 0.0.0.0
+eastronsdmmonitor --set http:port 8080
+eastronsdmmonitor --get http
+eastronsdmmonitor --set rest:host ::1
+eastronsdmmonitor --set rest:port 18091
+eastronsdmmonitor --get rest:port
+eastronsdmmonitor --unset http
+eastronsdmmonitor --unset rest
 ```
 
 On any configuration failure the tool exits with code `1`, prints a diagnostic on stderr, and emits nothing on stdout.
@@ -282,7 +298,7 @@ Both colors drive the version-check notifications; no CLI option, configuration 
 
 ## Web interface (PWA) and reverse-proxy deployment
 
-The `service` mode binds two loopback endpoints: the main HTTP/PWA server on `http://127.0.0.1:18080` and a standalone CORS-enabled REST API on `http://127.0.0.1:18081`. The main HTTP server distributes all embedded web assets and delegates same-origin `/api/*` requests directly to the shared REST handler, so remote access through a reverse proxy requires only one upstream (`http://127.0.0.1:18080`). All frontend assets, Service Worker registration (`./sw.js`), Web App Manifest (`./manifest.webmanifest`), and API calls (`./api/status`, `./api/history`, `./api/push/*`) use strictly relative paths with `credentials: "same-origin"`, working unchanged at either the domain root (`/`) or a subpath (such as `/sdm/`).
+By default, `service` mode binds two loopback endpoints: the main HTTP/PWA server on `http://127.0.0.1:18080` and a standalone CORS-enabled REST API on `http://127.0.0.1:18081`. Both listen addresses and ports can be customized via `http:host`, `http:port`, `rest:host`, and `rest:port` and are rebound live on `SIGHUP` when changed (conflicting HTTP and REST endpoints are rejected). The main HTTP server distributes all embedded web assets and delegates same-origin `/api/*` requests directly to the shared REST handler, so remote access through a reverse proxy requires only one upstream (default `http://127.0.0.1:18080`). All frontend assets, Service Worker registration (`./sw.js`), Web App Manifest (`./manifest.webmanifest`), and API calls (`./api/status`, `./api/history`, `./api/push/*`) use strictly relative paths with `credentials: "same-origin"`, working unchanged at either the domain root (`/`) or a subpath (such as `/sdm/`).
 
 ### Deploying behind nginx (TLS and authentication delegated to nginx)
 
@@ -387,7 +403,7 @@ The **Historical Consumption** card plots per-meter stacked vertical bars from `
 
 ### HTTP and REST endpoints
 
-All routes below are served by the main upstream `http://127.0.0.1:18080`; `/api/*` routes are also available directly with `Access-Control-Allow-Origin: *` on `http://127.0.0.1:18081`. Request heads and POST bodies are each bounded to 16 KiB (`HTTP 413` when exceeded).
+All routes below are served by the main HTTP/PWA listener (default `http://127.0.0.1:18080`, configured via `http:host` and `http:port`); `/api/*` routes are also available directly with `Access-Control-Allow-Origin: *` on the standalone REST API listener (default `http://127.0.0.1:18081`, configured via `rest:host` and `rest:port`), and both listeners rebind live on `SIGHUP` when updated. Request heads and POST bodies are each bounded to 16 KiB (`HTTP 413` when exceeded).
 
 | Method | Route | Purpose |
 | --- | --- | --- |
