@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.1](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.3.0..v0.3.1) - 2026-12-14
+### 🐛  Bug Fixes
+- fix history labels, iOS manifest icons, and iOS 26 header [useReq] *(web)*
+
+### 📚  Documentation
+- document meter labels, auto_update, and iOS PWA notes [useReq] *(readme)*
+
 ## [0.3.0](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0) - 2026-12-14
 ### 🐛  Bug Fixes
 - fix iOS Safari PWA headers, install guide, and Web Push [useReq] *(web-pwa)*
@@ -70,6 +77,8 @@
 
 - \[0.2.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 - \[0.3.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.3.0
+- \[0.3.1\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.3.1
 
 [0.2.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 [0.3.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0
+[0.3.1]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.3.0..v0.3.1
