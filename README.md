@@ -318,6 +318,17 @@ server {
     auth_basic "Eastron SDM Monitor";
     auth_basic_user_file /etc/nginx/htpasswd-sdm;
 
+    # Allow iOS Safari LinkPresentation and SpringBoard to fetch non-sensitive PWA manifest and icons cleanly under HTTP Basic Auth.
+    location ~ ^/(manifest\.webmanifest|apple-touch-icon(-precomposed)?\.png|favicon\.ico|icons/) {
+        auth_basic off;
+        proxy_pass http://127.0.0.1:18080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:18080;
         proxy_http_version 1.1;
@@ -337,6 +348,18 @@ location = /sdm {
     return 301 $scheme://$http_host/sdm/;
 }
 
+# Allow iOS Safari LinkPresentation and SpringBoard to fetch non-sensitive PWA manifest and icons cleanly under HTTP Basic Auth.
+location ~ ^/sdm/(manifest\.webmanifest|apple-touch-icon(-precomposed)?\.png|favicon\.ico|icons/) {
+    auth_basic off;
+    rewrite ^/sdm/(.*)$ /$1 break;
+    proxy_pass http://127.0.0.1:18080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+
 location /sdm/ {
     # Delegate authentication to nginx (HTTP Basic Auth, auth_request, or SSO).
     auth_basic "Eastron SDM Monitor";
@@ -353,18 +376,21 @@ location /sdm/ {
 }
 ```
 
-`/sw.js` is served with `Service-Worker-Allowed: ./` and `Cache-Control: no-store`, while static icon assets carry `Cache-Control: public, max-age=86400, immutable` and API responses carry `Cache-Control: no-store`.
+When using HTTP Basic Auth (`auth_basic`) with iOS Home Screen PWAs, allow unauthenticated access (`auth_basic off;`) for the non-sensitive static PWA metadata and icon routes (`/manifest.webmanifest`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png`, `/favicon.ico`, `/icons/`) — or use cookie/SSO authentication — so iOS Safari LinkPresentation and SpringBoard can load the custom app icon and web manifest cleanly while all HTML, JS, Service Worker, and `/api/*` endpoints remain authenticated.
+
+`/sw.js` is served with `Service-Worker-Allowed: /` and `Cache-Control: no-store`, while static icon assets carry `Cache-Control: public, max-age=86400, immutable` and API responses carry `Cache-Control: no-store`.
 
 ### Multi-device PWA layout and iPhone / iPad installation
 
 The web app classifies the client runtime (`desktop`, `tablet` including iPadOS, `mobile` including iPhone), standalone PWA mode, and screen orientation, adapting its layout automatically: desktop and tablet screens show multi-column telemetry cards, while phones switch to a compact bottom navigation bar (**Dashboard**, **History**, **Meters**, **System**) with iOS safe-area padding (`viewport-fit=cover`), `black-translucent` status bar styling, and opaque `apple-touch-icon` icons (`180x180`, `167x167`, `152x152`).
 
-Apple iOS and iPadOS (`16.4+`) deliver background Web Push notifications only to PWAs installed on the Home Screen:
+Apple iOS and iPadOS (`16.4+`, including iOS 26) deliver background Web Push notifications only to PWAs installed on the Home Screen; inside normal Safari tabs, **Enable Push** remains disabled and the **Alerting & Background Push** card shows inline installation steps alongside a **How to Install** button (in addition to the top install guide banner):
 
-1. Open your HTTPS nginx URL in **Safari** on iPhone or iPad (non-standalone iOS visitors also see an in-app install guide banner).
-2. Tap the Safari **Share** button, then choose **Add to Home Screen** and confirm **SDM Monitor**.
-3. Launch **SDM Monitor** from the Home Screen icon so it opens in standalone PWA mode.
-4. In the **Alerting & Background Push** card, tap **Enable Push**, allow OS notifications, and tap **Send Test Alert** to verify end-to-end delivery.
+1. Open your HTTPS nginx URL in **Safari** on iPhone or iPad.
+2. Tap **•••** or the **Share** button in the Safari toolbar, then choose **Add to Home Screen**.
+3. Verify **Open as Web App** is enabled and confirm **SDM Monitor**.
+4. Launch **SDM Monitor** from the Home Screen icon so it opens in standalone PWA mode.
+5. In the **Alerting & Background Push** card, tap **Enable Push**, allow OS notifications, and tap **Send Test Alert** to verify end-to-end delivery.
 
 ### Automatic light/dark theme and fallback toggle
 
@@ -408,8 +434,8 @@ All routes below are served by the main HTTP/PWA listener (default `http://127.0
 | Method | Route | Purpose |
 | --- | --- | --- |
 | `GET`, `HEAD` | `/`, `/index.html`, `/styles.css`, `/app.js`, `/manifest.webmanifest` | Embedded PWA application shell and Web App Manifest (`Cache-Control: no-store`). |
-| `GET`, `HEAD` | `/sw.js` | Progressive Web App Service Worker (`Service-Worker-Allowed: ./`, `Cache-Control: no-store`). |
-| `GET`, `HEAD` | `/favicon.ico`, `/apple-touch-icon.png`, `/icons/*` | Pre-rendered SVG/PNG/ICO app, iOS touch, maskable PWA, and notification badge icons (`Cache-Control: public, max-age=86400, immutable`). |
+| `GET`, `HEAD` | `/sw.js` | Progressive Web App Service Worker (`Service-Worker-Allowed: /`, `Cache-Control: no-store`). |
+| `GET`, `HEAD` | `/favicon.ico`, `/apple-touch-icon.png`, `/apple-touch-icon-precomposed.png`, `/icons/*` | Pre-rendered SVG/PNG/ICO app, iOS touch, maskable PWA, and notification badge icons (`Cache-Control: public, max-age=86400, immutable`). |
 | `GET`, `HEAD` | `/api/status` | Live status JSON (`application`, `threads`, `time`, `system`), including cached meter snapshots, redacted configuration, and alerting/Web Push state. |
 | `GET`, `HEAD` | `/api/history` | Bucketed per-meter consumption (`?from=<epoch>&to=<epoch>&bucket=<auto\|sec>`), returning energy (`Wh`), average/peak power (`W`), and available history bounds. |
 | `GET`, `HEAD` | `/api/push/vapid-public-key` | Returns the base64url P-256 VAPID public key and active subscription count. |
@@ -477,7 +503,7 @@ eslint src tests
 ./scripts/pre-release-check.sh
 ```
 
-The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, meter list parsing, Modbus RTU transaction validation, reading history and bucketed consumption queries, the capture runner against a scripted two-unit gateway, overload alerting hysteresis, Pushover and RS-485 physical alarm control, RFC 8291/8292 Web Push signing/encryption/storage, reverse-proxy HTTP/REST endpoints, the multi-device PWA status application (13 Node subtests in `tests/status_application.test.js` covering reverse-proxy auth, analog gauge, stacked history chart, zoom, iOS install guide, Web Push controls, and automatic light/dark theme with conditional fallback toggle, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
+The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, meter list parsing, Modbus RTU transaction validation, reading history and bucketed consumption queries, the capture runner against a scripted two-unit gateway, overload alerting hysteresis, Pushover and RS-485 physical alarm control, RFC 8291/8292 Web Push signing/encryption/storage, reverse-proxy HTTP/REST endpoints, the multi-device PWA status application (15 Node subtests in `tests/status_application.test.js` covering reverse-proxy auth, analog gauge, stacked history chart, zoom, iOS install guide, Web Push controls, and automatic light/dark theme with conditional fallback toggle, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
 
 # License
 
