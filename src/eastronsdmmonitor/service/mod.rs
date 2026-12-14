@@ -4,11 +4,11 @@
 //!          `src/eastronsdmmonitor/service/` (DES-111) and re-exports the
 //!          composition-root surface of `lifecycle`: the `service`
 //!          subcommand predicate (REQ-054), the process entry `run_service`
-//!          (PRJ-010), the exit statuses (A-24), the listen endpoints
-//!          (CTN-015), and the soft-shutdown grace period (REQ-056).
+//!          (PRJ-010), the exit statuses (A-24), the default listen endpoints
+//!          (CTN-015, REQ-130, REQ-131), and the soft-shutdown grace period (REQ-056).
 //!          Module map:
 //!          - `lifecycle`: composition root; PID file, signal hub, configuration
-//!            reload pipeline, event loop, exit statuses, listen endpoints.
+//!            reload pipeline with live listener rebinding, event loop, exit statuses.
 //!          - `supervisor`: slot registry, stop tokens, status board, `Service`
 //!            trait, thread launch and software stop.
 //!          - `signal_hub`: self-pipe delivery of the lifecycle signals.
@@ -25,7 +25,7 @@
 //!          - `web_push`: RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push manager.
 //!          - `rest_api`: `rest-api` slot serving `/api/status`, `/api/history`, and `/api/push/*`.
 //!          - `system_metrics`: `/proc` sampler of CPU, load, and memory.
-//! @satisfies DES-111 DES-126 DES-127 DES-130 DES-131 PRJ-010 PRJ-013 PRJ-014
+//! @satisfies CTN-015 DES-111 DES-126 DES-127 DES-130 DES-131 PRJ-010 PRJ-013 PRJ-014 REQ-130 REQ-131
 
 pub mod alerting;
 pub mod bus;

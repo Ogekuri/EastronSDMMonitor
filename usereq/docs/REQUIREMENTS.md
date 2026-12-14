@@ -58,7 +58,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **A-23**: The `--ver` and `--version` report is a plain aligned text listing without borders or header row; the table style mandates (DES-053 to DES-056) do not apply to it.
 - **A-24**: Service-mode exit statuses: `0` clean stop, `1` initialization failure (including the non-Linux diagnostic of CTN-014), `2` PID file lock held by another process, `3` hard restart requested.
 - **A-25**: `systemctl --user restart eastronsdmmonitor.service` is the systemd-level hard restart; `systemctl --user kill --signal=SIGUSR1 eastronsdmmonitor.service` triggers the in-process soft restart and `--signal=SIGUSR2` the in-process hard restart.
-- **A-26**: The HTTP and REST servers use `std::net` because the required surface (two static assets and one JSON endpoint on the loopback interface) does not justify a third-party HTTP stack; the decision is reversible.
+- **A-26**: The HTTP and REST servers use `std::net` on loopback by default while host/IP and port are configurable via the `http` and `rest` configuration sections; this stack choice is reversible.
 - **A-27**: `TimeoutStopSec=20` exceeds the REQ-056 grace period so systemd never sends `SIGKILL` before the soft shutdown completes.
 - **A-28**: Under systemd the service stdout and stderr reach the journal and the syslog stream reaches the same journal through `/dev/log`; outside a user manager the logger echoes to a terminal stderr only.
 - **A-29**: The effective configuration exposed by the REST service equals the persisted schema configuration (`version_check:disable-version-check`); future service slots add their parameters to the same reload pipeline.
@@ -97,7 +97,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **CTN-012**: MUST validate `cargo` availability in `scripts/eastronsdmmonitor.sh` before delegation and terminate non-zero with a diagnostic naming `cargo` when missing.
 - **CTN-013**: MUST delegate from `scripts/eastronsdmmonitor.sh` to the long-name binary through `cargo run --frozen --bin eastronsdmmonitor`, never rewriting the tracked `Cargo.lock`.
 - **CTN-014**: MUST implement the service mode on Linux through POSIX signals, the `libc` crate, and the `/proc` filesystem; other platforms MUST exit `1` with a diagnostic before starting any thread.
-- **CTN-015**: MUST hold the HTTP listen endpoint `127.0.0.1:18080` and the REST listen endpoint `127.0.0.1:18081` as hardcoded constants of the service module tree.
+- **CTN-015**: MUST default the HTTP listen endpoint to `127.0.0.1:18080` (`http:host`, `http:port`) and the REST listen endpoint to `127.0.0.1:18081` (`rest:host`, `rest:port`) when unconfigured.
 
 ## 3. Requirements
 
@@ -451,6 +451,8 @@ Options:
 - **REQ-127**: MUST support interactive detail zoom on the historical chart via zoom buttons, pointer/touch drag brush selection, mouse wheel zoom, and bucket tap inspection with high-resolution refetch.
 - **REQ-128**: MUST automatically detect browser light or dark `prefers-color-scheme`, react live to preference changes, and synchronize CSS theme tokens, SVG gauge and chart palettes, `color-scheme`, and `theme-color` metadata.
 - **REQ-129**: MUST display a dark-theme toggle flag only when automatic `prefers-color-scheme` detection is unavailable, defaulting to dark enabled and persisting manual changes in `localStorage` on a best-effort basis.
+- **REQ-130**: MUST provide canonical parameters `http:host` (default `127.0.0.1`), `http:port` (`1..65535`, default `18080`), `rest:host` (default `127.0.0.1`), and `rest:port` (`1..65535`, default `18081`), validating IPv4, IPv6, or hostname syntax and rejecting conflicting endpoints.
+- **REQ-131**: MUST bind the `http-server` and `rest-api` listeners to the configured host and port at startup and rebind affected listener slots live on `SIGHUP` when their configured host or port changes.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -523,3 +525,4 @@ Options:
 - **TST-071**: MUST verify REQ-125 to REQ-127 under Node by validating stacked bar chart window presets, linear/logarithmic scaling, energy/power switching, legend filtering, and brush/button zoom transitions.
 - **TST-072**: MUST verify DES-134 and end-to-end rendering across desktop, tablet, and iPhone viewports: valid icon dimensions, manifest schema, zero console errors, and working gauge/chart interactions.
 - **TST-073**: MUST verify REQ-128 and REQ-129 under Node with a stub DOM: automatic dark/light detection hiding the flag, reactive listeners, missing `matchMedia` dark fallback, manual toggle with `localStorage`, and themed SVG output.
+- **TST-074**: MUST verify CTN-015, REQ-130, and REQ-131: CLI `--get`/`--set`/`--unset`/`--print`/`--info` round-trip, host/port/collision validation, binding custom IP/hostname/port in service mode, and live listener rebind on `SIGHUP`.

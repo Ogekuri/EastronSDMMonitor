@@ -13,15 +13,16 @@
 //!          5. start every implemented slot, publish the `Running` phase, and
 //!             unblock the lifecycle signals;
 //!          6. loop over `SignalHub::wait`: `Terminate` -> stop; `Reload` ->
-//!             reload the configuration (REQ-058, REQ-059); `SoftRestart` ->
-//!             stop and start every slot (REQ-060); `HardRestart` -> stop
-//!             and exit `EXIT_HARD_RESTART` (REQ-061);
+//!             reload the configuration (REQ-058, REQ-059) and live-rebind any
+//!             listener slot whose configured host or port changed (REQ-131);
+//!             `SoftRestart` -> stop and start every slot (REQ-060);
+//!             `HardRestart` -> stop and exit `EXIT_HARD_RESTART` (REQ-061);
 //!          7. stop every slot softly within `SHUTDOWN_GRACE` (REQ-056), log
 //!             the outcome, release the PID file (DES-118), and return the
 //!             exit status (A-24). Every transition is logged (REQ-065). On
 //!             Linux only (CTN-014); other platforms exit
 //!             `EXIT_INIT_FAILURE` before starting any thread.
-//! @satisfies PRJ-010 REQ-054 REQ-056 REQ-058 REQ-059 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 CTN-014
+//! @satisfies PRJ-010 REQ-054 REQ-056 REQ-058 REQ-059 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-131 CTN-014 CTN-015
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -32,7 +33,7 @@ use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
 use crate::eastronsdmmonitor::service::pid_file::{self, PidFileError};
 use crate::eastronsdmmonitor::service::supervisor::{
-    EffectiveConfig, ProcessPhase, Service, ServiceBoard, StopOutcome, Supervisor,
+    EffectiveConfig, ProcessPhase, Service, ServiceBoard, SlotId, StopOutcome, Supervisor,
 };
 use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
@@ -203,14 +204,15 @@ fn run_until_signal(
         let _ = supervisor.stop_all(SHUTDOWN_GRACE);
         return EXIT_INIT_FAILURE;
     }
+    let (http_endpoint, rest_endpoint) = configured_endpoints(&configuration);
     logger.notice(&format!(
         "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}, rest {}; started slots: http-server, rest-api, data-capture-monitoring, alerting",
         std::process::id(),
         VERSION,
         pid_path.display(),
         recorded_pid.map_or_else(|| "unreadable".to_owned(), |pid| pid.to_string()),
-        HTTP_LISTEN_ENDPOINT,
-        REST_LISTEN_ENDPOINT
+        http_endpoint,
+        rest_endpoint
     ));
     let exit = event_loop(hub, logger, &board, &configuration, &mut supervisor);
     let StopOutcome { joined, timed_out } = supervisor.stop_all(SHUTDOWN_GRACE);
@@ -258,7 +260,19 @@ fn event_loop(
             }
             SignalEvent::Reload => {
                 board.set_phase(ProcessPhase::Reloading);
-                reload_configuration(configuration, logger);
+                let changed_slots = reload_configuration(configuration, logger);
+                if !changed_slots.is_empty() {
+                    let StopOutcome { joined, timed_out } =
+                        supervisor.stop_slots(&changed_slots, SHUTDOWN_GRACE);
+                    supervisor.start_slots(&changed_slots);
+                    let names: Vec<&str> = changed_slots.iter().map(|slot| slot.id()).collect();
+                    let (http_endpoint, rest_endpoint) = configured_endpoints(configuration);
+                    logger.notice(&format!(
+                        "SIGHUP listener rebind completed for [{}]: stopped {joined} runner thread(s) within grace ({} timed out); http {http_endpoint}, rest {rest_endpoint}",
+                        names.join(", "),
+                        timed_out.len()
+                    ));
+                }
                 board.record_reload();
                 board.set_phase(ProcessPhase::Running);
             }
@@ -283,18 +297,66 @@ fn event_loop(
     }
 }
 
-/// @brief Reload the effective configuration from the persisted file (REQ-058).
-/// @details A readable and valid file replaces the published configuration;
-///          an unreadable or invalid file keeps the previous value and logs
-///          the error (REQ-059); a poisoned handle also keeps the previous
-///          value. Complexity: O(file size).
+/// @brief Format the currently effective HTTP and REST listen endpoints for logging.
+/// @details Reads `http` and `rest` from `configuration`, falling back to `HTTP_LISTEN_ENDPOINT`
+///          and `REST_LISTEN_ENDPOINT` on missing entries or poisoned lock. Complexity: O(1).
+/// @param configuration Shared effective configuration handle.
+/// @return Pair of formatted `(http_endpoint, rest_endpoint)` strings.
+/// @satisfies CTN-015 REQ-131
+#[cfg(target_os = "linux")]
+fn configured_endpoints(configuration: &Arc<RwLock<EffectiveConfig>>) -> (String, String) {
+    configuration
+        .read()
+        .map(|effective| {
+            let http = config::listen_endpoint(&effective.schema, config::HTTP.token).map_or_else(
+                || HTTP_LISTEN_ENDPOINT.to_owned(),
+                |(host, port)| config::format_endpoint(&host, port),
+            );
+            let rest = config::listen_endpoint(&effective.schema, config::REST.token).map_or_else(
+                || REST_LISTEN_ENDPOINT.to_owned(),
+                |(host, port)| config::format_endpoint(&host, port),
+            );
+            (http, rest)
+        })
+        .unwrap_or_else(|_| {
+            (
+                HTTP_LISTEN_ENDPOINT.to_owned(),
+                REST_LISTEN_ENDPOINT.to_owned(),
+            )
+        })
+}
+
+/// @brief Reload the effective configuration from the persisted file (REQ-058, REQ-131).
+/// @details A readable and valid file replaces the published configuration and
+///          returns every listener slot (`HttpServer`, `RestApi`) whose effective
+///          `(host, port)` changed so the caller can stop all changed slots before
+///          starting them again (enabling port swaps without `EADDRINUSE`); an
+///          unreadable or invalid file keeps the previous value, logs the error
+///          (REQ-059), and returns an empty list; a poisoned handle also keeps
+///          the previous value. Complexity: O(file size).
 /// @param configuration Handle refreshed on success.
 /// @param logger Logger receiving the outcome.
+/// @return Listener slots whose configured `(host, port)` changed.
+/// @satisfies REQ-058 REQ-059 REQ-131
 #[cfg(target_os = "linux")]
-fn reload_configuration(configuration: &Arc<RwLock<EffectiveConfig>>, logger: &Arc<SyslogLogger>) {
+fn reload_configuration(
+    configuration: &Arc<RwLock<EffectiveConfig>>,
+    logger: &Arc<SyslogLogger>,
+) -> Vec<SlotId> {
     match load_effective_configuration(logger) {
         Ok(next) => match configuration.write() {
             Ok(mut current) => {
+                let prev_http = config::listen_endpoint(&current.schema, config::HTTP.token);
+                let prev_rest = config::listen_endpoint(&current.schema, config::REST.token);
+                let next_http = config::listen_endpoint(&next.schema, config::HTTP.token);
+                let next_rest = config::listen_endpoint(&next.schema, config::REST.token);
+                let mut changed_slots = Vec::new();
+                if prev_http != next_http {
+                    changed_slots.push(SlotId::HttpServer);
+                }
+                if prev_rest != next_rest {
+                    changed_slots.push(SlotId::RestApi);
+                }
                 let debug_mask = SyslogLogger::debug_mask_from_config(&next.schema);
                 logger.set_debug_mask(debug_mask);
                 logger.notice(&format!(
@@ -303,18 +365,26 @@ fn reload_configuration(configuration: &Arc<RwLock<EffectiveConfig>>, logger: &A
                 ));
                 logger.debug(DebugSection::Config, || {
                     format!(
-                        "configuration reload committed (debug_mask={debug_mask:#05x})"
+                        "configuration reload committed (debug_mask={debug_mask:#05x}, changed_listeners={})",
+                        changed_slots.len()
                     )
                 });
                 *current = next;
+                changed_slots
             }
-            Err(_) => logger.error(
-                "SIGHUP received: the configuration handle is poisoned; keeping the previous configuration",
-            ),
+            Err(_) => {
+                logger.error(
+                    "SIGHUP received: the configuration handle is poisoned; keeping the previous configuration",
+                );
+                Vec::new()
+            }
         },
-        Err(error) => logger.error(&format!(
-            "SIGHUP received: configuration reload failed; keeping the previous effective configuration: {error}"
-        )),
+        Err(error) => {
+            logger.error(&format!(
+                "SIGHUP received: configuration reload failed; keeping the previous effective configuration: {error}"
+            ));
+            Vec::new()
+        }
     }
 }
 

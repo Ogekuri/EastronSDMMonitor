@@ -2,8 +2,9 @@
 //! @brief `http-server` slot of the service mode: `WebApp`, `WebHandler`, `HTTP_LISTEN_ENDPOINT`, and embedded PWA asset constants.
 //! @details Serves the embedded multi-device PWA status application (DES-119,
 //!          DES-134) and delegates `/api/*` directly to the shared
-//!          `RestHandler` (DES-130) on the hardcoded loopback endpoint
-//!          (CTN-015) so an nginx reverse proxy requires only one upstream at
+//!          `RestHandler` (DES-130) on the configured `http:host`/`http:port`
+//!          listen endpoint (REQ-130, REQ-131; default `127.0.0.1:18080`,
+//!          CTN-015) so an nginx reverse proxy requires only one upstream at
 //!          root or any subpath. Serves `/`, `/index.html`, `/styles.css`,
 //!          `/app.js`, `/sw.js` (with `Service-Worker-Allowed: ./`),
 //!          `/manifest.webmanifest`, `/favicon.ico`, `/apple-touch-icon.png`,
@@ -12,11 +13,12 @@
 //!          `405 Method Not Allowed` carrying an accurate `Allow` header and
 //!          unknown paths with `404 Not Found` (REQ-070). Complexity: O(asset
 //!          size) per static asset request, O(REST route) for `/api/*`.
-//! @satisfies DES-113 DES-119 DES-130 DES-134 REQ-055 REQ-067 REQ-068 REQ-069 REQ-070 REQ-076 CTN-015
+//! @satisfies DES-113 DES-119 DES-130 DES-134 REQ-055 REQ-067 REQ-068 REQ-069 REQ-070 REQ-076 REQ-131 CTN-015
 
 use std::net::TcpListener;
 use std::sync::Arc;
 
+use crate::eastronsdmmonitor::config;
 use crate::eastronsdmmonitor::service::http::{
     self, Request, Response, ServeError, ServeHooks, ALLOWED_METHODS,
     CACHE_CONTROL_IMMUTABLE_ASSET,
@@ -27,7 +29,7 @@ use crate::eastronsdmmonitor::service::supervisor::{
 };
 use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 
-/// @brief Loopback listen endpoint of the HTTP server (CTN-015).
+/// @brief Default loopback listen endpoint of the HTTP server when unconfigured (CTN-015).
 pub const HTTP_LISTEN_ENDPOINT: &str = "127.0.0.1:18080";
 
 /// @brief Content type of served HTML documents.
@@ -124,19 +126,32 @@ impl WebApp {
 }
 
 impl Service for WebApp {
-    /// @brief Bind the HTTP endpoint and serve static PWA assets plus same-origin `/api/*` until stopped.
-    /// @details A bind failure is `ServiceError::Fatal` (REQ-067); the
+    /// @brief Bind the configured HTTP endpoint and serve static PWA assets plus same-origin `/api/*` until stopped.
+    /// @details Reads the effective `(host, port)` from `context.configuration` via
+    ///          `config::listen_endpoint` (falling back to the CTN-015 default when
+    ///          unavailable). A bind failure is `ServiceError::Fatal` (REQ-067); the
     ///          shared `http::serve` loop handles connections and observes
     ///          the stop token within one poll. Complexity: O(connections).
     /// @param context Execution context of the current run.
     /// @return `Ok(())` after a requested stop.
-    /// @exception ServiceError::Fatal When `HTTP_LISTEN_ENDPOINT` cannot be bound.
+    /// @exception ServiceError::Fatal When the configured HTTP listen endpoint cannot be bound.
     /// @exception ServiceError::Failure When the accept loop cannot continue.
-    /// @satisfies DES-130 REQ-067 REQ-068 REQ-069
+    /// @satisfies CTN-015 DES-130 REQ-067 REQ-068 REQ-069 REQ-131
     fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
-        let listener = TcpListener::bind(HTTP_LISTEN_ENDPOINT).map_err(|error| {
-            ServiceError::Fatal(format!("cannot bind {HTTP_LISTEN_ENDPOINT}: {error}"))
-        })?;
+        let (host, port) = context
+            .configuration
+            .read()
+            .ok()
+            .and_then(|effective| config::listen_endpoint(&effective.schema, config::HTTP.token))
+            .unwrap_or_else(|| {
+                (
+                    config::DEFAULT_HTTP_HOST.to_owned(),
+                    config::DEFAULT_HTTP_PORT.parse().unwrap_or(18080),
+                )
+            });
+        let endpoint = config::format_endpoint(&host, port);
+        let listener = TcpListener::bind((host.as_str(), port))
+            .map_err(|error| ServiceError::Fatal(format!("cannot bind {endpoint}: {error}")))?;
         let rest = RestHandler::new(
             Arc::clone(&context.board),
             Arc::clone(&context.configuration),

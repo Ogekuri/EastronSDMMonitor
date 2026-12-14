@@ -3,8 +3,9 @@
 //! @details Serves `GET /api/status` (REQ-071), `GET /api/history` (REQ-115,
 //!          REQ-116), `GET /api/push/vapid-public-key`,
 //!          `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and
-//!          `POST /api/push/test` (REQ-117) on the hardcoded loopback
-//!          endpoint (CTN-015) and is also shared by `WebHandler` for
+//!          `POST /api/push/test` (REQ-117) on the configured
+//!          `rest:host`/`rest:port` listen endpoint (REQ-130, REQ-131; default
+//!          `127.0.0.1:18081`, CTN-015) and is also shared by `WebHandler` for
 //!          same-origin reverse-proxy delegation (DES-130). `GET /api/status`
 //!          renders one JSON document via `serde_json` preserving member order
 //!          `application`, `threads`, `time`, `system` (DES-124) with redacted
@@ -15,7 +16,7 @@
 //!          refreshes the system sampler once per second (REQ-075).
 //!          Complexity: O(slots) for status, O(samples in window) for history,
 //!          O(subscriptions) for push test.
-//! @satisfies DES-113 DES-124 DES-130 DES-133 REQ-055 REQ-067 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-075 REQ-076 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 CTN-015
+//! @satisfies DES-113 DES-124 DES-130 DES-133 REQ-055 REQ-067 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-075 REQ-076 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-131 CTN-015
 
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -37,7 +38,7 @@ use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
 use crate::eastronsdmmonitor::version_check;
 
-/// @brief Loopback listen endpoint of the REST service (CTN-015).
+/// @brief Default loopback listen endpoint of the REST service when unconfigured (CTN-015).
 pub const REST_LISTEN_ENDPOINT: &str = "127.0.0.1:18081";
 
 /// @brief Path of the status document (REQ-071).
@@ -64,9 +65,10 @@ const TICK_INTERVAL: Duration = Duration::from_secs(1);
 /// @brief Default history query span in seconds (`24` hours) when `from` is omitted.
 const DEFAULT_HISTORY_SPAN_SECONDS: i64 = 86_400;
 
-/// @brief Resolve the TCP port of the REST listen endpoint.
-/// @details Returns the text after the last colon. Complexity: O(1).
-/// @return Port digits.
+/// @brief Resolve the default TCP port of the REST listen endpoint (CTN-015).
+/// @details Returns the text after the last colon of `REST_LISTEN_ENDPOINT`. Complexity: O(1).
+/// @return Default port digits (`"18081"`).
+/// @satisfies CTN-015
 #[must_use]
 pub fn rest_port() -> &'static str {
     REST_LISTEN_ENDPOINT
@@ -90,19 +92,33 @@ impl RestApi {
 }
 
 impl Service for RestApi {
-    /// @brief Bind the REST endpoint and serve until the stop token is set.
-    /// @details A bind failure is `ServiceError::Fatal` (REQ-067); the idle
+    /// @brief Bind the configured REST endpoint and serve until the stop token is set.
+    /// @details Reads the effective `(host, port)` from `context.configuration` via
+    ///          `config::listen_endpoint` (falling back to the CTN-015 default when
+    ///          unavailable). A bind failure is `ServiceError::Fatal` (REQ-067); the idle
     ///          tick refreshes the system sampler through `SystemSampler::refresh`
     ///          and records a failure without logging it every second.
     ///          Complexity: O(requests) plus O(file size) per tick.
     /// @param context Execution context of the current run.
     /// @return `Ok(())` after a requested stop.
-    /// @exception ServiceError::Fatal When `REST_LISTEN_ENDPOINT` cannot be bound.
+    /// @exception ServiceError::Fatal When the configured REST listen endpoint cannot be bound.
     /// @exception ServiceError::Failure When the accept loop cannot continue.
+    /// @satisfies CTN-015 REQ-067 REQ-071 REQ-075 REQ-076 REQ-131
     fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
-        let listener = TcpListener::bind(REST_LISTEN_ENDPOINT).map_err(|error| {
-            ServiceError::Fatal(format!("cannot bind {REST_LISTEN_ENDPOINT}: {error}"))
-        })?;
+        let (host, port) = context
+            .configuration
+            .read()
+            .ok()
+            .and_then(|effective| config::listen_endpoint(&effective.schema, config::REST.token))
+            .unwrap_or_else(|| {
+                (
+                    config::DEFAULT_REST_HOST.to_owned(),
+                    config::DEFAULT_REST_PORT.parse().unwrap_or(18081),
+                )
+            });
+        let endpoint = config::format_endpoint(&host, port);
+        let listener = TcpListener::bind((host.as_str(), port))
+            .map_err(|error| ServiceError::Fatal(format!("cannot bind {endpoint}: {error}")))?;
         let handler = Arc::new(RestHandler::new(
             Arc::clone(&context.board),
             Arc::clone(&context.configuration),

@@ -19,7 +19,7 @@
 //!          the REST service. Mutex poison is never entered: a poisoned
 //!          board operation is a no-op and a poisoned snapshot is empty.
 //!          Complexity: O(number of slots) per operation.
-//! @satisfies DES-112 DES-113 DES-114 REQ-055 REQ-056 REQ-060 REQ-061 REQ-066 REQ-067
+//! @satisfies DES-112 DES-113 DES-114 REQ-055 REQ-056 REQ-060 REQ-061 REQ-066 REQ-067 REQ-131
 
 use std::fmt;
 use std::path::PathBuf;
@@ -575,7 +575,17 @@ impl Supervisor {
     ///          slot already running stays untouched; a spawn failure marks
     ///          the slot `Failed`. Complexity: O(number of slots).
     pub fn start_all(&mut self) {
-        for slot in SlotId::ALL {
+        self.start_slots(&SlotId::ALL);
+    }
+
+    /// @brief Start the specified registry slots.
+    /// @details Starts each listed slot that is not already running; reserved
+    ///          slots receive the `Reserved` state and already-running slots
+    ///          stay untouched. Complexity: O(slots.len()) plus thread spawns.
+    /// @param slots Ordered slice of slots to start.
+    /// @satisfies REQ-055 REQ-131
+    pub fn start_slots(&mut self, slots: &[SlotId]) {
+        for &slot in slots {
             self.start(slot);
         }
     }
@@ -618,21 +628,32 @@ impl Supervisor {
         }
     }
 
-    /// @brief Stop every running slot, joining every runner thread.
-    /// @details Sets every stop token and marks the slots `Stopping`. Each thread
-    ///          is joined by its own waiter (`JoinWaiter`) and the supervisor
-    ///          waits for the completions until the shared deadline. A thread
-    ///          still alive at the deadline violates DES-114: its slot is
-    ///          listed in `timed_out`, the violation is logged, and the
-    ///          supervisor still waits for its exit, so `stop_all` never
-    ///          returns while a runner thread runs (REQ-056). The final slot
-    ///          state is published by the exiting runner (`supervise_runner`).
+    /// @brief Stop every running slot, joining every runner thread and closing the shared `ModbusBus`.
+    /// @details Delegates thread shutdown to `stop_slots` over `SlotId::ALL` and
+    ///          closes all shared Modbus TCP sessions afterwards (REQ-056).
     ///          Complexity: O(number of slots) plus the longest runner exit.
     /// @param grace Shared deadline of the expected runner exits.
     /// @return Threads joined within the grace period and the slots joined after it.
     pub fn stop_all(&mut self, grace: Duration) -> StopOutcome {
+        let outcome = self.stop_slots(&SlotId::ALL, grace);
+        self.bus.close_all();
+        outcome
+    }
+
+    /// @brief Stop the specified running slots softly, joining every listed runner thread.
+    /// @details Sets the stop token of every listed running slot and marks each
+    ///          `Stopping`, then joins each thread under one shared grace deadline
+    ///          (REQ-056). Leaves unlisted slots and the shared `ModbusBus` untouched
+    ///          so live listener rebinds do not disrupt `data-capture-monitoring` or
+    ///          `alerting` (REQ-131). Complexity: O(slots.len()) plus the longest
+    ///          stopped runner exit.
+    /// @param slots Slots to stop.
+    /// @param grace Shared deadline of the expected runner exits.
+    /// @return Threads joined within the grace period and the slots joined after it.
+    /// @satisfies REQ-056 REQ-131
+    pub fn stop_slots(&mut self, slots: &[SlotId], grace: Duration) -> StopOutcome {
         let deadline = Instant::now() + grace;
-        for slot in SlotId::ALL {
+        for &slot in slots {
             if let Some(running) = &self.handles[slot.index()] {
                 running.stop.stop();
                 self.board
@@ -643,7 +664,7 @@ impl Supervisor {
             joined: 0,
             timed_out: Vec::new(),
         };
-        for slot in SlotId::ALL {
+        for &slot in slots {
             let Some(running) = self.handles[slot.index()].take() else {
                 continue;
             };
@@ -660,7 +681,6 @@ impl Supervisor {
                 waiter.join();
             }
         }
-        self.bus.close_all();
         outcome
     }
 

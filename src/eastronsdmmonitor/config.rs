@@ -19,11 +19,12 @@
 //!          JSON object (REQ-050, REQ-051, DES-101), bootstrap writes that
 //!          empty object (REQ-052), and validation accepts files with
 //!          absent schema members while rejecting unknown members (REQ-053).
-//! @satisfies DES-010 DES-011 DES-014 DES-101 REQ-016 REQ-017 REQ-018 REQ-022 REQ-023 REQ-042 REQ-043 REQ-044 REQ-049 REQ-050 REQ-051 REQ-052 REQ-053 PRJ-006
+//! @satisfies CTN-015 DES-010 DES-011 DES-014 DES-101 REQ-016 REQ-017 REQ-018 REQ-022 REQ-023 REQ-042 REQ-043 REQ-044 REQ-049 REQ-050 REQ-051 REQ-052 REQ-053 REQ-130 PRJ-006
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -55,6 +56,18 @@ pub const DISABLE_VERSION_CHECK_ENABLED_VALUE: &str = "yes";
 
 /// @brief Schema default keeping the automatic online check enabled (REQ-042).
 pub const DISABLE_VERSION_CHECK_DEFAULT_VALUE: &str = "no";
+
+/// @brief Default HTTP/PWA server listen host (`http:host`, CTN-015, REQ-130).
+pub const DEFAULT_HTTP_HOST: &str = "127.0.0.1";
+
+/// @brief Default HTTP/PWA server listen port (`http:port`, CTN-015, REQ-130).
+pub const DEFAULT_HTTP_PORT: &str = "18080";
+
+/// @brief Default standalone REST API listen host (`rest:host`, CTN-015, REQ-130).
+pub const DEFAULT_REST_HOST: &str = "127.0.0.1";
+
+/// @brief Default standalone REST API listen port (`rest:port`, CTN-015, REQ-130).
+pub const DEFAULT_REST_PORT: &str = "18081";
 
 /// @brief Default history database directory path (`capture:data-dir`, REQ-098).
 pub const DEFAULT_DATA_DIR: &str = "~/.cache/eastronsdmmonitor";
@@ -102,6 +115,7 @@ impl ParamSpec {
     /// @return Constraint summary, for example `2 allowed values`.
     pub fn constraints(&self) -> String {
         match self.type_label {
+            "Host" => "IPv4, IPv6, or hostname".to_owned(),
             "Meters" => "comma-separated IP:port/unit entries".to_owned(),
             "Device" => "IP:port/unit or empty".to_owned(),
             "Positive integer" => "1..65535".to_owned(),
@@ -130,6 +144,7 @@ impl ParamSpec {
     /// @return `true` when `value` conforms to the parameter type and constraints.
     pub fn allows(&self, value: &str) -> bool {
         match self.type_label {
+            "Host" => validate_host(value),
             "Meters" => parse_meters(value).is_some(),
             "Device" => parse_device(value).is_some(),
             "Positive integer" => value.parse::<u16>().is_ok_and(|n| n > 0),
@@ -182,6 +197,161 @@ pub const VERSION_CHECK_SECTION: SectionSpec = SectionSpec {
     token: VERSION_CHECK_SECTION_TOKEN,
     description: "Online version check executed before argument parsing.",
     params: &[DISABLE_VERSION_CHECK_PARAM],
+};
+
+/// @brief Validate an offline listen host operand (IPv4, bare IPv6, or RFC 1123 hostname).
+/// @details Accepts any `std::net::IpAddr` (IPv4 or bare IPv6 without brackets) or any valid
+///          RFC 1123 hostname of 1..=253 ASCII bytes composed of dot-separated labels of
+///          1..=63 ASCII alphanumerics or `-` with no leading or trailing `-` and a non-numeric
+///          final label (rejecting malformed IPv4 literals such as `999.999.999.999` or
+///          `127.0.0.256`). Rejects empty input, whitespace, control characters, `:`, `/`,
+///          `[`, and `]` in hostnames. Complexity: O(length).
+/// @param text Raw host string operand.
+/// @return `true` when `text` is a valid IPv4 address, bare IPv6 address, or RFC 1123 hostname.
+/// @satisfies REQ-130
+#[must_use]
+pub fn validate_host(text: &str) -> bool {
+    if text.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    if text.is_empty() || text.len() > 253 || !text.is_ascii() {
+        return false;
+    }
+    let mut last_label = "";
+    for label in text.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return false;
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return false;
+        }
+        if !label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        {
+            return false;
+        }
+        last_label = label;
+    }
+    !last_label.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// @brief Format a listen `(host, port)` pair into canonical `host:port` or `[ipv6]:port` notation.
+/// @details Wraps valid IPv6 addresses in square brackets; IPv4 addresses and hostnames are
+///          joined directly with `:`. Complexity: O(length).
+/// @param host Validated IPv4 address, bare IPv6 address, or hostname.
+/// @param port TCP port number.
+/// @return Formatted endpoint string.
+/// @satisfies CTN-015 REQ-130 REQ-131
+#[must_use]
+pub fn format_endpoint(host: &str, port: u16) -> String {
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V6(_)) => format!("[{host}]:{port}"),
+        _ => format!("{host}:{port}"),
+    }
+}
+
+/// @brief Extract one validated `(host, port)` listen endpoint from an effective schema projection.
+/// @details Reads `<section_token>:host` and `<section_token>:port`, verifying `validate_host`
+///          and non-zero `u16` port range. Complexity: O(host length).
+/// @param schema Full-schema configuration JSON projection.
+/// @param section_token Target section token (`"http"` or `"rest"`).
+/// @return `Some((host, port))` when both fields are present and valid, or `None` otherwise.
+/// @satisfies CTN-015 REQ-130 REQ-131
+#[must_use]
+pub fn listen_endpoint(schema: &Value, section_token: &str) -> Option<(String, u16)> {
+    let branch = schema.get(section_token)?.as_object()?;
+    let host = branch.get("host")?.as_str()?;
+    let port = branch.get("port")?.as_str()?.parse::<u16>().ok()?;
+    if port == 0 || !validate_host(host) {
+        return None;
+    }
+    Some((host.to_owned(), port))
+}
+
+/// @brief Report whether the effective HTTP and REST listen endpoints conflict.
+/// @details Two endpoints conflict when their TCP ports match and any of the following holds:
+///          both parse as equal normalized `IpAddr` values, both are IPv4 with at least one
+///          unspecified (`0.0.0.0`), both are IPv6 with at least one unspecified (`::`), or
+///          both are hostnames matching ASCII case-insensitively. Complexity: O(host lengths).
+/// @param http_host Effective `http:host` value.
+/// @param http_port Effective `http:port` value.
+/// @param rest_host Effective `rest:host` value.
+/// @param rest_port Effective `rest:port` value.
+/// @return `true` when the two endpoints collide and cannot both bind safely.
+/// @satisfies REQ-130
+#[must_use]
+pub fn endpoints_conflict(
+    http_host: &str,
+    http_port: u16,
+    rest_host: &str,
+    rest_port: u16,
+) -> bool {
+    if http_port != rest_port {
+        return false;
+    }
+    match (http_host.parse::<IpAddr>(), rest_host.parse::<IpAddr>()) {
+        (Ok(left), Ok(right)) => {
+            if left == right {
+                return true;
+            }
+            matches!(
+                (left, right),
+                (IpAddr::V4(a), IpAddr::V4(b)) if a.is_unspecified() || b.is_unspecified()
+            ) || matches!(
+                (left, right),
+                (IpAddr::V6(a), IpAddr::V6(b)) if a.is_unspecified() || b.is_unspecified()
+            )
+        }
+        (Err(_), Err(_)) => http_host.eq_ignore_ascii_case(rest_host),
+        _ => false,
+    }
+}
+
+/// @brief HTTP/PWA server listener settings (CTN-015, REQ-130).
+/// @satisfies CTN-015 REQ-130
+pub const HTTP: SectionSpec = SectionSpec {
+    token: "http",
+    description: "HTTP/PWA server listen address and port.",
+    params: &[
+        ParamSpec {
+            token: "host",
+            type_label: "Host",
+            description: "Listen IPv4, IPv6, or hostname for the HTTP/PWA server.",
+            default: DEFAULT_HTTP_HOST,
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "port",
+            type_label: "Positive integer",
+            description: "TCP listen port for the HTTP/PWA server.",
+            default: DEFAULT_HTTP_PORT,
+            enum_values: &[],
+        },
+    ],
+};
+
+/// @brief Standalone REST API server listener settings (CTN-015, REQ-130).
+/// @satisfies CTN-015 REQ-130
+pub const REST: SectionSpec = SectionSpec {
+    token: "rest",
+    description: "Standalone REST API listen address and port.",
+    params: &[
+        ParamSpec {
+            token: "host",
+            type_label: "Host",
+            description: "Listen IPv4, IPv6, or hostname for the standalone REST API.",
+            default: DEFAULT_REST_HOST,
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "port",
+            type_label: "Positive integer",
+            description: "TCP listen port for the standalone REST API.",
+            default: DEFAULT_REST_PORT,
+            enum_values: &[],
+        },
+    ],
 };
 
 /// @brief Decode unique meter identities; reject broadcast units, zero ports and duplicate aliases.
@@ -458,10 +628,11 @@ pub const LOGGING: SectionSpec = SectionSpec {
 
 /// @brief Canonical configuration schema (DES-010).
 /// @details Declaration order defines canonical display order: `version_check`,
-///          `capture`, `alerting`, and `logging`. Transport constants of the
-///          version check stay hardcoded (CTN-008) and notification colors stay
-///          hardcoded in `colors.rs` (REQ-040).
-pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION, CAPTURE, ALERTING, LOGGING];
+///          `http`, `rest`, `capture`, `alerting`, and `logging`. Transport
+///          constants of the version check stay hardcoded (CTN-008) and
+///          notification colors stay hardcoded in `colors.rs` (REQ-040).
+/// @satisfies CTN-015 DES-010 REQ-130
+pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION, HTTP, REST, CAPTURE, ALERTING, LOGGING];
 
 /// @brief Access the canonical configuration schema.
 /// @return Ordered slice of section descriptors.
@@ -713,7 +884,7 @@ fn unknown_keys_message(prefix: &str, label: &str, unknown: &[&str]) -> String {
 /// @return `Ok(())` when the payload conforms to the sparse schema contract.
 /// @exception ConfigError On root-type, unknown-key, branch-type, or
 ///            enum-membership mismatch; the message names the offending path.
-/// @satisfies DES-010 REQ-017 REQ-018 REQ-022 REQ-042 REQ-049 REQ-053
+/// @satisfies CTN-015 DES-010 REQ-017 REQ-018 REQ-022 REQ-042 REQ-049 REQ-053 REQ-130
 pub fn validate_config(payload: &Value) -> Result<(), ConfigError> {
     let Some(root) = payload.as_object() else {
         return Err(ConfigError::new(format!(
@@ -771,6 +942,19 @@ pub fn validate_config(payload: &Value) -> Result<(), ConfigError> {
                     param.allowed_values()
                 )));
             }
+        }
+    }
+    let effective = effective_config(payload);
+    if let (Some((http_host, http_port)), Some((rest_host, rest_port))) = (
+        listen_endpoint(&effective, HTTP.token),
+        listen_endpoint(&effective, REST.token),
+    ) {
+        if endpoints_conflict(&http_host, http_port, &rest_host, rest_port) {
+            return Err(ConfigError::new(format!(
+                "HTTP listen endpoint {} conflicts with REST listen endpoint {}",
+                format_endpoint(&http_host, http_port),
+                format_endpoint(&rest_host, rest_port),
+            )));
         }
     }
     Ok(())
