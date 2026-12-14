@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.2.1) - 2026-12-14
+### 🚜  Changes
+- make HTTP and REST listen host and port configurable [useReq] *(service)*
+
+### 📚  Documentation
+- document http and rest listen configuration sections [useReq] *(readme)*
+
 ## [0.2.0](https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0) - 2026-12-14
 ### ⛰️  Features
 - add automatic light/dark theme detection with fallback [useReq] *(web-ui)*
@@ -57,5 +64,7 @@
 # History
 
 - \[0.2.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
+- \[0.2.1\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.1
 
 [0.2.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
+[0.2.1]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.2.1
