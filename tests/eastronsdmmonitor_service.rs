@@ -472,15 +472,46 @@ impl HttpResponse {
 /// @return Parsed response.
 /// @exception io::Error On connection, write, read, or parse failure.
 fn http_request(endpoint: &str, method: &str, target: &str) -> io::Result<HttpResponse> {
+    http_request_with_body(endpoint, method, target, &[], &[])
+}
+
+/// @brief Issue one HTTP/1.1 request with optional extra headers and body bytes.
+/// @param endpoint `host:port` of the server.
+/// @param method Request method.
+/// @param target Request target.
+/// @param extra_headers Additional `(name, value)` header pairs.
+/// @param body Raw request body bytes.
+/// @return Parsed response.
+fn http_request_with_body(
+    endpoint: &str,
+    method: &str,
+    target: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) -> io::Result<HttpResponse> {
     let mut stream = TcpStream::connect(endpoint)?;
     stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
     stream.set_write_timeout(Some(CONNECTION_TIMEOUT))?;
     write!(
         stream,
-        "{method} {target} HTTP/1.1\r\nHost: {endpoint}\r\nConnection: close\r\n\r\n"
+        "{method} {target} HTTP/1.1\r\nHost: {endpoint}\r\nConnection: close\r\n"
     )?;
+    for (name, value) in extra_headers {
+        write!(stream, "{name}: {value}\r\n")?;
+    }
+    if !body.is_empty() {
+        write!(stream, "Content-Length: {}\r\n", body.len())?;
+    }
+    write!(stream, "\r\n")?;
+    if !body.is_empty() {
+        let _ = stream.write_all(body);
+    }
     let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes)?;
+    match stream.read_to_end(&mut bytes) {
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::ConnectionReset && !bytes.is_empty() => {}
+        Err(err) => return Err(err),
+    }
     parse_http_response(&bytes)
 }
 
@@ -1367,20 +1398,40 @@ fn test_service_http_and_rest_routes_content_types_and_headers() {
 
     let index = http_request(HTTP_ENDPOINT, "GET", INDEX_PATH).expect("GET /");
     assert_response_policy(&index, 200, Some("text/html; charset=utf-8"));
-    assert!(index.text().contains("<script src=\"/app.js\"></script>"));
+    assert!(index.text().contains("<script src=\"./app.js\"></script>"));
+    assert!(index.text().contains("href=\"./manifest.webmanifest\""));
     let index_file = http_request(HTTP_ENDPOINT, "GET", INDEX_FILE_PATH).expect("GET /index.html");
     assert_response_policy(&index_file, 200, Some("text/html; charset=utf-8"));
     assert_eq!(index_file.body, index.body, "both paths serve the same document");
     let app_js = http_request(HTTP_ENDPOINT, "GET", APP_JS_PATH).expect("GET /app.js");
     assert_response_policy(&app_js, 200, Some("application/javascript; charset=utf-8"));
     let script = app_js.text();
-    assert!(script.contains("const REST_PORT = \"18081\";"), "REST port substituted");
-    assert!(!script.contains("__REST_PORT__"), "placeholder fully substituted");
+    assert!(script.contains("const STATUS_URL = \"./api/status\";"), "relative proxy path");
+    assert!(!script.contains("__REST_PORT__"), "no legacy port placeholder");
+    assert!(!script.contains("18081"), "no hardcoded REST port");
     assert!(script.contains("POLL_INTERVAL_MS = 2000"), "application polls every two seconds");
+
+    let sw_js = http_request(HTTP_ENDPOINT, "GET", "/sw.js").expect("GET /sw.js");
+    assert_response_policy(&sw_js, 200, Some("application/javascript; charset=utf-8"));
+    assert_eq!(sw_js.header("Service-Worker-Allowed"), Some("./"));
+
+    let styles = http_request(HTTP_ENDPOINT, "GET", "/styles.css").expect("GET /styles.css");
+    assert_response_policy(&styles, 200, Some("text/css; charset=utf-8"));
+
+    let manifest = http_request(HTTP_ENDPOINT, "GET", "/manifest.webmanifest")
+        .expect("GET /manifest.webmanifest");
+    assert_response_policy(&manifest, 200, Some("application/manifest+json; charset=utf-8"));
+    assert_eq!(manifest.json()["display"], "standalone");
 
     let status = http_request(REST_ENDPOINT, "GET", STATUS_PATH).expect("GET /api/status");
     assert_response_policy(&status, 200, Some("application/json; charset=utf-8"));
     assert_eq!(status.header("Access-Control-Allow-Origin"), Some("*"));
+
+    // Same-origin /api/* delegation on HTTP_ENDPOINT (DES-130)
+    let proxied_status =
+        http_request(HTTP_ENDPOINT, "GET", STATUS_PATH).expect("GET /api/status via HTTP");
+    assert_response_policy(&proxied_status, 200, Some("application/json; charset=utf-8"));
+    assert_eq!(proxied_status.header("Access-Control-Allow-Origin"), None);
 
     let http_not_found = http_request(HTTP_ENDPOINT, "GET", "/nope").expect("GET /nope");
     assert_response_policy(&http_not_found, 404, None);
@@ -1407,6 +1458,127 @@ fn test_service_http_and_rest_routes_content_types_and_headers() {
     assert_response_policy(&options, 204, None);
     assert_eq!(options.header("Access-Control-Allow-Origin"), Some("*"));
     assert!(options.body.is_empty());
+
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
+/// @brief TST-066, TST-072 (DES-130, DES-134, REQ-068, REQ-070, REQ-076, REQ-114, REQ-115, REQ-117):
+///        verifies embedded icon MIME/cache headers, bounded POST body parsing, oversize `413`
+///        rejection, chunked `400` rejection, `/api/history`, and `/api/push/*` endpoints through
+///        the same-origin HTTP server.
+/// @satisfies DES-130 DES-134 REQ-068 REQ-070 REQ-076 REQ-114 REQ-115 REQ-117 TST-066 TST-072
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_bounded_post_413_proxy_delegation_history_and_push_routes() {
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("pwa-api");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+
+    // 1. All multi-format embedded icons serve with accurate MIME & immutable Cache-Control.
+    for (asset_path, expected_mime) in [
+        ("/favicon.ico", "image/x-icon"),
+        ("/apple-touch-icon.png", "image/png"),
+        ("/icons/apple-touch-icon-180.png", "image/png"),
+        ("/icons/apple-touch-icon-167.png", "image/png"),
+        ("/icons/apple-touch-icon-152.png", "image/png"),
+        ("/icons/favicon-16.png", "image/png"),
+        ("/icons/favicon-32.png", "image/png"),
+        ("/icons/icon-192.png", "image/png"),
+        ("/icons/icon-512.png", "image/png"),
+        ("/icons/icon-maskable-192.png", "image/png"),
+        ("/icons/icon-maskable-512.png", "image/png"),
+        ("/icons/badge-96.png", "image/png"),
+        ("/icons/icon.svg", "image/svg+xml"),
+        ("/icons/icon-maskable.svg", "image/svg+xml"),
+    ] {
+        let resp = http_request(HTTP_ENDPOINT, "GET", asset_path)
+            .unwrap_or_else(|e| panic!("GET {asset_path}: {e}"));
+        assert_eq!(resp.status, 200, "asset {asset_path}");
+        assert_eq!(resp.header("Content-Type"), Some(expected_mime), "{asset_path}");
+        assert_eq!(
+            resp.header("Cache-Control"),
+            Some("public, max-age=86400, immutable"),
+            "{asset_path}"
+        );
+        assert!(!resp.body.is_empty(), "{asset_path} body non-empty");
+    }
+
+    // 2. GET /api/history on HTTP_ENDPOINT returns valid bucketed JSON.
+    let history = http_request(HTTP_ENDPOINT, "GET", "/api/history?from=1797152400&to=1797156000&bucket=300")
+        .expect("GET /api/history");
+    assert_response_policy(&history, 200, Some("application/json; charset=utf-8"));
+    let hdoc = history.json();
+    assert_eq!(hdoc["bucket_seconds"], 300);
+    assert!(hdoc["buckets"].is_array());
+
+    // Invalid history params -> 400
+    let bad_history =
+        http_request(HTTP_ENDPOINT, "GET", "/api/history?from=2000&to=1000").expect("bad history");
+    assert_eq!(bad_history.status, 400);
+
+    // 3. Web Push endpoints + per-route 405 Allow header.
+    let vapid = http_request(HTTP_ENDPOINT, "GET", "/api/push/vapid-public-key")
+        .expect("GET /api/push/vapid-public-key");
+    assert_response_policy(&vapid, 200, Some("application/json; charset=utf-8"));
+    let vapid_json = vapid.json();
+    assert_eq!(vapid_json["enabled"], true);
+    assert!(vapid_json["public_key"].as_str().unwrap().len() >= 80);
+
+    let wrong_method =
+        http_request(HTTP_ENDPOINT, "GET", "/api/push/subscribe").expect("GET subscribe");
+    assert_eq!(wrong_method.status, 405);
+    assert_eq!(wrong_method.header("Allow"), Some("POST, OPTIONS"));
+
+    // Invalid subscription body -> 400
+    let bad_sub = http_request_with_body(
+        HTTP_ENDPOINT,
+        "POST",
+        "/api/push/subscribe",
+        &[("Content-Type", "application/json")],
+        br#"{"endpoint":"http://localhost/bad","keys":{"p256dh":"x","auth":"y"}}"#,
+    )
+    .expect("POST bad subscribe");
+    assert_eq!(bad_sub.status, 400);
+
+    // Test push with 0 subscribers -> 200 sent=0
+    let test_push = http_request_with_body(
+        HTTP_ENDPOINT,
+        "POST",
+        "/api/push/test",
+        &[("Content-Type", "application/json")],
+        b"{}",
+    )
+    .expect("POST test push");
+    assert_eq!(test_push.status, 200);
+    assert_eq!(test_push.json()["sent"], 0);
+
+    // 4. Oversize POST body (> 16 KiB) -> 413 Payload Too Large (REQ-070, REQ-114).
+    let oversize = vec![b'a'; 20_000];
+    let resp_413 = http_request_with_body(
+        HTTP_ENDPOINT,
+        "POST",
+        "/api/push/subscribe",
+        &[("Content-Type", "application/json")],
+        &oversize,
+    )
+    .expect("oversize POST");
+    assert_eq!(resp_413.status, 413);
+
+    // 5. Unsupported Transfer-Encoding: chunked -> 400 Bad Request (REQ-114).
+    let resp_chunked = http_request_with_body(
+        HTTP_ENDPOINT,
+        "POST",
+        "/api/push/subscribe",
+        &[("Transfer-Encoding", "chunked")],
+        &[],
+    )
+    .expect("chunked POST");
+    assert_eq!(resp_chunked.status, 400);
 
     service.send_signal(SIGTERM);
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);

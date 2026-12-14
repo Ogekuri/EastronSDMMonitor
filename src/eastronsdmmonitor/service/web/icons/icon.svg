@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </linearGradient>
+    <linearGradient id="bezel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="50%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#334155"/>
+    </linearGradient>
+    <radialGradient id="dial" cx="50%" cy="46%" r="54%">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="78%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </radialGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="212" fill="url(#bezel)" stroke="#64748b" stroke-width="4"/>
+  <circle cx="256" cy="256" r="192" fill="url(#dial)" stroke="#0f172a" stroke-width="3"/>
+  <!-- 270 deg gauge arcs: radius 154, center (256,256) -->
+  <!-- Background track: -135 deg (147.1, 364.9) to +135 deg (364.9, 364.9) -->
+  <path d="M 147.1 364.9 A 154 154 0 1 1 364.9 364.9" fill="none" stroke="#1e293b" stroke-width="26" stroke-linecap="round"/>
+  <!-- Green normal zone: -135 deg to +27 deg (162 deg span) -->
+  <path d="M 147.1 364.9 A 154 154 0 0 1 325.9 118.8" fill="none" stroke="#22c55e" stroke-width="22" stroke-linecap="round"/>
+  <!-- Yellow pre-alarm warning margin zone: +27 deg to +67.5 deg -->
+  <path d="M 325.9 118.8 A 154 154 0 0 1 398.3 197.1" fill="none" stroke="#f59e0b" stroke-width="22" stroke-linecap="butt"/>
+  <!-- Red alert zone: +67.5 deg to +135 deg -->
+  <path d="M 398.3 197.1 A 154 154 0 0 1 364.9 364.9" fill="none" stroke="#ef4444" stroke-width="22" stroke-linecap="round"/>
+  <!-- Major tick marks -->
+  <g stroke="#cbd5e1" stroke-width="5" stroke-linecap="round" opacity="0.9">
+    <line x1="168" y1="344" x2="180" y2="332"/>
+    <line x1="132" y1="256" x2="150" y2="256"/>
+    <line x1="168" y1="168" x2="180" y2="180"/>
+    <line x1="256" y1="132" x2="256" y2="150"/>
+    <line x1="344" y1="168" x2="332" y2="180"/>
+    <line x1="380" y1="256" x2="362" y2="256"/>
+    <line x1="344" y1="344" x2="332" y2="332"/>
+  </g>
+  <!-- Alert threshold setpoint marker at +67.5 deg -->
+  <polygon points="392,199 415,188 408,210" fill="#ef4444"/>
+  <!-- Pressure gauge needle pointing to ~15 deg right of top (high normal) -->
+  <g transform="rotate(24 256 256)">
+    <polygon points="248,278 256,118 264,278 256,294" fill="#f8fafc"/>
+    <polygon points="256,118 264,278 256,294" fill="#38bdf8" opacity="0.35"/>
+  </g>
+  <!-- Center pivot hub -->
+  <circle cx="256" cy="256" r="24" fill="#334155" stroke="#94a3b8" stroke-width="4"/>
+  <circle cx="256" cy="256" r="10" fill="#38bdf8"/>
+  <!-- Lightning bolt emblem -->
+  <polygon points="264,322 232,374 256,374 246,418 282,362 258,362" fill="url(#bolt)"/>
+</svg>

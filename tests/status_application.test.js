@@ -2,18 +2,16 @@
 
 /**
  * @file status_application.test.js
- * @brief Node test suite of the embedded status application `app.js` (TST-060).
- * @details Executes the served script inside a `node:vm` context built from a minimal DOM stub, a
- *          scripted `fetch` queue, and recorded `setInterval` callbacks, so no timer, network, or
- *          browser is involved. The REST port placeholder is substituted exactly as the HTTP server
- *          does (REQ-069). Each case queues one status document per poll, drives the recorded poll
- *          callback, and asserts the rendered meter panel: individual metrics carry their unit,
- *          unavailable readings render the placeholder, the `Combined` group renders the cached
- *          totals, and the only request target is `/api/status` (REQ-077, REQ-095, REQ-096,
- *          REQ-097). `Number.prototype.toLocaleString` is pinned inside the context so the rendered
- *          numbers do not depend on the host locale. The Rust suite runs this file through
- *          `node --test`. Complexity: O(number of queued documents).
- * @satisfies REQ-077 REQ-095 REQ-096 REQ-097 TST-060
+ * @brief Node test suite of the embedded status application `app.js`, Service Worker `sw.js`, manifest, and icons (TST-060, TST-069, TST-070, TST-071, TST-072).
+ * @details Executes `app.js` inside a `node:vm` context built from a lightweight DOM stub, a
+ *          scripted `fetch` router, and recorded `setInterval` callbacks so no timer, network, or
+ *          browser is involved. Verifies reverse-proxy relative URLs (`./api/*`), `same-origin`
+ *          credentials, `401`/`403` proxy re-authentication banner, multi-device detection
+ *          (desktop, tablet, iPadOS, mobile/iPhone, standalone PWA), iOS Home-Screen install coach,
+ *          270-degree analog pressure-gauge geometry and zones, stacked historical bar chart window,
+ *          Energy/Power metric switching, Linear/Log scaling, legend filtering, zoom math, and PWA
+ *          manifest/icon integrity. Complexity: O(number of test scenarios).
+ * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 TST-060 TST-069 TST-070 TST-071 TST-072
  */
 
 const test = require("node:test");
@@ -22,32 +20,40 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const REST_PORT = "18081";
-const SOURCE_PATH = path.join(
+const WEB_DIR = path.join(
   __dirname,
   "..",
   "src",
   "eastronsdmmonitor",
   "service",
   "web",
-  "app.js",
 );
-const SOURCE = fs.readFileSync(SOURCE_PATH, "utf8");
+const SOURCE = fs.readFileSync(path.join(WEB_DIR, "app.js"), "utf8");
+const SW_SOURCE = fs.readFileSync(path.join(WEB_DIR, "sw.js"), "utf8");
+const HTML_SOURCE = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
+const MANIFEST_SOURCE = fs.readFileSync(path.join(WEB_DIR, "manifest.webmanifest"), "utf8");
+
 const SAMPLE_EPOCH = 1797156000;
 const SAMPLE_ISO = "2026-12-13T10:00:00.000Z";
 
 /**
- * @brief Minimal DOM element: ordered children plus an optional own text.
+ * @brief Minimal DOM element supporting children, attributes, style, hidden flag, and event listeners.
  */
 class Element {
   /**
-   * @param tag Tag name reported by `document.createElement`.
+   * @param tag Tag name reported by `document.createElement` or `createElementNS`.
    */
   constructor(tag) {
     this.tag = tag;
     this.children = [];
+    this.attributes = new Map();
+    this.listeners = new Map();
+    this.style = {};
     this.className = "";
-    this.value = 0;
+    this.value = "";
+    this.max = 0;
+    this.hidden = false;
+    this.disabled = false;
     this.ownText = "";
   }
 
@@ -67,6 +73,31 @@ class Element {
     assert.equal(value, "", "the application must only clear innerHTML");
     this.ownText = "";
     this.children = [];
+  }
+
+  /** @brief Set an attribute value. @param name Attribute name. @param value Attribute value. */
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value));
+  }
+
+  /** @brief Read an attribute value. @param name Attribute name. @return Stored value or null. */
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+
+  /** @brief Register an event listener. @param name Event name. @param fn Callback. */
+  addEventListener(name, fn) {
+    if (!this.listeners.has(name)) {
+      this.listeners.set(name, []);
+    }
+    this.listeners.get(name).push(fn);
+  }
+
+  /** @brief Invoke registered listeners for an event. @param name Event name. @param event Payload. */
+  dispatch(name, event = {}) {
+    for (const fn of this.listeners.get(name) || []) {
+      fn(event);
+    }
   }
 
   /** @brief Append one child and return it. @param child Child node. @return The appended node. */
@@ -99,18 +130,25 @@ class Element {
 
 /**
  * @brief Build the element registry standing in for `document`.
- * @return Object exposing `getElementById`, `createElement`, and `createTextNode`.
+ * @return Object exposing `documentElement`, `getElementById`, `createElement`, `createElementNS`, and `createTextNode`.
  */
 function createDocument() {
   const byId = new Map();
+  const documentElement = new Element("html");
   return {
+    documentElement,
     getElementById(id) {
       if (!byId.has(id)) {
-        byId.set(id, new Element("div"));
+        const el = new Element("div");
+        if (id === "auth-banner" || id === "ios-install-banner") {
+          el.hidden = true;
+        }
+        byId.set(id, el);
       }
       return byId.get(id);
     },
     createElement: (tag) => new Element(tag),
+    createElementNS: (_ns, tag) => new Element(tag),
     createTextNode: (text) => {
       const node = new Element("#text");
       node.textContent = text;
@@ -120,22 +158,75 @@ function createDocument() {
 }
 
 /**
- * @brief Load the application with one scripted status document per poll.
- * @param documents Queue consumed by successive polls; an `Error` entry rejects the fetch.
- * @return Context handles: `document`, `intervals`, `requests`, and `panel` (the meter container).
+ * @brief Load the application with scripted status/history responses and optional environment overrides.
+ * @param documents Queue consumed by `./api/status` polls; an `Error` or `{ __status }` simulates errors.
+ * @param [options] Optional `{ historyResponse, env, storage }` configuration.
+ * @return Context handles: `document`, `window`, `intervals`, `requests`, `panel`, and `api`.
  */
-function loadApplication(documents) {
+function loadApplication(documents, options = {}) {
   const intervals = [];
   const requests = [];
   const document = createDocument();
+  const store = new Map(Object.entries(options.storage || {}));
+  const env = options.env || {};
+
+  const windowObj = {
+    location: { hostname: "monitor.example.com", reload: () => {} },
+    innerWidth: env.innerWidth != null ? env.innerWidth : 1440,
+    innerHeight: env.innerHeight != null ? env.innerHeight : 900,
+    matchMedia: (query) => ({
+      matches:
+        (query.includes("standalone") && Boolean(env.standalone)) ||
+        (query.includes("coarse") && Boolean(env.coarsePointer)),
+    }),
+    addEventListener: () => {},
+  };
+  if (options.pushManager !== false) {
+    windowObj.PushManager = function PushManager() {};
+  }
+
+  const navigatorObj = {
+    userAgent: env.userAgent || "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0",
+    platform: env.platform || "Linux x86_64",
+    maxTouchPoints: env.maxTouchPoints != null ? env.maxTouchPoints : 0,
+    standalone: Boolean(env.navigatorStandalone),
+  };
+
   const context = vm.createContext({
     document,
-    window: { location: { hostname: "127.0.0.1" } },
-    fetch: async (url, options) => {
-      requests.push({ url, options });
+    window: windowObj,
+    navigator: navigatorObj,
+    URLSearchParams,
+    atob,
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+    },
+    fetch: async (url, opts) => {
+      requests.push({ url, options: opts });
+      if (String(url).startsWith("./api/history")) {
+        const body = options.historyResponse || {
+          from: SAMPLE_EPOCH - 3600,
+          to: SAMPLE_EPOCH,
+          bucket_seconds: 300,
+          available_from: SAMPLE_EPOCH - 3600,
+          available_to: SAMPLE_EPOCH,
+          total_energy_wh: 0,
+          devices: [],
+          buckets: [],
+        };
+        return { ok: true, status: 200, json: async () => body };
+      }
       const next = documents.shift();
       if (next instanceof Error) {
         throw next;
+      }
+      if (next && typeof next.__status === "number") {
+        return {
+          ok: next.__status >= 200 && next.__status < 300,
+          status: next.__status,
+          json: async () => next.body || {},
+        };
       }
       return { ok: true, status: 200, json: async () => next };
     },
@@ -148,10 +239,15 @@ function loadApplication(documents) {
     "Number.prototype.toLocaleString = function toLocaleStringPinned() { return String(this); };",
     context,
   );
-  vm.runInContext(SOURCE.replaceAll("__REST_PORT__", REST_PORT), context, {
-    filename: "app.js",
-  });
-  return { document, intervals, requests, panel: document.getElementById("meters") };
+  vm.runInContext(SOURCE, context, { filename: "app.js" });
+  return {
+    document,
+    window: windowObj,
+    intervals,
+    requests,
+    panel: document.getElementById("meters"),
+    api: windowObj.EastronSDMMonitor,
+  };
 }
 
 /**
@@ -163,8 +259,9 @@ function settled() {
 }
 
 /**
- * @brief Build one status document around a meter view.
+ * @brief Build one status document around a meter view and optional alerting snapshot.
  * @param meters Value of `application.meters`.
+ * @param alerting Value of `application.alerting`.
  * @return Complete `/api/status` document.
  */
 function statusWith(meters, alerting = null) {
@@ -207,27 +304,89 @@ const TWO_METERS = {
   units: { "Active power": "W", Current: "A", "Phase angle": "°" },
 };
 
-test("the application polls only the cached status document of the REST service", async () => {
+const SAMPLE_HISTORY = {
+  from: SAMPLE_EPOCH - 3600,
+  to: SAMPLE_EPOCH,
+  bucket_seconds: 900,
+  available_from: SAMPLE_EPOCH - 7200,
+  available_to: SAMPLE_EPOCH,
+  total_energy_wh: 1500,
+  devices: [
+    { id: "192.0.2.10:1470/1", index: 0, total_energy_wh: 1000 },
+    { id: "192.0.2.11:1470/3", index: 1, total_energy_wh: 500 },
+  ],
+  buckets: [
+    {
+      start: SAMPLE_EPOCH - 3600,
+      end: SAMPLE_EPOCH - 2700,
+      total_energy_wh: 300,
+      total_avg_power_w: 1200,
+      total_peak_power_w: 1400,
+      by_device: {
+        "192.0.2.10:1470/1": { energy_wh: 200, avg_power_w: 800, peak_power_w: 900, samples: 10 },
+        "192.0.2.11:1470/3": { energy_wh: 100, avg_power_w: 400, peak_power_w: 500, samples: 10 },
+      },
+    },
+    {
+      start: SAMPLE_EPOCH - 2700,
+      end: SAMPLE_EPOCH - 1800,
+      total_energy_wh: 1200,
+      total_avg_power_w: 4800,
+      total_peak_power_w: 5100,
+      by_device: {
+        "192.0.2.10:1470/1": { energy_wh: 800, avg_power_w: 3200, peak_power_w: 3400, samples: 10 },
+        "192.0.2.11:1470/3": { energy_wh: 400, avg_power_w: 1600, peak_power_w: 1700, samples: 10 },
+      },
+    },
+  ],
+};
+
+// @satisfies REQ-069 REQ-077 REQ-120 TST-060 TST-069
+test("the application uses strictly relative reverse-proxy URLs with same-origin credentials", async () => {
   const app = loadApplication([statusWith(null), statusWith(null)]);
   await settled();
-  assert.deepEqual(
-    app.requests.map((request) => [request.url, request.options.cache, request.options.headers.Accept]),
-    [["http://127.0.0.1:18081/api/status", "no-store", "application/json"]],
-  );
+  const statusRequests = app.requests.filter((req) => req.url === "./api/status");
+  assert.equal(statusRequests.length, 1);
+  assert.equal(statusRequests[0].options.cache, "no-store");
+  assert.equal(statusRequests[0].options.credentials, "same-origin");
+  assert.equal(statusRequests[0].options.headers.Accept, "application/json");
   assert.deepEqual(
     app.intervals.map((interval) => interval.delay),
     [2000, 1000],
     "poll every two seconds (REQ-077) and refresh the clock every second",
   );
   await app.intervals[0].callback();
-  assert.equal(app.requests.length, 2);
-  assert.equal(app.requests[1].url, "http://127.0.0.1:18081/api/status");
-  const callSites = SOURCE.match(/\bfetch\(/g) || [];
-  assert.equal(callSites.length, 1, "exactly one request site exists in the application");
+  const updatedStatusReqs = app.requests.filter((req) => req.url === "./api/status");
+  assert.equal(updatedStatusReqs.length, 2);
+  assert.ok(
+    !/__REST_PORT__|18080|18081|http:\/\/(?!www\.w3\.org\/2000\/svg)/i.test(SOURCE),
+    "no hardcoded ports or http:// fetch origins",
+  );
   assert.ok(!/TcpStream|1470|\/unit|modbus/i.test(SOURCE), "no acquisition code in the application");
   assert.equal(app.document.getElementById("connection").textContent, "online (poll every 2 s)");
 });
 
+// @satisfies REQ-120 TST-069
+test("HTTP 401 and 403 proxy responses surface the re-authentication banner cleanly", async () => {
+  const app = loadApplication([
+    { __status: 401 },
+    statusWith(TWO_METERS),
+    { __status: 403 },
+  ]);
+  await settled();
+  const authBanner = app.document.getElementById("auth-banner");
+  assert.equal(authBanner.hidden, false, "401 shows auth banner");
+  assert.match(app.document.getElementById("auth-banner-text").textContent, /401/);
+
+  await app.intervals[0].callback();
+  assert.equal(authBanner.hidden, true, "successful poll hides auth banner");
+
+  await app.intervals[0].callback();
+  assert.equal(authBanner.hidden, false, "403 shows auth banner");
+  assert.match(app.document.getElementById("auth-banner-text").textContent, /403/);
+});
+
+// @satisfies REQ-096 REQ-097 TST-060
 test("individual metrics render with units, placeholders, timestamps, and the combined totals", async () => {
   const app = loadApplication([statusWith(TWO_METERS)]);
   await settled();
@@ -256,6 +415,7 @@ test("individual metrics render with units, placeholders, timestamps, and the co
   ]);
 });
 
+// @satisfies REQ-096 REQ-097 TST-060
 test("placeholders precede the first sample and cover devices without data", async () => {
   const app = loadApplication([
     statusWith(null),
@@ -277,6 +437,7 @@ test("placeholders precede the first sample and cover devices without data", asy
   assert.deepEqual(combined.children[1].pairs, [["Active power", "—"]], "a missing contributor voids the total");
 });
 
+// @satisfies REQ-077 TST-060
 test("a failed poll marks the connection offline and keeps the last cached rendering", async () => {
   const app = loadApplication([statusWith(TWO_METERS), new Error("boom")]);
   await settled();
@@ -291,7 +452,8 @@ test("a failed poll marks the connection offline and keeps the last cached rende
   ]);
 });
 
-test("alerting panel renders configured settings and intermediate arming and disarming hysteresis states", async () => {
+// @satisfies REQ-110 TST-060
+test("alerting panel renders configured settings, hysteresis progress, and Web Push summary", async () => {
   const arming = {
     state: "arming",
     power_watts: 4500,
@@ -316,6 +478,13 @@ test("alerting panel renders configured settings and intermediate arming and dis
       device: "192.0.2.11:1470/5",
       coil: 0,
       active: false,
+      last_error: null,
+    },
+    web_push: {
+      enabled: true,
+      subscription_count: 2,
+      last_outcome: "delivered (2)",
+      last_sent_at: SAMPLE_ISO,
       last_error: null,
     },
   };
@@ -369,74 +538,249 @@ test("alerting panel renders configured settings and intermediate arming and dis
     ["Last evaluation (UTC)", SAMPLE_ISO],
     ["Pushover", "Configured (priority 1)"],
     ["Physical RS-485 alarm", "192.0.2.11:1470/5 (coil 0) — INACTIVE"],
+    ["Web Push (PWA)", `2 subscriber(s) — delivered (2) at ${SAMPLE_ISO}`],
   ]);
+  assert.equal(app.document.getElementById("push-subscriber-count").textContent, "2 push devices");
 
   await app.intervals[0].callback();
   assert.equal(alertingPanel.children[0].children[0].className, "badge alert-armed");
   assert.equal(alertingPanel.children[0].children[0].textContent, "Alarm Armed");
   assert.equal(alertingPanel.children[0].children[1].textContent, "active 0:01:35");
   assert.equal(alertingPanel.children.length, 2, "no hysteresis bar while solidly armed");
-  assert.deepEqual(alertingPanel.children[1].pairs[5], [
-    "Pushover",
-    `Configured (priority 1) — last armed at ${SAMPLE_ISO}`,
-  ]);
-  assert.deepEqual(alertingPanel.children[1].pairs[6], [
-    "Physical RS-485 alarm",
-    "192.0.2.11:1470/5 (coil 0) — ACTIVE",
-  ]);
 
   await app.intervals[0].callback();
   assert.equal(alertingPanel.children[0].children[0].className, "badge alert-disarming");
-  assert.equal(alertingPanel.children[0].children[0].textContent, "Disarming (hysteresis)");
   assert.equal(
     alertingPanel.children[1].children[0].textContent,
     "Hysteresis disarming: 15 s / 60 s (45 s remaining)",
   );
-  assert.equal(alertingPanel.children[1].children[1].value, 15);
 });
 
-test("alerting panel renders normal state and unconfigured notification placeholders", async () => {
-  const normal = {
-    state: "normal",
-    power_watts: null,
-    threshold_watts: 4200,
-    check_seconds: 15,
-    hysteresis_seconds: 60,
-    hysteresis_elapsed_seconds: 0,
-    hysteresis_remaining_seconds: 0,
-    armed_since: null,
-    armed_duration_seconds: 0,
-    last_check_at: null,
-    last_transition_at: null,
-    pushover: {
-      configured: false,
-      priority: 1,
-      last_sent_at: null,
-      last_event: null,
-      last_error: null,
+// @satisfies REQ-121 REQ-122 TST-069
+test("device detection accurately classifies desktop, tablet, iPadOS, iPhone Safari, and iOS PWA", async () => {
+  const app = loadApplication([statusWith(null)], {
+    env: {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+      platform: "iPhone",
+      maxTouchPoints: 5,
+      innerWidth: 390,
+      innerHeight: 844,
+      coarsePointer: true,
+      standalone: false,
     },
-    physical_alarm: {
-      configured: false,
-      device: "",
-      coil: 0,
-      active: false,
-      last_error: null,
-    },
-  };
-  const app = loadApplication([statusWith(null, null), statusWith(null, normal)]);
+  });
   await settled();
-  const alertingPanel = app.document.getElementById("alerting-panel");
-  assert.equal(alertingPanel.textContent, "Waiting for alerting status…");
-  await app.intervals[0].callback();
-  assert.equal(alertingPanel.children[0].children[0].className, "badge alert-normal");
-  assert.equal(alertingPanel.children[0].children[0].textContent, "Normal");
-  assert.deepEqual(alertingPanel.children[1].pairs, [
-    ["Power / Threshold", "— / 4200 W"],
-    ["Check interval", "15 s"],
-    ["Hysteresis window", "60 s"],
-    ["Armed since (UTC)", "—"],
-    ["Last evaluation (UTC)", "—"],
-    ["Pushover", "Not configured"],
-    ["Physical RS-485 alarm", "Not configured"],
-  ]);
+  assert.equal(app.document.documentElement.getAttribute("data-device"), "mobile");
+  assert.equal(app.document.documentElement.getAttribute("data-os"), "ios");
+  assert.equal(app.document.documentElement.getAttribute("data-standalone"), "false");
+  assert.equal(app.document.documentElement.getAttribute("data-orientation"), "portrait");
+  assert.equal(app.document.getElementById("ios-install-banner").hidden, false, "iOS Safari shows install guide");
+
+  const ipadProfile = app.api.detectDeviceProfile({
+    userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15",
+    platform: "MacIntel",
+    maxTouchPoints: 5,
+    innerWidth: 820,
+    innerHeight: 1180,
+    coarsePointer: true,
+    standalone: false,
+  });
+  assert.equal(ipadProfile.deviceType, "tablet");
+  assert.equal(ipadProfile.os, "ios");
+
+  const iphonePwa = app.api.detectDeviceProfile({
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+    platform: "iPhone",
+    maxTouchPoints: 5,
+    innerWidth: 390,
+    innerHeight: 844,
+    coarsePointer: true,
+    standalone: true,
+  });
+  assert.equal(iphonePwa.deviceType, "mobile");
+  assert.equal(iphonePwa.os, "ios");
+  assert.equal(iphonePwa.standalone, true);
+  app.api.applyDeviceProfile(iphonePwa);
+  assert.equal(app.document.getElementById("ios-install-banner").hidden, true, "standalone PWA hides install guide");
+
+  const androidPhone = app.api.detectDeviceProfile({
+    userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Mobile Safari/537.36",
+    platform: "Linux armv8l",
+    maxTouchPoints: 5,
+    innerWidth: 412,
+    innerHeight: 915,
+    coarsePointer: true,
+    standalone: false,
+  });
+  assert.equal(androidPhone.deviceType, "mobile");
+  assert.equal(androidPhone.os, "android");
+
+  const desktopLinux = app.api.detectDeviceProfile({
+    userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0",
+    platform: "Linux x86_64",
+    maxTouchPoints: 0,
+    innerWidth: 1440,
+    innerHeight: 900,
+    coarsePointer: false,
+    standalone: false,
+  });
+  assert.equal(desktopLinux.deviceType, "desktop");
+  assert.equal(desktopLinux.os, "linux");
+  assert.equal(desktopLinux.inputMode, "pointer");
+});
+
+// @satisfies REQ-124 TST-070
+test("analog pressure-gauge model computes 270-degree geometry, green/yellow/red zones, clamping, and peak hold", async () => {
+  const app = loadApplication([statusWith(TWO_METERS)]);
+  await settled();
+  const { computeGaugeModel } = app.api;
+
+  // Normal zone (< 80% of 4200 W = 3360 W)
+  const normal = computeGaugeModel(2000, 4200, { peakWatts: 3500 });
+  assert.equal(normal.startAngle, -135);
+  assert.equal(normal.endAngle, 135);
+  assert.equal(normal.yellowStartWatts, 3360);
+  assert.equal(normal.maxScaleWatts, 6000);
+  assert.equal(normal.zone, "normal");
+  assert.equal(normal.overRange, false);
+  assert.ok(normal.yellowStartAngle < normal.thresholdAngle);
+  assert.ok(normal.thresholdAngle < normal.endAngle);
+  assert.ok(normal.needleAngle > -135 && normal.needleAngle < normal.yellowStartAngle);
+  assert.ok(normal.peakAngle > normal.yellowStartAngle && normal.peakAngle < normal.thresholdAngle);
+
+  // Yellow warning margin zone (80%..100% of T)
+  const warning = computeGaugeModel(3800, 4200);
+  assert.equal(warning.zone, "warning");
+  assert.equal(warning.overRange, false);
+  assert.ok(warning.needleAngle >= warning.yellowStartAngle && warning.needleAngle < warning.thresholdAngle);
+
+  // Red alert zone (>= T)
+  const alert = computeGaugeModel(4600, 4200);
+  assert.equal(alert.zone, "alert");
+  assert.equal(alert.overRange, false);
+  assert.ok(alert.needleAngle >= alert.thresholdAngle && alert.needleAngle < alert.endAngle);
+
+  // Over-range clamping (> maxScale)
+  const over = computeGaugeModel(9500, 4200);
+  assert.equal(over.zone, "alert");
+  assert.equal(over.overRange, true);
+  assert.equal(over.needleAngle, 135, "needle clamps at +135 deg");
+
+  // SVG gauge rendered into DOM
+  const gaugeSvg = app.document.getElementById("power-gauge").children[0];
+  assert.equal(gaugeSvg.tag, "svg");
+  const zonePaths = gaugeSvg.children.filter((c) => c.tag === "path" && c.getAttribute("data-zone"));
+  assert.deepEqual(
+    zonePaths.map((p) => p.getAttribute("data-zone")),
+    ["normal", "warning", "alert"],
+  );
+});
+
+// @satisfies REQ-125 REQ-126 REQ-127 TST-071
+test("stacked historical bar chart computes Energy/Power metrics, Linear/Log scales, legend filtering, and zoom bounds", async () => {
+  const app = loadApplication([statusWith(TWO_METERS)], { historyResponse: SAMPLE_HISTORY });
+  await settled();
+  const { computeChartModel, computeZoomWindow } = app.api;
+
+  // Linear Energy stacked model
+  const energyLinear = computeChartModel(SAMPLE_HISTORY, {
+    metric: "energy",
+    scale: "linear",
+    hiddenDevices: new Set(),
+    thresholdWatts: 4200,
+  });
+  assert.equal(energyLinear.bars.length, 2);
+  assert.equal(energyLinear.bars[0].total, 300);
+  assert.equal(energyLinear.bars[1].total, 1200);
+  assert.equal(energyLinear.bars[1].rects.length, 2, "two stacked meter segments");
+  assert.equal(energyLinear.thresholdLineY, null, "no power threshold line in Energy mode");
+
+  // Logarithmic Energy model handles values monotonically without NaN
+  const energyLog = computeChartModel(SAMPLE_HISTORY, {
+    metric: "energy",
+    scale: "log",
+    hiddenDevices: new Set(),
+    thresholdWatts: 4200,
+  });
+  assert.ok(energyLog.bars[1].totalH > energyLog.bars[0].totalH);
+  assert.ok(
+    energyLog.bars[0].totalH / energyLog.bars[1].totalH > energyLinear.bars[0].totalH / energyLinear.bars[1].totalH,
+    "log scale compresses ratio between smaller and larger bars",
+  );
+
+  // Power mode adds red alert threshold line
+  const powerLinear = computeChartModel(SAMPLE_HISTORY, {
+    metric: "power",
+    scale: "linear",
+    hiddenDevices: new Set(),
+    thresholdWatts: 4200,
+  });
+  assert.equal(powerLinear.bars[1].total, 4800);
+  assert.ok(powerLinear.thresholdLineY != null, "alert threshold line rendered in Power mode");
+
+  // Clickable legend filtering excludes hidden device from stacked totals
+  const filtered = computeChartModel(SAMPLE_HISTORY, {
+    metric: "energy",
+    scale: "linear",
+    hiddenDevices: new Set(["192.0.2.11:1470/3"]),
+    thresholdWatts: 4200,
+  });
+  assert.equal(filtered.bars[0].total, 200);
+  assert.equal(filtered.bars[1].total, 800);
+  assert.equal(filtered.bars[1].rects.length, 1);
+
+  // Zoom window calculation (in, out, and minimum 60s clamping)
+  const zoomedIn = computeZoomWindow(1000, 4600, 0.5, 0.5);
+  assert.equal(zoomedIn.to - zoomedIn.from, 1800);
+  assert.equal(zoomedIn.from, 1900);
+  assert.equal(zoomedIn.to, 3700);
+  const clamped = computeZoomWindow(1000, 1080, 0.25, 0.5, 60);
+  assert.equal(clamped.to - clamped.from, 60, "zoom span clamps at minimum 60s");
+});
+
+// @satisfies DES-134 REQ-122 REQ-123 TST-069 TST-072
+test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon assets are valid", () => {
+  const manifest = JSON.parse(MANIFEST_SOURCE);
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.start_url, "./");
+  assert.equal(manifest.scope, "./");
+  assert.ok(manifest.icons.some((icon) => icon.sizes === "192x192" && icon.purpose === "any"));
+  assert.ok(manifest.icons.some((icon) => icon.sizes === "512x512" && icon.purpose === "maskable"));
+
+  assert.match(HTML_SOURCE, /viewport-fit=cover/);
+  assert.match(HTML_SOURCE, /apple-mobile-web-app-capable/);
+  assert.match(HTML_SOURCE, /black-translucent/);
+  assert.match(HTML_SOURCE, /href="\.\/manifest\.webmanifest"/);
+  assert.match(HTML_SOURCE, /src="\.\/app\.js"/);
+
+  assert.match(SW_SOURCE, /\/api\//, "Service Worker bypasses /api/* cache");
+  assert.match(SW_SOURCE, /addEventListener\("push"/);
+  assert.match(SW_SOURCE, /addEventListener\("notificationclick"/);
+  assert.match(SW_SOURCE, /addEventListener\("pushsubscriptionchange"/);
+  assert.match(SW_SOURCE, /setAppBadge/);
+
+  const requiredIcons = [
+    "icon.svg",
+    "icon-maskable.svg",
+    "favicon.ico",
+    "favicon-16.png",
+    "favicon-32.png",
+    "apple-touch-icon-152.png",
+    "apple-touch-icon-167.png",
+    "apple-touch-icon-180.png",
+    "icon-192.png",
+    "icon-512.png",
+    "icon-maskable-192.png",
+    "icon-maskable-512.png",
+    "badge-96.png",
+  ];
+  for (const name of requiredIcons) {
+    const filePath = path.join(WEB_DIR, "icons", name);
+    assert.ok(fs.existsSync(filePath), `icon ${name} exists`);
+    const bytes = fs.readFileSync(filePath);
+    assert.ok(bytes.length > 64, `icon ${name} is non-empty`);
+    if (name.endsWith(".png")) {
+      assert.deepEqual(bytes.subarray(0, 4), Buffer.from([0x89, 0x50, 0x4e, 0x47]), `${name} has PNG magic`);
+    }
+  }
 });

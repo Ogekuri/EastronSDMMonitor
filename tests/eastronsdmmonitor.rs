@@ -3391,7 +3391,7 @@ fn test_eslint_flat_config_lints_sources_without_findings_when_installed() {
         .iter()
         .map(|result| result["filePath"].as_str().expect("filePath"))
         .collect();
-    assert_eq!(linted.len(), 2, "app.js and its Node test: {linted:?}");
+    assert_eq!(linted.len(), 3, "app.js, sw.js, and Node test: {linted:?}");
     for result in &results {
         assert_eq!(result["errorCount"], 0, "{}", result["filePath"]);
         assert_eq!(result["warningCount"], 0, "{}", result["filePath"]);
@@ -3400,6 +3400,7 @@ fn test_eslint_flat_config_lints_sources_without_findings_when_installed() {
     let config = fs::read_to_string(&config_path).unwrap();
     for token in [
         "files: [\"src/**/*.js\"]",
+        "files: [\"src/**/sw.js\"]",
         "files: [\"tests/**/*.js\"]",
         "sourceType: \"script\"",
         "window: \"readonly\"",

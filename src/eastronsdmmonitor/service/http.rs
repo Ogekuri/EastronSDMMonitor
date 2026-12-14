@@ -1,5 +1,5 @@
 //! @file http.rs
-//! @brief Minimal blocking HTTP/1.1 server of the service mode: `Request`, `Response`, `Handler`, `ServeHooks`, `ServeError`, and `serve`.
+//! @brief Blocking HTTP/1.1 server of the service mode: `Request`, `Response`, `Handler`, `ServeHooks`, `ServeError`, and `serve`.
 //! @details Implements both listen endpoints on `std::net::TcpListener`
 //!          without a third-party HTTP crate (DES-115). The accept loop
 //!          polls a non-blocking listener every `POLL_INTERVAL`, so the stop
@@ -11,23 +11,22 @@
 //!          (DES-114, REQ-075); connection threads inherit the blocked
 //!          lifecycle signal mask of the runner thread (DES-116) and end with
 //!          the process. The request head is read under the total deadline
-//!          `CONNECTION_TIMEOUT`, bounded by `MAX_REQUEST_HEAD_BYTES`,
-//!          parsed by `parse_request` (strict request line and header
-//!          fields, CRLF or LF line endings), and routed; `GET` and `HEAD`
-//!          reach the handler, `OPTIONS` yields `204`, every other method
-//!          yields `405` with `Allow`, and a malformed head yields `400`.
-//!          Every response carries `Cache-Control: no-store` and
-//!          `Connection: close`; servers enabled through
-//!          `ServeHooks::cross_origin` add `Access-Control-Allow-Origin: *`
-//!          to every response (REQ-076). Per-connection I/O failures are
-//!          client-side and dropped; an accept or connection-thread spawn
-//!          failure streak reports `ServeError::Failure` so the slot stops
-//!          spinning on a dead listener. Complexity: O(1) per accepted
-//!          connection plus O(request head size) on its connection thread.
-//! @satisfies DES-114 DES-115 DES-116 REQ-070 REQ-076
+//!          `CONNECTION_TIMEOUT`, bounded by `MAX_REQUEST_HEAD_BYTES`
+//!          (DES-129), parsed by `parse_request` (strict request line and
+//!          header fields, CRLF or LF line endings), and optional request
+//!          bodies up to `MAX_REQUEST_BODY_BYTES` are read within the same
+//!          deadline (REQ-114). `GET`, `HEAD`, `POST`, and `DELETE` reach the
+//!          handler so per-route method enforcement returns accurate `405`
+//!          `Allow` headers (REQ-070); `OPTIONS` yields `204`; malformed
+//!          heads or truncated bodies yield `400`; oversize bodies yield
+//!          `413`. Responses emit per-response `Cache-Control` (defaulting to
+//!          `no-store`), `Connection: close`, optional `Allow` and extra
+//!          headers, and `Access-Control-Allow-Origin: *` when `cross_origin`
+//!          is enabled (REQ-076). Complexity: O(request head + body size).
+//! @satisfies DES-114 DES-115 DES-116 DES-129 REQ-070 REQ-076 REQ-114
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -37,10 +36,13 @@ use serde_json::Value;
 use crate::eastronsdmmonitor::config;
 use crate::eastronsdmmonitor::service::supervisor::StopToken;
 
-/// @brief Maximum accepted size of one request head in bytes.
+/// @brief Maximum accepted size of one request head in bytes (DES-129).
 pub const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;
 
-/// @brief Total budget of one connection: deadline of the request head read and timeout of the response write.
+/// @brief Maximum accepted size of one request body in bytes (REQ-114).
+pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
+
+/// @brief Total budget of one connection: deadline of the request read and timeout of the response write.
 /// @details Bounds the lifetime of one connection thread to about twice this budget (DES-114).
 pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -53,20 +55,29 @@ pub const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// @brief Consecutive accept failures tolerated before the server reports a failure.
 pub const MAX_ACCEPT_FAILURES: u32 = 100;
 
-/// @brief Methods accepted by both servers, listed in the `Allow` header.
+/// @brief Default methods accepted on read-only endpoints, listed in the `Allow` header.
 pub const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";
 
-/// @brief Parsed request head of one connection.
-/// @details The body is never read because only body-less methods are
-///          accepted.
+/// @brief Methods accepted on POST-only endpoints, listed in the `Allow` header.
+pub const ALLOWED_POST_METHODS: &str = "POST, OPTIONS";
+
+/// @brief Default `Cache-Control` value for dynamic API, HTML, and Service Worker responses (REQ-076).
+pub const CACHE_CONTROL_NO_STORE: &str = "no-store";
+
+/// @brief Long-lived `Cache-Control` value for immutable static icon assets (REQ-076).
+pub const CACHE_CONTROL_IMMUTABLE_ASSET: &str = "public, max-age=86400, immutable";
+
+/// @brief Parsed HTTP/1.x request head and bounded body of one connection (REQ-114).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
-    /// @brief Request method, for example `GET`.
+    /// @brief Request method, for example `GET` or `POST`.
     pub method: String,
     /// @brief Request target as received, including an optional query string.
     pub target: String,
     /// @brief Header fields in reception order with trimmed values.
     pub headers: Vec<(String, String)>,
+    /// @brief Request body bytes (empty for body-less requests).
+    pub body: Vec<u8>,
 }
 
 impl Request {
@@ -75,6 +86,24 @@ impl Request {
     #[must_use]
     pub fn path(&self) -> &str {
         self.target.split('?').next().unwrap_or(&self.target)
+    }
+
+    /// @brief Return the raw query string following `?`, if present.
+    /// @return Query slice without the leading `?`, or `None`.
+    #[must_use]
+    pub fn query(&self) -> Option<&str> {
+        self.target.split_once('?').map(|(_, query)| query)
+    }
+
+    /// @brief Return the first raw query parameter value matching `key`.
+    /// @param key Exact query parameter name.
+    /// @return Parameter value slice, or `None` when absent.
+    #[must_use]
+    pub fn query_param(&self, key: &str) -> Option<&str> {
+        self.query()?.split('&').find_map(|pair| {
+            let (name, value) = pair.split_once('=')?;
+            (name == key).then_some(value)
+        })
     }
 
     /// @brief Return the first header value whose name matches case-insensitively.
@@ -86,6 +115,33 @@ impl Request {
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    /// @brief Return the `Host` request header when present and non-empty (REQ-114).
+    /// @return Host value or `None`.
+    #[must_use]
+    pub fn host(&self) -> Option<&str> {
+        self.header("host").map(str::trim).filter(|v| !v.is_empty())
+    }
+
+    /// @brief Return the first `X-Forwarded-Host` entry set by a reverse proxy (REQ-114).
+    /// @return Forwarded host value or `None`.
+    #[must_use]
+    pub fn forwarded_host(&self) -> Option<&str> {
+        self.header("x-forwarded-host")
+            .and_then(|value| value.split(',').next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    }
+
+    /// @brief Return the first `X-Forwarded-Proto` entry set by a reverse proxy (REQ-114).
+    /// @return Forwarded scheme (`http` / `https`) or `None`.
+    #[must_use]
+    pub fn forwarded_proto(&self) -> Option<&str> {
+        self.header("x-forwarded-proto")
+            .and_then(|value| value.split(',').next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
     }
 }
 
@@ -100,14 +156,18 @@ pub struct Response {
     pub content_type: &'static str,
     /// @brief Response body bytes.
     pub body: Vec<u8>,
+    /// @brief `Cache-Control` header value (REQ-076).
+    pub cache_control: &'static str,
     /// @brief Whether the `Access-Control-Allow-Origin: *` header is emitted.
     pub cross_origin: bool,
-    /// @brief Whether the `Allow` header is emitted.
-    pub allow: bool,
+    /// @brief Optional `Allow` header value emitted on `405 Method Not Allowed` responses.
+    pub allow: Option<&'static str>,
+    /// @brief Additional response headers emitted verbatim.
+    pub extra_headers: Vec<(&'static str, String)>,
 }
 
 impl Response {
-    /// @brief Build a `200 OK` response.
+    /// @brief Build a `200 OK` response with `Cache-Control: no-store`.
     /// @details Complexity: O(body size).
     /// @param content_type `Content-Type` header value.
     /// @param body Response body bytes.
@@ -118,8 +178,10 @@ impl Response {
             reason: "OK",
             content_type,
             body: body.into(),
+            cache_control: CACHE_CONTROL_NO_STORE,
             cross_origin: false,
-            allow: false,
+            allow: None,
+            extra_headers: Vec::new(),
         }
     }
 
@@ -135,9 +197,17 @@ impl Response {
         )
     }
 
+    /// @brief Build a JSON response with a custom HTTP status code and reason phrase.
+    /// @param status HTTP status code.
+    /// @param reason HTTP reason phrase.
+    /// @param value JSON value to serialize.
+    /// @return Response with `application/json; charset=utf-8`.
+    pub fn json_with_status(status: u16, reason: &'static str, value: &Value) -> Self {
+        Self::json(value).with_status(status, reason)
+    }
+
     /// @brief Build a `204 No Content` response for `OPTIONS` preflights.
-    /// @details The response emits neither `Content-Type` nor
-    ///          `Content-Length`.
+    /// @details The response emits neither `Content-Type` nor `Content-Length`.
     /// @return Empty response.
     pub fn options() -> Self {
         Self {
@@ -145,30 +215,57 @@ impl Response {
             reason: "No Content",
             content_type: "",
             body: Vec::new(),
+            cache_control: CACHE_CONTROL_NO_STORE,
             cross_origin: false,
-            allow: false,
+            allow: None,
+            extra_headers: Vec::new(),
         }
     }
 
     /// @brief Build a `404 Not Found` response.
-    /// @return Empty response with a plain-text diagnostic body.
+    /// @return Response with a plain-text diagnostic body.
     pub fn not_found() -> Self {
         Self::ok("text/plain; charset=utf-8", "404 Not Found\n").with_status(404, "Not Found")
     }
 
-    /// @brief Build a `405 Method Not Allowed` response carrying `Allow`.
-    /// @return Empty response with a plain-text diagnostic body and `Allow`.
+    /// @brief Build a `405 Method Not Allowed` response carrying the default `Allow` header.
+    /// @return Response with a plain-text diagnostic body and `Allow: GET, HEAD, OPTIONS`.
     pub fn method_not_allowed() -> Self {
+        Self::method_not_allowed_with(ALLOWED_METHODS)
+    }
+
+    /// @brief Build a `405 Method Not Allowed` response with an explicit `Allow` header (REQ-070).
+    /// @param allow Value of the `Allow` header.
+    /// @return Response with status `405` and the provided `Allow` header.
+    pub fn method_not_allowed_with(allow: &'static str) -> Self {
         let mut response = Self::ok("text/plain; charset=utf-8", "405 Method Not Allowed\n")
             .with_status(405, "Method Not Allowed");
-        response.allow = true;
+        response.allow = Some(allow);
         response
     }
 
     /// @brief Build a `400 Bad Request` response.
-    /// @return Empty response with a plain-text diagnostic body.
+    /// @return Response with a plain-text diagnostic body.
     pub fn bad_request() -> Self {
         Self::ok("text/plain; charset=utf-8", "400 Bad Request\n").with_status(400, "Bad Request")
+    }
+
+    /// @brief Build a `400 Bad Request` response with an explicit diagnostic message.
+    /// @param message Human-readable diagnostic line.
+    /// @return Plain-text `400 Bad Request` response.
+    pub fn bad_request_with(message: impl Into<String>) -> Self {
+        let mut text = message.into();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        Self::ok("text/plain; charset=utf-8", text).with_status(400, "Bad Request")
+    }
+
+    /// @brief Build a `413 Payload Too Large` response (REQ-070, REQ-114).
+    /// @return Response with status `413` and plain-text body.
+    pub fn payload_too_large() -> Self {
+        Self::ok("text/plain; charset=utf-8", "413 Payload Too Large\n")
+            .with_status(413, "Payload Too Large")
     }
 
     /// @brief Replace the status code and reason phrase of a response.
@@ -182,14 +279,33 @@ impl Response {
         self.reason = reason;
         self
     }
+
+    /// @brief Override the `Cache-Control` header value (REQ-076).
+    /// @param cache_control Cache-Control directive string.
+    /// @return Response with updated cache policy.
+    #[must_use]
+    pub fn with_cache_control(mut self, cache_control: &'static str) -> Self {
+        self.cache_control = cache_control;
+        self
+    }
+
+    /// @brief Append an additional response header.
+    /// @param name Header field name.
+    /// @param value Header field value.
+    /// @return Response with appended header.
+    #[must_use]
+    pub fn with_header(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.extra_headers.push((name, value.into()));
+        self
+    }
 }
 
 /// @brief Request handler of one server.
 /// @details Implemented by the web application and by the REST API; called
-///          on the connection thread of the request for `GET` and `HEAD`.
+///          on the connection thread of the request.
 pub trait Handler: Send + Sync {
     /// @brief Answer one request.
-    /// @param request Parsed request head.
+    /// @param request Parsed request head and body.
     /// @return Response to render.
     fn handle(&self, request: &Request) -> Response;
 }
@@ -218,6 +334,15 @@ pub enum ServeError {
     Failure(String),
 }
 
+/// @brief Outcome of reading a bounded request body from the client stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BodyReadError {
+    /// @brief Missing/invalid `Content-Length`, unsupported `Transfer-Encoding`, or truncated body.
+    BadRequest,
+    /// @brief Declared `Content-Length` exceeds `MAX_REQUEST_BODY_BYTES`.
+    PayloadTooLarge,
+}
+
 /// @brief Accept connections until the stop token is set.
 /// @details Switches the listener to non-blocking mode, then loops:
 ///          returns when the stop token is set; calls `on_tick` when the tick
@@ -228,11 +353,10 @@ pub enum ServeError {
 ///          `handle_connection`, so the loop never waits for a peer; sleeps
 ///          `POLL_INTERVAL` when no connection is pending or when `accept`
 ///          fails; reports `ServeError::Failure` after `MAX_ACCEPT_FAILURES`
-///          consecutive accept or spawn failures. Connection threads still
-///          running when the loop returns are terminated by the process exit.
-///          Complexity: O(1) per poll plus one thread spawn per connection.
+///          consecutive accept or spawn failures. Complexity: O(1) per poll
+///          plus one thread spawn per connection.
 /// @param listener Bound listener owned by the loop; closed when the loop returns.
-/// @param handler Handler invoked for `GET` and `HEAD` requests on the connection threads.
+/// @param handler Handler invoked for routed requests on the connection threads.
 /// @param hooks Stop token, counters, tick callback, and cross-origin policy.
 /// @return `Ok(())` when the stop token ended the loop.
 /// @exception ServeError::Fatal When the non-blocking mode cannot be set.
@@ -296,16 +420,16 @@ pub fn serve(
 }
 
 /// @brief Serve one accepted connection on its own thread.
-/// @details Applies the response write timeout, reads the request head under
-///          the total deadline `CONNECTION_TIMEOUT` (a peer dripping bytes
-///          cannot hold the thread longer), parses and routes it, writes the
-///          response, and closes the connection; every I/O failure and every
-///          expired deadline is client-side and discarded. Complexity:
-///          O(request head size).
+/// @details Sets the socket to blocking mode (DES-129), applies the response
+///          write timeout, reads the request head and optional bounded body
+///          under `CONNECTION_TIMEOUT` (REQ-114), parses and routes it,
+///          writes the response, and closes the connection. Complexity:
+///          O(request head + body size).
 /// @param stream Accepted connection.
-/// @param handler Handler invoked for `GET` and `HEAD`.
+/// @param handler Handler invoked for routed requests.
 /// @param cross_origin Whether responses carry the cross-origin header.
 /// @return `Ok(())` when the response was written or the peer was dropped; `Err` on a local setup failure.
+/// @satisfies DES-129 REQ-070 REQ-114
 fn handle_connection(
     stream: TcpStream,
     handler: &dyn Handler,
@@ -321,7 +445,22 @@ fn handle_connection(
     };
     let include_body = !head.starts_with(b"HEAD ");
     let response = match parse_request(&head) {
-        Ok(request) => route(&request, handler, cross_origin),
+        Ok(mut request) => match read_request_body(&stream, &mut reader, &request, deadline) {
+            Ok(body) => {
+                request.body = body;
+                route(&request, handler, cross_origin)
+            }
+            Err(BodyReadError::PayloadTooLarge) => {
+                let mut response = Response::payload_too_large();
+                response.cross_origin = cross_origin;
+                response
+            }
+            Err(BodyReadError::BadRequest) => {
+                let mut response = Response::bad_request();
+                response.cross_origin = cross_origin;
+                response
+            }
+        },
         Err(_) => {
             let mut response = Response::bad_request();
             response.cross_origin = cross_origin;
@@ -329,22 +468,19 @@ fn handle_connection(
         }
     };
     let _ = write_response(&stream, &response, include_body);
+    let _ = stream.shutdown(Shutdown::Write);
     Ok(())
 }
 
-/// @brief Read one request head up to the blank line under one total deadline.
-/// @details Reads line by line until a blank line ends the head; every read is
-///          bounded by the time left before `deadline`, so a peer that keeps
-///          sending bytes without completing the head cannot hold the
-///          connection thread longer than the budget. `None` results when the
-///          peer closes first, when the deadline expires, when the head
-///          exceeds `MAX_REQUEST_HEAD_BYTES`, or when a read fails.
-///          Complexity: O(head size).
+/// @brief Read one request head up to the blank line under one total deadline (DES-129).
+/// @details Reads line by line bounded by the remaining `MAX_REQUEST_HEAD_BYTES`
+///          budget and the time left before `deadline`. Complexity: O(head size).
 /// @param stream Connection whose read timeout follows the remaining budget.
 /// @param reader Buffered reader over the connection.
 /// @param deadline Instant after which the incomplete head is abandoned.
 /// @return `Ok(Some(bytes))` with the head including the blank line, or `Ok(None)`.
 /// @exception io::Error When a timeout cannot be applied to the connection.
+/// @satisfies DES-129
 fn read_request_head(
     stream: &TcpStream,
     reader: &mut impl BufRead,
@@ -382,14 +518,70 @@ fn read_request_head(
     }
 }
 
+/// @brief Read a bounded request body declared via `Content-Length` within `deadline` (REQ-114).
+/// @details Rejects unsupported `Transfer-Encoding` headers with `400 Bad Request`,
+///          invalid `Content-Length` with `400 Bad Request`, bodies exceeding
+///          `MAX_REQUEST_BODY_BYTES` with `413 Payload Too Large`, and truncated or
+///          timed-out bodies with `400 Bad Request`. Complexity: O(body size).
+/// @param stream Client socket whose read timeout follows `deadline`.
+/// @param reader Buffered reader positioned immediately after the request head.
+/// @param request Parsed request head providing `Transfer-Encoding` and `Content-Length`.
+/// @param deadline Absolute deadline shared with the head read.
+/// @return Body bytes (empty when `Content-Length` is absent or zero).
+/// @exception BodyReadError On malformed length, unsupported transfer encoding, or oversize body.
+/// @satisfies REQ-070 REQ-114
+fn read_request_body(
+    stream: &TcpStream,
+    reader: &mut impl BufRead,
+    request: &Request,
+    deadline: Instant,
+) -> Result<Vec<u8>, BodyReadError> {
+    if let Some(encoding) = request.header("transfer-encoding") {
+        if !encoding.eq_ignore_ascii_case("identity") {
+            return Err(BodyReadError::BadRequest);
+        }
+    }
+    let Some(raw_len) = request.header("content-length") else {
+        return Ok(Vec::new());
+    };
+    let content_length = raw_len
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| BodyReadError::BadRequest)?;
+    if content_length == 0 {
+        return Ok(Vec::new());
+    }
+    if content_length > MAX_REQUEST_BODY_BYTES {
+        return Err(BodyReadError::PayloadTooLarge);
+    }
+    let mut body = vec![0_u8; content_length];
+    let mut offset = 0;
+    while offset < content_length {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(BodyReadError::BadRequest);
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|_| BodyReadError::BadRequest)?;
+        match reader.read(&mut body[offset..]) {
+            Ok(0) => return Err(BodyReadError::BadRequest),
+            Ok(count) => offset += count,
+            Err(_) => return Err(BodyReadError::BadRequest),
+        }
+    }
+    Ok(body)
+}
+
 /// @brief Parse one request head into a `Request`.
 /// @details Strict grammar: `METHOD SP TARGET SP HTTP/1.0|1.1` request line
 ///          with exactly two spaces, header fields shaped `Name: value`
 ///          with a non-empty name free of spaces, LF or CRLF line endings.
 ///          Complexity: O(head size).
 /// @param head Request head bytes including the terminating blank line.
-/// @return Parsed request.
+/// @return Parsed request with an empty body vector.
 /// @exception `Err(reason)` When the head violates the grammar.
+/// @satisfies REQ-070 REQ-114
 pub fn parse_request(head: &[u8]) -> Result<Request, &'static str> {
     let text = std::str::from_utf8(head).map_err(|_| "request head is not valid UTF-8")?;
     let mut lines = text.lines();
@@ -419,22 +611,32 @@ pub fn parse_request(head: &[u8]) -> Result<Request, &'static str> {
         method: method.to_owned(),
         target: target.to_owned(),
         headers,
+        body: Vec::new(),
     })
 }
 
 /// @brief Route one parsed request by method.
-/// @details `GET` and `HEAD` reach the handler; `OPTIONS` yields `204`;
-///          every other method yields `405` with `Allow`. The cross-origin
-///          flag is applied to every produced response (REQ-076).
-///          Complexity: O(handler cost).
+/// @details `GET`, `HEAD`, `POST`, and `DELETE` reach the handler so each
+///          route enforces its own allowed methods with an accurate `Allow`
+///          header; `OPTIONS` yields `204`; every other method yields `405`
+///          with `Allow`. The cross-origin flag is applied to every produced
+///          response (REQ-076). Complexity: O(handler cost).
 /// @param request Parsed request.
 /// @param handler Handler of the server.
 /// @param cross_origin Whether the response carries the cross-origin header.
 /// @return Response of the selected branch.
 fn route(request: &Request, handler: &dyn Handler, cross_origin: bool) -> Response {
     let mut response = match request.method.as_str() {
-        "GET" | "HEAD" => handler.handle(request),
-        "OPTIONS" => Response::options(),
+        "GET" | "HEAD" | "POST" | "DELETE" => handler.handle(request),
+        "OPTIONS" => {
+            let mut resp = Response::options();
+            if cross_origin {
+                resp = resp
+                    .with_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+                    .with_header("Access-Control-Allow-Headers", "Content-Type, Accept");
+            }
+            resp
+        }
         _ => Response::method_not_allowed(),
     };
     response.cross_origin = cross_origin;
@@ -443,9 +645,9 @@ fn route(request: &Request, handler: &dyn Handler, cross_origin: bool) -> Respon
 
 /// @brief Write one response and close the connection.
 /// @details Renders the status line, `Content-Type`, `Content-Length`,
-///          `Cache-Control`, `Connection: close`, the optional
-///          `Access-Control-Allow-Origin` and `Allow` headers, the blank
-///          line, and the body unless `include_body` is `false` (`HEAD`).
+///          per-response `Cache-Control`, `Connection: close`, optional
+///          `Access-Control-Allow-Origin`, `Allow`, and extra headers, the
+///          blank line, and the body unless `include_body` is `false` (`HEAD`).
 ///          A `204` response omits the entity headers. Complexity: O(response
 ///          size).
 /// @param stream Connection to write.
@@ -470,12 +672,18 @@ fn write_response(
             response.body.len()
         ));
     }
-    head.push_str("Cache-Control: no-store\r\nConnection: close\r\n");
+    head.push_str(&format!(
+        "Cache-Control: {}\r\nConnection: close\r\n",
+        response.cache_control
+    ));
     if response.cross_origin {
         head.push_str("Access-Control-Allow-Origin: *\r\n");
     }
-    if response.allow {
-        head.push_str(&format!("Allow: {ALLOWED_METHODS}\r\n"));
+    if let Some(allow) = response.allow {
+        head.push_str(&format!("Allow: {allow}\r\n"));
+    }
+    for (name, value) in &response.extra_headers {
+        head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;

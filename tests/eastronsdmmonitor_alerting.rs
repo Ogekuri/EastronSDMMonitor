@@ -29,7 +29,14 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
+use ring::hkdf;
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{UnparsedPublicKey as SigPublicKey, ECDSA_P256_SHA256_FIXED};
+use serde_json::{json, Value};
 
 use eastronsdmmonitor::config;
 use eastronsdmmonitor::service::alerting::{
@@ -41,6 +48,9 @@ use eastronsdmmonitor::service::meter::{crc, write_single_coil, COIL_OFF, COIL_O
 use eastronsdmmonitor::service::pushover::{
     build_form_fields, HttpPushoverSender, PushoverMessage, PushoverSender,
     EMERGENCY_EXPIRE_SECONDS, EMERGENCY_RETRY_SECONDS,
+};
+use eastronsdmmonitor::service::web_push::{
+    WebPushHttpRequest, WebPushManager, WebPushPayload, WebPushSendOutcome, WebPushSender,
 };
 use eastronsdmmonitor::service::supervisor::{
     EffectiveConfig, ServiceBoard, ServiceState, SlotId, Supervisor,
@@ -970,4 +980,282 @@ fn test_capture_runner_hot_reloads_data_dir() {
     assert!(has_v1(&dir_b));
     stop_gw.store(true, Ordering::SeqCst);
     gw_thread.join().unwrap();
+}
+
+/// @brief Mock `WebPushSender` recording encrypted requests and simulating scripted outcomes.
+struct MockWebPushSender {
+    requests: Mutex<Vec<WebPushHttpRequest>>,
+    gone_endpoint: Option<String>,
+}
+
+impl MockWebPushSender {
+    fn new(gone_endpoint: Option<&str>) -> Self {
+        Self {
+            requests: Mutex::new(Vec::new()),
+            gone_endpoint: gone_endpoint.map(str::to_owned),
+        }
+    }
+
+    fn requests(&self) -> Vec<WebPushHttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl WebPushSender for MockWebPushSender {
+    fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome {
+        self.requests.lock().unwrap().push(request.clone());
+        if self.gone_endpoint.as_deref() == Some(request.endpoint.as_str()) {
+            WebPushSendOutcome::Gone(410)
+        } else {
+            WebPushSendOutcome::Accepted
+        }
+    }
+}
+
+/// @brief Helper `hkdf::KeyType` adapter for decrypting RFC 8291 payloads in tests.
+struct TestHkdfLen(usize);
+
+impl hkdf::KeyType for TestHkdfLen {
+    fn len(&self) -> usize {
+        self.0
+    }
+}
+
+/// @brief DES-131, DES-132, REQ-117, REQ-118, REQ-119 (TST-068): verifies RFC 8292 ES256
+///        VAPID JWT verification, RFC 8291 `aes128gcm` round-trip decryption, atomic `0600`
+///        persistence, HTTPS validation, `410 Gone` subscription pruning, and status redaction.
+/// @satisfies DES-131 DES-132 REQ-117 REQ-118 REQ-119 TST-068
+#[test]
+fn test_web_push_rfc8292_jwt_rfc8291_roundtrip_0600_store_pruning_and_redaction() {
+    let sandbox = TempDir::new("webpush-crypto");
+    let store_path = sandbox.path().join("webpush.json");
+
+    // Generate simulated browser P-256 subscription keys + 16-byte auth secret.
+    let rng = SystemRandom::new();
+    let ua_private = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+    let ua_public = ua_private.compute_public_key().unwrap();
+    let ua_public_b64 = URL_SAFE_NO_PAD.encode(ua_public.as_ref());
+    let mut auth_secret = [0_u8; 16];
+    rng.fill(&mut auth_secret).unwrap();
+    let auth_b64 = URL_SAFE_NO_PAD.encode(auth_secret);
+
+    let active_endpoint = "https://web.push.apple.com/QActiveSubscriptionToken";
+    let expired_endpoint = "https://fcm.googleapis.com/fcm/send/QExpiredToken";
+    let sender = Arc::new(MockWebPushSender::new(Some(expired_endpoint)));
+    let manager = WebPushManager::new(Some(store_path.clone()), sender.clone(), false);
+
+    // 1. Atomic 0600 file creation.
+    assert!(store_path.exists(), "webpush.json persisted immediately");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&store_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "webpush.json must have 0600 permissions");
+    }
+
+    // 2. Endpoint validation rejects HTTP and loopback/private hosts.
+    assert!(manager
+        .subscribe("http://web.push.apple.com/test", &ua_public_b64, &auth_b64, "ios", None)
+        .is_err());
+    assert!(manager
+        .subscribe("https://127.0.0.1/push", &ua_public_b64, &auth_b64, "ios", None)
+        .is_err());
+    assert!(manager
+        .subscribe("https://192.168.1.5/push", &ua_public_b64, &auth_b64, "ios", None)
+        .is_err());
+
+    // 3. Subscribe active + expired endpoints with reverse-proxy X-Forwarded-Host.
+    assert_eq!(
+        manager
+            .subscribe(
+                active_endpoint,
+                &ua_public_b64,
+                &auth_b64,
+                "ios/mobile",
+                Some("energy.example.com"),
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        manager
+            .subscribe(
+                expired_endpoint,
+                &ua_public_b64,
+                &auth_b64,
+                "android/mobile",
+                Some("energy.example.com"),
+            )
+            .unwrap(),
+        2
+    );
+
+    // 4. Dispatch payload -> active accepted, expired 410 pruned automatically.
+    let payload = WebPushPayload {
+        title: "Power Alert ARMED".to_owned(),
+        body: "Load 4500 W exceeded threshold 4200 W.".to_owned(),
+        tag: "eastronsdm-alert".to_owned(),
+        event: "armed".to_owned(),
+        badge_count: Some(1),
+        timestamp_epoch: 1_797_156_000,
+    };
+    let report = manager.dispatch_payload(&payload, None, "high");
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.pruned, 1);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.subscription_count, 1);
+
+    let sent_reqs = sender.requests();
+    assert_eq!(sent_reqs.len(), 2);
+    let active_req = sent_reqs
+        .iter()
+        .find(|r| r.endpoint == active_endpoint)
+        .expect("active request recorded");
+
+    // 5. Verify RFC 8292 ES256 VAPID JWT cryptographically using VAPID public key.
+    let auth_header = &active_req.authorization;
+    assert!(auth_header.starts_with("vapid t="));
+    let (jwt_part, key_part) = auth_header
+        .strip_prefix("vapid t=")
+        .unwrap()
+        .split_once(", k=")
+        .unwrap();
+    assert_eq!(key_part, manager.public_key_b64());
+    let parts: Vec<&str> = jwt_part.split('.').collect();
+    assert_eq!(parts.len(), 3);
+    let signing_input = format!("{}.{}", parts[0], parts[1]);
+    let sig_bytes = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+    assert_eq!(sig_bytes.len(), 64, "ES256 JWS signature must be 64 bytes");
+    let vapid_pub_bytes = URL_SAFE_NO_PAD.decode(key_part).unwrap();
+    SigPublicKey::new(&ECDSA_P256_SHA256_FIXED, &vapid_pub_bytes)
+        .verify(signing_input.as_bytes(), &sig_bytes)
+        .expect("VAPID ES256 JWT signature must verify");
+    let claims: Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+    assert_eq!(claims["aud"], "https://web.push.apple.com");
+    assert_eq!(claims["sub"], "https://energy.example.com");
+
+    // 6. Decrypt RFC 8291 aes128gcm body using simulated client private key to verify bit-exact plaintext.
+    let body = &active_req.body;
+    assert!(body.len() > 86 + 16);
+    let salt = &body[0..16];
+    let idlen = body[20] as usize;
+    assert_eq!(idlen, 65);
+    let as_public = &body[21..86];
+    let mut ciphertext = body[86..].to_vec();
+
+    let ecdh_secret = agreement::agree_ephemeral(
+        ua_private,
+        &UnparsedPublicKey::new(&agreement::ECDH_P256, as_public),
+        |shared| shared.to_vec(),
+    )
+    .unwrap();
+    let prk_key = hkdf::Salt::new(hkdf::HKDF_SHA256, &auth_secret).extract(&ecdh_secret);
+    let mut key_info = Vec::new();
+    key_info.extend_from_slice(b"WebPush: info\0");
+    key_info.extend_from_slice(ua_public.as_ref());
+    key_info.extend_from_slice(as_public);
+    let mut ikm = [0_u8; 32];
+    prk_key
+        .expand(&[&key_info], TestHkdfLen(32))
+        .unwrap()
+        .fill(&mut ikm)
+        .unwrap();
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(&ikm);
+    let mut cek = [0_u8; 16];
+    prk.expand(&[b"Content-Encoding: aes128gcm\0"], TestHkdfLen(16))
+        .unwrap()
+        .fill(&mut cek)
+        .unwrap();
+    let mut nonce_bytes = [0_u8; 12];
+    prk.expand(&[b"Content-Encoding: nonce\0"], TestHkdfLen(12))
+        .unwrap()
+        .fill(&mut nonce_bytes)
+        .unwrap();
+    let key = LessSafeKey::new(UnboundKey::new(&aead::AES_128_GCM, &cek).unwrap());
+    let decrypted = key
+        .open_in_place(Nonce::assume_unique_for_key(nonce_bytes), Aad::empty(), &mut ciphertext)
+        .expect("RFC 8291 aes128gcm decryption must succeed");
+    assert_eq!(*decrypted.last().unwrap(), 0x02, "RFC 8188 final delimiter");
+    let plaintext = &decrypted[..decrypted.len() - 1];
+    let decoded_payload: Value = serde_json::from_slice(plaintext).unwrap();
+    assert_eq!(decoded_payload["title"], "Power Alert ARMED");
+    assert_eq!(decoded_payload["event"], "armed");
+    assert_eq!(decoded_payload["badge_count"], 1);
+
+    // 7. Verify status_json strictly redacts secrets and endpoints (REQ-119).
+    let status = manager.status_json();
+    let status_text = status.to_string();
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["subscription_count"], 1);
+    assert!(!status_text.contains(active_endpoint));
+    assert!(!status_text.contains(&ua_public_b64));
+    assert!(!status_text.contains(&auth_b64));
+
+    // 8. Reload from disk preserves VAPID key and pruned subscription list.
+    let reloaded = WebPushManager::new(Some(store_path), sender, false);
+    assert_eq!(reloaded.public_key_b64(), manager.public_key_b64());
+    assert_eq!(reloaded.subscription_count(), 1);
+}
+
+/// @brief REQ-118, REQ-119 (TST-068): `Alerting` runner dispatches Web Push on arming and
+///        disarming transitions even when Pushover is completely unconfigured.
+/// @satisfies REQ-118 REQ-119 TST-068
+#[test]
+fn test_alerting_dispatches_web_push_without_pushover() {
+    let sandbox = TempDir::new("alerting-webpush");
+    let rng = SystemRandom::new();
+    let ua_private = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+    let ua_public_b64 = URL_SAFE_NO_PAD.encode(ua_private.compute_public_key().unwrap().as_ref());
+    let mut auth = [0_u8; 16];
+    rng.fill(&mut auth).unwrap();
+    let auth_b64 = URL_SAFE_NO_PAD.encode(auth);
+
+    let wp_sender = Arc::new(MockWebPushSender::new(None));
+    let wp_manager = Arc::new(WebPushManager::new(
+        Some(sandbox.path().join("webpush.json")),
+        wp_sender.clone(),
+        false,
+    ));
+    wp_manager
+        .subscribe(
+            "https://web.push.apple.com/QTestAlertSub",
+            &ua_public_b64,
+            &auth_b64,
+            "ios/mobile",
+            None,
+        )
+        .unwrap();
+
+    let mut schema = config::default_config();
+    schema["alerting"]["check-seconds"] = json!("1");
+    schema["alerting"]["threshold-watts"] = json!("3000");
+    schema["alerting"]["hysteresis-seconds"] = json!("0");
+
+    let board = Arc::new(ServiceBoard::with_web_push(0, Arc::clone(&wp_manager)));
+    board.set_total_active_power(Some(3500.0));
+    let logger = Arc::new(SyslogLogger::open("eastronsdmmonitor-wp-alert-test"));
+    let configuration = Arc::new(RwLock::new(EffectiveConfig {
+        schema,
+        source_path: PathBuf::new(),
+        loaded_at_epoch: 0,
+    }));
+    let metrics = Arc::new(Mutex::new(SystemSampler::new()));
+    let mut supervisor = Supervisor::new(
+        Arc::clone(&board),
+        logger,
+        configuration,
+        metrics,
+        [None, None, None, Some(Arc::new(Alerting::new()))],
+    );
+    supervisor.start_all();
+    wait_until(Duration::from_secs(6), || !wp_sender.requests().is_empty());
+
+    // Drop power below threshold to trigger Disarmed Web Push too.
+    board.set_total_active_power(Some(1000.0));
+    wait_until(Duration::from_secs(6), || wp_sender.requests().len() >= 2);
+    assert_eq!(wp_sender.requests().len(), 2);
+
+    let outcome = supervisor.stop_all(Duration::from_secs(5));
+    assert_eq!(outcome.joined, 1);
 }

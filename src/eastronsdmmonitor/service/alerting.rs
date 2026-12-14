@@ -18,7 +18,7 @@
 //!          REQ-110). Deactivates an energized physical alarm cleanly on
 //!          recovery, device removal, or cooperative shutdown (REQ-108).
 //!          Complexity: O(1) per evaluation tick.
-//! @satisfies DES-113 DES-114 DES-127 REQ-089 REQ-099 REQ-100 REQ-101 REQ-102 REQ-103 REQ-104 REQ-105 REQ-106 REQ-107 REQ-108 REQ-109 REQ-110 REQ-112
+//! @satisfies DES-113 DES-114 DES-127 REQ-089 REQ-099 REQ-100 REQ-101 REQ-102 REQ-103 REQ-104 REQ-105 REQ-106 REQ-107 REQ-108 REQ-109 REQ-110 REQ-112 REQ-118 REQ-119
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -601,6 +601,7 @@ fn publish(
             "active": telemetry.relay_active,
             "last_error": telemetry.last_alarm_error,
         },
+        "web_push": context.board.web_push.status_json(),
     });
     if let Ok(mut slot) = context.board.alerting.lock() {
         *slot = payload;
@@ -887,6 +888,11 @@ impl Service for Alerting {
                             &context.logger,
                         );
                         self.dispatch_pushover(&settings, transition, &mut telemetry, &context.logger);
+                        let _ = context.board.web_push.send_alert(
+                            transition,
+                            settings.threshold_watts,
+                            &context.logger,
+                        );
                     }
                     AlertTransition::Disarmed {
                         power_watts,
@@ -905,6 +911,11 @@ impl Service for Alerting {
                             &context.logger,
                         );
                         self.dispatch_pushover(&settings, transition, &mut telemetry, &context.logger);
+                        let _ = context.board.web_push.send_alert(
+                            transition,
+                            settings.threshold_watts,
+                            &context.logger,
+                        );
                     }
                     AlertTransition::None => {
                         Self::sync_physical_alarm(

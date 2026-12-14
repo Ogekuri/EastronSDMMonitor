@@ -30,7 +30,9 @@
 //!          - Quality checklist: deterministic, isolated, explicit expected outcomes, happy +
 //!            boundary + error coverage per UUT.
 
-use eastronsdmmonitor::service::history::{cutoff, Device, History, Sample, Values};
+use eastronsdmmonitor::service::history::{
+    cutoff, write_dirty_snapshots, Device, History, Sample, Values, MAX_HISTORY_BUCKETS,
+};
 use eastronsdmmonitor::service::meter::{crc, read_metric, METRICS, TRANSACTION_TIMEOUT};
 use eastronsdmmonitor::service::supervisor::StopToken;
 use eastronsdmmonitor::{config, version_check};
@@ -538,12 +540,14 @@ fn test_read_metric_validates_replies_over_loopback() {
 // L3: embedded status application
 // ---------------------------------------------------------------------------
 
-/// @brief REQ-077, REQ-096, REQ-097 (TST-060): the embedded status application executed under
-///        Node renders units, placeholders, and totals from cached REST documents and performs
-///        no acquisition.
-/// @details expected_output = `node --test --test-reporter=tap` exits `0` with four passing
+/// @brief REQ-077, REQ-096, REQ-097, REQ-120..REQ-127 (TST-060, TST-069..TST-072): the
+///        embedded status application executed under Node renders units, placeholders, totals,
+///        reverse-proxy relative URLs, multi-device profiles, pressure gauge, and stacked history
+///        chart.
+/// @details expected_output = `node --test --test-reporter=tap` exits `0` with ten passing
 ///          subtests and no failing line; expected_exception = none. Installed-only condition:
 ///          Node absent prints `SKIP:` and returns.
+/// @satisfies REQ-077 REQ-096 REQ-097 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 TST-060 TST-069 TST-070 TST-071 TST-072
 #[test]
 fn test_status_application_node_suite_renders_cached_meters() {
     let node = match optional_tool("node") {
@@ -568,7 +572,79 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 6\n"), "{stdout}");
+    assert!(stdout.contains("# pass 10\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
+}
+
+/// @brief DES-133, REQ-115, REQ-116 (TST-067): bucketed consumption aggregates per-meter
+///        energy counter deltas, falls back to active-power integration on coarse counters,
+///        clamps large windows to 360 buckets, and checkpoints snapshots lock-free.
+/// @details expected_output = meter A uses imported kWh counter delta (500 Wh), meter B falls
+///          back to active power integration (600 W for 300 s -> 50 Wh), 1-year query yields
+///          at most 360 buckets, and lock-free snapshot checkpoint persists and clears dirty flag;
+///          expected_exception = none.
+/// @satisfies DES-133 REQ-115 REQ-116 TST-067
+#[test]
+fn test_history_query_consumption_deltas_power_fallback_and_360_clamp() {
+    let sandbox = TempDir::new("history-query");
+    let endpoint: std::net::SocketAddr = "192.0.2.10:1470".parse().unwrap();
+    let meter_a: Device = (endpoint, 1);
+    let meter_b: Device = (endpoint, 2);
+
+    let mut history = History::default();
+    let make_values = |power_w: f32, imported_kwh: f32| -> Values {
+        let mut vals = [f32::NAN; METRICS.len()];
+        vals[2] = power_w;
+        vals[8] = imported_kwh;
+        vals[12] = imported_kwh;
+        vals
+    };
+
+    // Meter A: counter rises from 10.000 kWh to 10.500 kWh across a 300s bucket -> 500 Wh.
+    history.insert(meter_a, (SAMPLE_DAY + 60, make_values(2000.0, 10.0)));
+    history.insert(meter_a, (SAMPLE_DAY + 240, make_values(2500.0, 10.5)));
+
+    // Meter B: coarse counter stays at 5.000 kWh (0 delta) while active power is 600 W for 180s -> 30 Wh integrated.
+    history.insert(meter_b, (SAMPLE_DAY + 60, make_values(600.0, 5.0)));
+    history.insert(meter_b, (SAMPLE_DAY + 240, make_values(600.0, 5.0)));
+
+    let doc = history.query_consumption(SAMPLE_DAY, SAMPLE_DAY + 600, Some(300), &[meter_a, meter_b]);
+    assert_eq!(doc["bucket_seconds"], 300);
+    assert_eq!(doc["available_from"], SAMPLE_DAY + 60);
+    assert_eq!(doc["available_to"], SAMPLE_DAY + 240);
+    let buckets = doc["buckets"].as_array().expect("buckets array");
+    assert_eq!(buckets.len(), 2);
+    let b0 = &buckets[0]["by_device"];
+    assert_eq!(b0["192.0.2.10:1470/1"]["energy_wh"], 500.0);
+    assert_eq!(b0["192.0.2.10:1470/1"]["avg_power_w"], 2250.0);
+    assert_eq!(b0["192.0.2.10:1470/1"]["peak_power_w"], 2500.0);
+    assert_eq!(b0["192.0.2.10:1470/2"]["energy_wh"], 30.0);
+    assert_eq!(buckets[0]["total_energy_wh"], 530.0);
+
+    // 1-year window with tiny requested bucket MUST clamp to <= MAX_HISTORY_BUCKETS (360).
+    let year_doc = history.query_consumption(
+        SAMPLE_DAY - 365 * DAY,
+        SAMPLE_DAY + DAY,
+        Some(60),
+        &[meter_a, meter_b],
+    );
+    let year_buckets = year_doc["buckets"].as_array().expect("year buckets");
+    assert!(
+        year_buckets.len() <= MAX_HISTORY_BUCKETS,
+        "clamped to {} buckets, got {}",
+        MAX_HISTORY_BUCKETS,
+        year_buckets.len()
+    );
+
+    // Lock-free dirty shard snapshot checkpoint (DES-133).
+    let snaps = history.snapshot_dirty_shards();
+    assert_eq!(snaps.len(), 2);
+    let (committed, err) = write_dirty_snapshots(sandbox.path(), &snaps, &StopToken::new());
+    assert!(err.is_none());
+    assert_eq!(committed.len(), 2);
+    history.mark_snapshots_clean(&committed);
+    assert!(history.snapshot_dirty_shards().is_empty());
+    let reloaded = History::load(sandbox.path(), &StopToken::new()).unwrap();
+    assert_eq!(reloaded.latest(meter_a).map(|s| s.0), Some(SAMPLE_DAY + 240));
 }

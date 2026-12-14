@@ -1,20 +1,95 @@
 "use strict";
 
-// Status application of eastronsdmmonitor (REQ-077, REQ-096, REQ-097, REQ-110).
-// Loads the status document from the REST service and renders the application
-// state, meter readings, alerting configuration and hysteresis state, thread
-// states, date/time, CPU load, and memory usage. The REST port is injected by
-// the HTTP server in place of the placeholder below (REQ-069).
+/**
+ * @file app.js
+ * @brief Reverse-proxy-ready, multi-device PWA status application for Eastron SDM Monitor.
+ * @details Uses strictly relative same-origin endpoints (`./api/*`, `./sw.js`) with
+ *          `credentials: "same-origin"` so nginx can terminate TLS and authentication at root
+ *          or any subpath (REQ-069, REQ-077, REQ-120). Detects desktop, tablet (including
+ *          iPadOS), and mobile/iPhone runtimes (REQ-121), renders a 270-degree pressure-gauge
+ *          analog power dial with green/yellow/red arcs and peak-hold (REQ-124), renders an
+ *          interactive stacked historical consumption bar chart with variable window, scale
+ *          switching, legend filtering, and brush/wheel/button zoom (REQ-125 to REQ-127), and
+ *          manages Service Worker registration and RFC 8291/8292 Web Push subscriptions
+ *          (REQ-110, REQ-122, REQ-123). Complexity: O(buckets x devices) per chart render.
+ * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127
+ */
 
-const REST_PORT = "__REST_PORT__";
-const STATUS_URL = `http://${window.location.hostname}:${REST_PORT}/api/status`;
+const STATUS_URL = "./api/status";
+const HISTORY_URL = "./api/history";
+const PUSH_VAPID_URL = "./api/push/vapid-public-key";
+const PUSH_SUBSCRIBE_URL = "./api/push/subscribe";
+const PUSH_UNSUBSCRIBE_URL = "./api/push/unsubscribe";
+const PUSH_TEST_URL = "./api/push/test";
+const SW_URL = "./sw.js";
+
 const POLL_INTERVAL_MS = 2000;
 const CLOCK_INTERVAL_MS = 1000;
+const HISTORY_REFRESH_MS = 30000;
+const MIN_ZOOM_SPAN_SECONDS = 60;
+const MAX_ZOOM_SPAN_SECONDS = 366 * 86400;
+const DEFAULT_THRESHOLD_WATTS = 4200;
+const WARNING_MARGIN_RATIO = 0.8;
+const GAUGE_START_DEG = -135;
+const GAUGE_END_DEG = 135;
+const GAUGE_SPAN_DEG = GAUGE_END_DEG - GAUGE_START_DEG;
+const SVG_NS = "http://www.w3.org/2000/svg";
+const IOS_DISMISS_STORAGE_KEY = "eastronsdm_ios_install_dismissed";
+
+const SERIES_PALETTE = [
+  "#38bdf8",
+  "#a855f7",
+  "#22c55e",
+  "#f59e0b",
+  "#f43f5e",
+  "#14b8a6",
+  "#eab308",
+  "#818cf8",
+];
 
 const elements = {
   connection: document.getElementById("connection"),
-  application: document.getElementById("application-fields"),
+  deviceBadge: document.getElementById("device-badge"),
+  headerAlertBadge: document.getElementById("header-alert-badge"),
+  authBanner: document.getElementById("auth-banner"),
+  authBannerText: document.getElementById("auth-banner-text"),
+  authReloadBtn: document.getElementById("auth-reload-btn"),
+  iosInstallBanner: document.getElementById("ios-install-banner"),
+  iosInstallDismiss: document.getElementById("ios-install-dismiss"),
+  dashboard: document.getElementById("dashboard"),
+  mobileNav: document.getElementById("mobile-nav"),
+  powerGauge: document.getElementById("power-gauge"),
+  gaugeResetPeak: document.getElementById("gauge-reset-peak"),
+  kpiPower: document.getElementById("kpi-power"),
+  kpiThreshold: document.getElementById("kpi-threshold"),
+  kpiMargin: document.getElementById("kpi-margin"),
+  kpiPeak: document.getElementById("kpi-peak"),
   alerting: document.getElementById("alerting-panel"),
+  pushSubscriberCount: document.getElementById("push-subscriber-count"),
+  pushStatusText: document.getElementById("push-status-text"),
+  pushToggleBtn: document.getElementById("push-toggle-btn"),
+  pushTestBtn: document.getElementById("push-test-btn"),
+  pushFeedback: document.getElementById("push-feedback"),
+  historySummary: document.getElementById("history-summary"),
+  historyPresets: document.getElementById("history-presets"),
+  historyPanPrev: document.getElementById("history-pan-prev"),
+  historyPanNext: document.getElementById("history-pan-next"),
+  historyLiveBtn: document.getElementById("history-live-btn"),
+  metricEnergyBtn: document.getElementById("metric-energy"),
+  metricPowerBtn: document.getElementById("metric-power"),
+  scaleLinearBtn: document.getElementById("scale-linear"),
+  scaleLogBtn: document.getElementById("scale-log"),
+  historyBucket: document.getElementById("history-bucket"),
+  zoomInBtn: document.getElementById("zoom-in"),
+  zoomOutBtn: document.getElementById("zoom-out"),
+  zoomResetBtn: document.getElementById("zoom-reset"),
+  historyFromInput: document.getElementById("history-from"),
+  historyToInput: document.getElementById("history-to"),
+  historyApplyRangeBtn: document.getElementById("history-apply-range"),
+  historyChart: document.getElementById("history-chart"),
+  historyDetail: document.getElementById("history-detail"),
+  historyLegend: document.getElementById("history-legend"),
+  application: document.getElementById("application-fields"),
   threads: document.getElementById("thread-rows"),
   clock: document.getElementById("clock"),
   cpuBar: document.getElementById("cpu-bar"),
@@ -26,12 +101,1492 @@ const elements = {
   systemError: document.getElementById("system-error"),
 };
 
+const appState = {
+  systemSampledAt: "",
+  deviceProfile: null,
+  peakPowerWatts: 0,
+  lastPowerWatts: null,
+  lastThresholdWatts: DEFAULT_THRESHOLD_WATTS,
+  lastAlertState: null,
+  lastAlerting: null,
+  activeTab: "dashboard",
+  swRegistration: null,
+  pushSubscription: null,
+  history: {
+    windowSeconds: 86400,
+    live: true,
+    from: Math.floor(Date.now() / 1000) - 86400,
+    to: Math.floor(Date.now() / 1000),
+    metric: "energy",
+    scale: "linear",
+    bucket: "auto",
+    hiddenDevices: new Set(),
+    data: null,
+    selectedBucketIndex: null,
+    lastFetchedAt: 0,
+    loading: false,
+  },
+};
+
+/**
+ * @brief Classify client device type, OS (including iPadOS), PWA standalone mode, orientation, and input mode (REQ-121).
+ * @param {object} [env] Optional environment override for deterministic unit testing.
+ * @return {object} Device profile `{ deviceType, os, standalone, orientation, inputMode, label }`.
+ * @satisfies REQ-121
+ */
+function detectDeviceProfile(env) {
+  const nav = typeof navigator !== "undefined" ? navigator : {};
+  const win = typeof window !== "undefined" ? window : {};
+  const source = env || {};
+  const ua = String(source.userAgent != null ? source.userAgent : nav.userAgent || "");
+  const platform = String(source.platform != null ? source.platform : nav.platform || "");
+  const maxTouchPoints = Number(
+    source.maxTouchPoints != null ? source.maxTouchPoints : nav.maxTouchPoints || 0,
+  );
+  const width = Number(source.innerWidth != null ? source.innerWidth : win.innerWidth || 1280);
+  const height = Number(source.innerHeight != null ? source.innerHeight : win.innerHeight || 800);
+  const coarsePointer =
+    source.coarsePointer != null
+      ? Boolean(source.coarsePointer)
+      : typeof win.matchMedia === "function" &&
+        Boolean(win.matchMedia("(pointer: coarse)").matches);
+  const standalone =
+    source.standalone != null
+      ? Boolean(source.standalone)
+      : Boolean(nav.standalone === true) ||
+        (typeof win.matchMedia === "function" &&
+          Boolean(win.matchMedia("(display-mode: standalone)").matches));
+
+  const isIPhoneOrPod = /iPhone|iPod/i.test(ua);
+  const isIPad = /iPad/i.test(ua) || (/MacIntel/i.test(platform) && maxTouchPoints > 1);
+  const isAndroid = /Android/i.test(ua);
+
+  let os = "other";
+  if (isIPhoneOrPod || isIPad) {
+    os = "ios";
+  } else if (isAndroid) {
+    os = "android";
+  } else if (/Macintosh|Mac OS X/i.test(ua)) {
+    os = "macos";
+  } else if (/Windows/i.test(ua)) {
+    os = "windows";
+  } else if (/Linux/i.test(ua)) {
+    os = "linux";
+  }
+
+  let deviceType = "desktop";
+  if (isIPhoneOrPod) {
+    deviceType = "mobile";
+  } else if (isIPad) {
+    deviceType = "tablet";
+  } else if (isAndroid) {
+    deviceType = /Mobile/i.test(ua) ? "mobile" : "tablet";
+  } else if (width <= 640 || (Math.min(width, height) <= 560 && (coarsePointer || maxTouchPoints > 0))) {
+    deviceType = "mobile";
+  } else if (width <= 1080 && (coarsePointer || maxTouchPoints > 0)) {
+    deviceType = "tablet";
+  }
+
+  const orientation = width >= height ? "landscape" : "portrait";
+  const inputMode = coarsePointer || maxTouchPoints > 0 ? "touch" : "pointer";
+
+  const osLabelMap = {
+    ios: deviceType === "tablet" ? "iPadOS" : "iPhone",
+    android: deviceType === "tablet" ? "Android Tablet" : "Android",
+    macos: "macOS",
+    windows: "Windows",
+    linux: "Linux",
+    other: "Web",
+  };
+  const modeTag = standalone ? "PWA" : deviceType.charAt(0).toUpperCase() + deviceType.slice(1);
+  const label = `${osLabelMap[os]} · ${modeTag}`;
+
+  return { deviceType, os, standalone, orientation, inputMode, label };
+}
+
+/**
+ * @brief Apply the detected device profile to `document.documentElement`, header badge, and iOS install banner (REQ-121, REQ-122).
+ * @param {object} profile Output of `detectDeviceProfile`.
+ * @satisfies REQ-121 REQ-122
+ */
+function applyDeviceProfile(profile) {
+  appState.deviceProfile = profile;
+  if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
+    document.documentElement.setAttribute("data-device", profile.deviceType);
+    document.documentElement.setAttribute("data-os", profile.os);
+    document.documentElement.setAttribute("data-standalone", String(profile.standalone));
+    document.documentElement.setAttribute("data-orientation", profile.orientation);
+  }
+  if (elements.deviceBadge) {
+    elements.deviceBadge.textContent = profile.label;
+  }
+  let dismissed = false;
+  try {
+    dismissed = typeof localStorage !== "undefined" && localStorage.getItem(IOS_DISMISS_STORAGE_KEY) === "1";
+  } catch {
+    // Keep default false when storage is unavailable.
+  }
+  if (elements.iosInstallBanner) {
+    elements.iosInstallBanner.hidden = !(profile.os === "ios" && !profile.standalone && !dismissed);
+  }
+}
+
+/**
+ * @brief Round a power ceiling up to a clean pressure-gauge full-scale step (`>= 1.35 * threshold`) (REQ-124).
+ * @param {number} thresholdWatts Alert threshold in Watts.
+ * @return {number} Clean positive dial maximum in Watts.
+ */
+function computeGaugeMaxScale(thresholdWatts) {
+  const safeThreshold = Number.isFinite(thresholdWatts) && thresholdWatts > 0
+    ? thresholdWatts
+    : DEFAULT_THRESHOLD_WATTS;
+  const rawMax = safeThreshold * 1.35;
+  let step = 500;
+  if (rawMax > 15000) {
+    step = 2500;
+  } else if (rawMax > 6000) {
+    step = 1000;
+  } else if (rawMax <= 1200) {
+    step = 200;
+  }
+  return Math.max(step * 2, Math.ceil(rawMax / step) * step);
+}
+
+/**
+ * @brief Compute the complete geometric and semantic model of the 270-degree analog pressure gauge (REQ-124).
+ * @param {number|null|undefined} watts Current combined active power in Watts.
+ * @param {number|null|undefined} thresholdWatts Alert threshold in Watts.
+ * @param {object} [options] Optional `{ peakWatts, warningRatio, alertState }`.
+ * @return {object} Pure gauge model used by SVG rendering and deterministic unit tests.
+ * @satisfies REQ-124
+ */
+function computeGaugeModel(watts, thresholdWatts, options) {
+  const opts = options || {};
+  const threshold = Number.isFinite(Number(thresholdWatts)) && Number(thresholdWatts) > 0
+    ? Number(thresholdWatts)
+    : DEFAULT_THRESHOLD_WATTS;
+  const warningRatio =
+    Number.isFinite(opts.warningRatio) && opts.warningRatio > 0 && opts.warningRatio < 1
+      ? opts.warningRatio
+      : WARNING_MARGIN_RATIO;
+  const yellowStart = threshold * warningRatio;
+  const maxScale = computeGaugeMaxScale(threshold);
+
+  const valueToAngle = (value) => {
+    const clamped = Math.max(0, Math.min(maxScale, value));
+    return GAUGE_START_DEG + (clamped / maxScale) * GAUGE_SPAN_DEG;
+  };
+
+  const hasValue = watts != null && Number.isFinite(Number(watts));
+  const numericWatts = hasValue ? Math.max(0, Number(watts)) : null;
+  const overRange = hasValue && numericWatts > maxScale;
+  const needleAngle = hasValue ? valueToAngle(numericWatts) : GAUGE_START_DEG;
+  const percentOfThreshold = hasValue ? (numericWatts / threshold) * 100 : null;
+
+  const peakWatts =
+    opts.peakWatts != null && Number.isFinite(Number(opts.peakWatts)) && Number(opts.peakWatts) > 0
+      ? Number(opts.peakWatts)
+      : null;
+  const peakAngle = peakWatts != null ? valueToAngle(peakWatts) : null;
+
+  let zone = "unavailable";
+  if (hasValue) {
+    if (numericWatts >= threshold || opts.alertState === "armed") {
+      zone = "alert";
+    } else if (numericWatts >= yellowStart || opts.alertState === "arming") {
+      zone = "warning";
+    } else {
+      zone = "normal";
+    }
+  }
+
+  const majorCount = 6;
+  const minorPerMajor = 4;
+  const ticks = [];
+  for (let i = 0; i <= majorCount * minorPerMajor; i += 1) {
+    const ratio = i / (majorCount * minorPerMajor);
+    const value = ratio * maxScale;
+    const isMajor = i % minorPerMajor === 0;
+    const label = maxScale >= 2000
+      ? `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}k`
+      : String(Math.round(value));
+    ticks.push({
+      value,
+      angle: GAUGE_START_DEG + ratio * GAUGE_SPAN_DEG,
+      major: isMajor,
+      label: isMajor ? label : "",
+    });
+  }
+
+  return {
+    watts: numericWatts,
+    thresholdWatts: threshold,
+    yellowStartWatts: yellowStart,
+    maxScaleWatts: maxScale,
+    startAngle: GAUGE_START_DEG,
+    endAngle: GAUGE_END_DEG,
+    yellowStartAngle: valueToAngle(yellowStart),
+    thresholdAngle: valueToAngle(threshold),
+    needleAngle,
+    peakWatts,
+    peakAngle,
+    zone,
+    overRange,
+    percentOfThreshold,
+    ticks,
+  };
+}
+
+/**
+ * @brief Convert polar coordinates (0 deg = 12 o'clock, clockwise positive) to SVG Cartesian coordinates.
+ * @param {number} cx Center X.
+ * @param {number} cy Center Y.
+ * @param {number} radius Circle radius.
+ * @param {number} angleDeg Angle in degrees.
+ * @return {{x: number, y: number}} Point coordinates.
+ */
+function polarToCartesian(cx, cy, radius, angleDeg) {
+  const radians = ((angleDeg - 90) * Math.PI) / 180;
+  return {
+    x: cx + radius * Math.cos(radians),
+    y: cy + radius * Math.sin(radians),
+  };
+}
+
+/**
+ * @brief Build an SVG arc path string between two angles in degrees.
+ * @param {number} cx Center X.
+ * @param {number} cy Center Y.
+ * @param {number} radius Arc radius.
+ * @param {number} startDeg Start angle in degrees.
+ * @param {number} endDeg End angle in degrees.
+ * @return {string} SVG path `d` attribute.
+ */
+function describeArc(cx, cy, radius, startDeg, endDeg) {
+  const start = polarToCartesian(cx, cy, radius, startDeg);
+  const end = polarToCartesian(cx, cy, radius, endDeg);
+  const largeArc = endDeg - startDeg > 180 ? 1 : 0;
+  return `M ${start.x.toFixed(2)} ${start.y.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 1 ${end.x.toFixed(2)} ${end.y.toFixed(2)}`;
+}
+
+/**
+ * @brief Create an SVG element safely with attributes in both real browsers and DOM stubs.
+ * @param {string} tag SVG element tag name.
+ * @param {object} [attrs] Map of attributes to apply.
+ * @param {string} [text] Optional text content.
+ * @return {object} Created SVG element.
+ */
+function createSvgEl(tag, attrs, text) {
+  const el =
+    typeof document.createElementNS === "function"
+      ? document.createElementNS(SVG_NS, tag)
+      : document.createElement(tag);
+  if (attrs && typeof el.setAttribute === "function") {
+    for (const [key, value] of Object.entries(attrs)) {
+      el.setAttribute(key, String(value));
+    }
+  }
+  if (text != null) {
+    el.textContent = String(text);
+  }
+  return el;
+}
+
+/**
+ * @brief Format power in Watts or Kilowatts cleanly.
+ * @param {number|null|undefined} watts Power in Watts.
+ * @return {string} Formatted text or em-dash.
+ */
+function formatPower(watts) {
+  if (watts == null || !Number.isFinite(Number(watts))) {
+    return "—";
+  }
+  const value = Number(watts);
+  if (value >= 10000) {
+    return `${(value / 1000).toFixed(2)} kW`;
+  }
+  return `${Math.round(value).toLocaleString()} W`;
+}
+
+/**
+ * @brief Format energy in Watt-hours or Kilowatt-hours cleanly.
+ * @param {number|null|undefined} wh Energy in Wh.
+ * @return {string} Formatted text or em-dash.
+ */
+function formatEnergy(wh) {
+  if (wh == null || !Number.isFinite(Number(wh))) {
+    return "—";
+  }
+  const value = Number(wh);
+  if (value >= 1000) {
+    return `${(value / 1000).toFixed(2)} kWh`;
+  }
+  return `${value.toFixed(value < 10 ? 2 : 1)} Wh`;
+}
+
+/**
+ * @brief Render the precision SVG 270-degree analog pressure-gauge power dial (REQ-124).
+ * @param {number|null} watts Combined active power in Watts.
+ * @param {number} thresholdWatts Alert threshold in Watts.
+ * @param {object|null} alerting Current alerting snapshot.
+ * @satisfies REQ-124
+ */
+function renderPowerGauge(watts, thresholdWatts, alerting) {
+  if (watts != null && Number.isFinite(watts) && watts > appState.peakPowerWatts) {
+    appState.peakPowerWatts = watts;
+  }
+  const model = computeGaugeModel(watts, thresholdWatts, {
+    peakWatts: appState.peakPowerWatts > 0 ? appState.peakPowerWatts : null,
+    alertState: alerting ? alerting.state : null,
+  });
+
+  if (elements.kpiPower) {
+    elements.kpiPower.textContent = formatPower(model.watts);
+  }
+  if (elements.kpiThreshold) {
+    elements.kpiThreshold.textContent = formatPower(model.thresholdWatts);
+  }
+  if (elements.kpiMargin) {
+    elements.kpiMargin.textContent = `${formatPower(model.yellowStartWatts)} (80%)`;
+  }
+  if (elements.kpiPeak) {
+    elements.kpiPeak.textContent = formatPower(model.peakWatts);
+  }
+
+  if (!elements.powerGauge) {
+    return model;
+  }
+
+  const cx = 160;
+  const cy = 156;
+  const arcRadius = 114;
+  const svg = createSvgEl("svg", {
+    class: "gauge-svg",
+    viewBox: "0 0 320 294",
+    role: "img",
+    "aria-label": `Active power gauge: ${formatPower(model.watts)} of ${formatPower(model.thresholdWatts)} threshold`,
+  });
+
+  const defs = createSvgEl("defs");
+  const bezelGrad = createSvgEl("linearGradient", { id: "gBezel", x1: "0", y1: "0", x2: "0", y2: "1" });
+  bezelGrad.append(
+    createSvgEl("stop", { offset: "0%", "stop-color": "#475569" }),
+    createSvgEl("stop", { offset: "50%", "stop-color": "#1e293b" }),
+    createSvgEl("stop", { offset: "100%", "stop-color": "#334155" }),
+  );
+  const dialGrad = createSvgEl("radialGradient", { id: "gDial", cx: "50%", cy: "45%", r: "56%" });
+  dialGrad.append(
+    createSvgEl("stop", { offset: "0%", "stop-color": "#1a2842" }),
+    createSvgEl("stop", { offset: "78%", "stop-color": "#0c1425" }),
+    createSvgEl("stop", { offset: "100%", "stop-color": "#050914" }),
+  );
+  defs.append(bezelGrad, dialGrad);
+  svg.appendChild(defs);
+
+  // Metallic bezel & dial face
+  svg.appendChild(createSvgEl("circle", { cx, cy, r: 146, fill: "url(#gBezel)", stroke: "#64748b", "stroke-width": 2 }));
+  svg.appendChild(createSvgEl("circle", { cx, cy, r: 136, fill: "url(#gDial)", stroke: "#0f172a", "stroke-width": 2 }));
+
+  // Background track
+  svg.appendChild(createSvgEl("path", {
+    d: describeArc(cx, cy, arcRadius, model.startAngle, model.endAngle),
+    fill: "none",
+    stroke: "#1e293b",
+    "stroke-width": 16,
+    "stroke-linecap": "round",
+  }));
+
+  // Green normal arc
+  svg.appendChild(createSvgEl("path", {
+    d: describeArc(cx, cy, arcRadius, model.startAngle, model.yellowStartAngle),
+    fill: "none",
+    stroke: "#22c55e",
+    "stroke-width": 13,
+    "stroke-linecap": "butt",
+    "data-zone": "normal",
+  }));
+
+  // Yellow warning margin arc (80%..100% of threshold)
+  svg.appendChild(createSvgEl("path", {
+    d: describeArc(cx, cy, arcRadius, model.yellowStartAngle, model.thresholdAngle),
+    fill: "none",
+    stroke: "#f59e0b",
+    "stroke-width": 13,
+    "stroke-linecap": "butt",
+    "data-zone": "warning",
+  }));
+
+  // Red alert zone arc (100%..maxScale)
+  svg.appendChild(createSvgEl("path", {
+    d: describeArc(cx, cy, arcRadius, model.thresholdAngle, model.endAngle),
+    fill: "none",
+    stroke: "#ef4444",
+    "stroke-width": 13,
+    "stroke-linecap": "butt",
+    "data-zone": "alert",
+  }));
+
+  // Graduated ticks and labels
+  const tickGroup = createSvgEl("g");
+  for (const tick of model.ticks) {
+    const outer = polarToCartesian(cx, cy, arcRadius - 10, tick.angle);
+    const inner = polarToCartesian(cx, cy, tick.major ? arcRadius - 22 : arcRadius - 16, tick.angle);
+    tickGroup.appendChild(createSvgEl("line", {
+      x1: outer.x.toFixed(1),
+      y1: outer.y.toFixed(1),
+      x2: inner.x.toFixed(1),
+      y2: inner.y.toFixed(1),
+      stroke: tick.major ? "#e2e8f0" : "#64748b",
+      "stroke-width": tick.major ? 2.2 : 1.2,
+      "stroke-linecap": "round",
+    }));
+    if (tick.major) {
+      const labelPos = polarToCartesian(cx, cy, arcRadius - 35, tick.angle);
+      tickGroup.appendChild(createSvgEl("text", {
+        x: labelPos.x.toFixed(1),
+        y: (labelPos.y + 4).toFixed(1),
+        fill: "#94a3b8",
+        "font-size": "10.5",
+        "font-weight": "600",
+        "text-anchor": "middle",
+      }, tick.label));
+    }
+  }
+  svg.appendChild(tickGroup);
+
+  // Red alert threshold setpoint triangle marker
+  const markerTip = polarToCartesian(cx, cy, arcRadius + 2, model.thresholdAngle);
+  const markerLeft = polarToCartesian(cx, cy, arcRadius + 16, model.thresholdAngle - 4.5);
+  const markerRight = polarToCartesian(cx, cy, arcRadius + 16, model.thresholdAngle + 4.5);
+  svg.appendChild(createSvgEl("polygon", {
+    points: `${markerTip.x.toFixed(1)},${markerTip.y.toFixed(1)} ${markerLeft.x.toFixed(1)},${markerLeft.y.toFixed(1)} ${markerRight.x.toFixed(1)},${markerRight.y.toFixed(1)}`,
+    fill: "#ef4444",
+    stroke: "#fee2e2",
+    "stroke-width": "0.8",
+    "data-setpoint": String(model.thresholdWatts),
+  }));
+
+  // Peak-hold secondary needle
+  if (model.peakAngle != null) {
+    const peakGroup = createSvgEl("g", {
+      transform: `rotate(${model.peakAngle.toFixed(2)} ${cx} ${cy})`,
+      "data-peak-needle": "true",
+    });
+    peakGroup.appendChild(createSvgEl("line", {
+      x1: cx,
+      y1: cy,
+      x2: cx,
+      y2: cy - (arcRadius - 8),
+      stroke: "#fb923c",
+      "stroke-width": 2,
+      "stroke-dasharray": "4 3",
+      opacity: "0.85",
+    }));
+    peakGroup.appendChild(createSvgEl("circle", {
+      cx,
+      cy: cy - (arcRadius - 8),
+      r: 3.5,
+      fill: "#fb923c",
+    }));
+    svg.appendChild(peakGroup);
+  }
+
+  // Primary animated pressure-gauge needle
+  const needleGroup = createSvgEl("g", {
+    class: "gauge-needle-group",
+    transform: `rotate(${model.needleAngle.toFixed(2)} ${cx} ${cy})`,
+    "data-needle-angle": model.needleAngle.toFixed(1),
+  });
+  needleGroup.appendChild(createSvgEl("polygon", {
+    points: `${cx - 4.5},${cy + 22} ${cx},${cy - (arcRadius - 12)} ${cx + 4.5},${cy + 22} ${cx},${cy + 30}`,
+    fill: "#f8fafc",
+  }));
+  needleGroup.appendChild(createSvgEl("polygon", {
+    points: `${cx},${cy - (arcRadius - 12)} ${cx + 4.5},${cy + 22} ${cx},${cy + 30}`,
+    fill: "#38bdf8",
+    opacity: "0.45",
+  }));
+  svg.appendChild(needleGroup);
+
+  // Center metallic hub
+  svg.appendChild(createSvgEl("circle", { cx, cy, r: 14, fill: "#334155", stroke: "#94a3b8", "stroke-width": 2.5 }));
+  svg.appendChild(createSvgEl("circle", { cx, cy, r: 5.5, fill: "#38bdf8" }));
+
+  // Digital LCD readout inset
+  svg.appendChild(createSvgEl("rect", {
+    x: 84,
+    y: 204,
+    width: 152,
+    height: 76,
+    rx: 10,
+    fill: "#070c17",
+    stroke: "#243451",
+    "stroke-width": 1.5,
+  }));
+
+  const zoneColorMap = {
+    normal: "#22c55e",
+    warning: "#f59e0b",
+    alert: "#ef4444",
+    unavailable: "#94a3b8",
+  };
+  const zoneTextMap = {
+    normal: "NORMAL",
+    warning: "PRE-ALARM",
+    alert: model.overRange ? "OVER RANGE" : "ALERT",
+    unavailable: "WAITING",
+  };
+  const zoneColor = zoneColorMap[model.zone] || "#94a3b8";
+
+  svg.appendChild(createSvgEl("text", {
+    x: cx,
+    y: 232,
+    fill: "#f8fafc",
+    "font-size": "21",
+    "font-weight": "700",
+    "text-anchor": "middle",
+  }, formatPower(model.watts)));
+
+  const pctText = model.percentOfThreshold == null
+    ? `Limit ${model.thresholdWatts} W`
+    : `${model.percentOfThreshold.toFixed(0)}% of ${model.thresholdWatts} W`;
+  svg.appendChild(createSvgEl("text", {
+    x: cx,
+    y: 250,
+    fill: "#94a3b8",
+    "font-size": "11",
+    "font-weight": "600",
+    "text-anchor": "middle",
+  }, pctText));
+
+  svg.appendChild(createSvgEl("text", {
+    x: cx,
+    y: 270,
+    fill: zoneColor,
+    "font-size": "11.5",
+    "font-weight": "700",
+    "letter-spacing": "0.08em",
+    "text-anchor": "middle",
+    class: model.overRange ? "gauge-over-range" : "",
+  }, zoneTextMap[model.zone]));
+
+  elements.powerGauge.replaceChildren(svg);
+  return model;
+}
+
+/**
+ * @brief Compute a zoomed `[from, to]` epoch window anchored at `anchorRatio` (REQ-127).
+ * @param {number} from Current start epoch seconds.
+ * @param {number} to Current end epoch seconds.
+ * @param {number} factor Zoom scale (`< 1` zooms in, `> 1` zooms out).
+ * @param {number} [anchorRatio] Anchor position in `[0, 1]` (default `0.5`).
+ * @param {number} [minSpan] Minimum allowed window width in seconds (default `60`).
+ * @return {{from: number, to: number}} Clamped zoomed bounds.
+ * @satisfies REQ-127
+ */
+function computeZoomWindow(from, to, factor, anchorRatio, minSpan) {
+  const safeMin = minSpan || MIN_ZOOM_SPAN_SECONDS;
+  const span = Math.max(safeMin, to - from);
+  const ratio = anchorRatio == null ? 0.5 : Math.max(0, Math.min(1, anchorRatio));
+  const nextSpan = Math.round(
+    Math.max(safeMin, Math.min(MAX_ZOOM_SPAN_SECONDS, span * factor)),
+  );
+  const anchor = from + span * ratio;
+  const nextFrom = Math.round(anchor - nextSpan * ratio);
+  return { from: nextFrom, to: nextFrom + nextSpan };
+}
+
+/**
+ * @brief Format an epoch timestamp for X-axis labels adapted to the window span.
+ * @param {number} epoch UTC epoch seconds.
+ * @param {number} spanSeconds Total chart span in seconds.
+ * @return {string} Compact label.
+ */
+function formatAxisTime(epoch, spanSeconds) {
+  const date = new Date(epoch * 1000);
+  const pad = (v) => String(v).padStart(2, "0");
+  if (spanSeconds <= 86400) {
+    return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  if (spanSeconds <= 14 * 86400) {
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:00`;
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/**
+ * @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-125, REQ-126).
+ * @param {object|null} historyData JSON payload returned by `GET /api/history`.
+ * @param {object} options `{ metric, scale, hiddenDevices, thresholdWatts }`.
+ * @return {object} Pure chart layout model for SVG rendering and unit testing.
+ * @satisfies REQ-125 REQ-126
+ */
+function computeChartModel(historyData, options) {
+  const opts = options || {};
+  const metric = opts.metric === "power" ? "power" : "energy";
+  const scale = opts.scale === "log" ? "log" : "linear";
+  const hidden =
+    opts.hiddenDevices && typeof opts.hiddenDevices.has === "function"
+      ? opts.hiddenDevices
+      : new Set();
+  const thresholdWatts = Number(opts.thresholdWatts) || DEFAULT_THRESHOLD_WATTS;
+
+  const width = 920;
+  const height = 286;
+  const padLeft = 64;
+  const padRight = 18;
+  const padTop = 18;
+  const padBottom = 38;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const rawDevices = historyData && Array.isArray(historyData.devices) ? historyData.devices : [];
+  const rawBuckets = historyData && Array.isArray(historyData.buckets) ? historyData.buckets : [];
+
+  const devices = rawDevices.map((dev, index) => ({
+    id: dev.id,
+    color: SERIES_PALETTE[index % SERIES_PALETTE.length],
+    hidden: hidden.has(dev.id),
+    totalEnergyWh: Number(dev.total_energy_wh) || 0,
+  }));
+  const visibleDevices = devices.filter((dev) => !dev.hidden);
+
+  let maxTotal = 0;
+  let visibleEnergyTotal = 0;
+  const bars = rawBuckets.map((bucket, idx) => {
+    const byDevice = bucket.by_device || {};
+    let total = 0;
+    const segments = [];
+    for (const dev of visibleDevices) {
+      const stats = byDevice[dev.id] || {};
+      const val = metric === "power"
+        ? Math.max(0, Number(stats.avg_power_w) || 0)
+        : Math.max(0, Number(stats.energy_wh) || 0);
+      if (val > 0) {
+        segments.push({
+          deviceId: dev.id,
+          color: dev.color,
+          value: val,
+          energyWh: Number(stats.energy_wh) || 0,
+          avgPowerW: Number(stats.avg_power_w) || 0,
+          peakPowerW: Number(stats.peak_power_w) || 0,
+          samples: Number(stats.samples) || 0,
+        });
+        total += val;
+      }
+      visibleEnergyTotal += Number(stats.energy_wh) || 0;
+    }
+    if (total > maxTotal) {
+      maxTotal = total;
+    }
+    return {
+      index: idx,
+      start: Number(bucket.start) || 0,
+      end: Number(bucket.end) || 0,
+      total,
+      segments,
+    };
+  });
+
+  let yMax = maxTotal > 0 ? maxTotal * 1.12 : (metric === "power" ? thresholdWatts : 100);
+  if (metric === "power" && thresholdWatts > yMax * 0.5 && thresholdWatts <= yMax * 1.6) {
+    yMax = Math.max(yMax, thresholdWatts * 1.1);
+  }
+  const mapValueToHeight = (val) => {
+    if (val <= 0 || yMax <= 0) {
+      return 0;
+    }
+    if (scale === "log") {
+      return (Math.log10(1 + val) / Math.log10(1 + yMax)) * plotH;
+    }
+    return Math.min(1, val / yMax) * plotH;
+  };
+
+  const count = Math.max(1, bars.length);
+  const slotW = plotW / count;
+  const barW = Math.max(2, Math.min(34, slotW * 0.76));
+  const barOffset = (slotW - barW) * 0.5;
+
+  const renderedBars = bars.map((bar, idx) => {
+    const totalH = mapValueToHeight(bar.total);
+    let cursorY = padTop + plotH;
+    const rects = bar.segments.map((seg) => {
+      const segH = bar.total > 0 ? (seg.value / bar.total) * totalH : 0;
+      cursorY -= segH;
+      return {
+        ...seg,
+        x: padLeft + idx * slotW + barOffset,
+        y: cursorY,
+        width: barW,
+        height: Math.max(0.5, segH),
+      };
+    });
+    return {
+      ...bar,
+      x: padLeft + idx * slotW,
+      slotW,
+      barX: padLeft + idx * slotW + barOffset,
+      barW,
+      totalH,
+      rects,
+    };
+  });
+
+  const yTicks = [];
+  const tickSteps = 4;
+  for (let i = 0; i <= tickSteps; i += 1) {
+    const ratio = i / tickSteps;
+    const value = scale === "log"
+      ? Math.pow(10, ratio * Math.log10(1 + yMax)) - 1
+      : ratio * yMax;
+    const y = padTop + plotH - ratio * plotH;
+    yTicks.push({
+      value,
+      y,
+      label: metric === "power"
+        ? (value >= 1000 ? `${(value / 1000).toFixed(1)}kW` : `${Math.round(value)}W`)
+        : (value >= 1000 ? `${(value / 1000).toFixed(1)}kWh` : `${Math.round(value)}Wh`),
+    });
+  }
+
+  const from = historyData ? Number(historyData.from) || 0 : 0;
+  const to = historyData ? Number(historyData.to) || 0 : 0;
+  const span = Math.max(60, to - from);
+  const xTicks = [];
+  const xTickCount = Math.min(6, Math.max(2, bars.length));
+  for (let i = 0; i < xTickCount; i += 1) {
+    const ratio = xTickCount > 1 ? i / (xTickCount - 1) : 0;
+    const epoch = Math.round(from + ratio * span);
+    xTicks.push({
+      x: padLeft + ratio * plotW,
+      label: formatAxisTime(epoch, span),
+    });
+  }
+
+  const thresholdLineY =
+    metric === "power" && thresholdWatts > 0 && thresholdWatts <= yMax
+      ? padTop + plotH - mapValueToHeight(thresholdWatts)
+      : null;
+
+  return {
+    width,
+    height,
+    padLeft,
+    padRight,
+    padTop,
+    padBottom,
+    plotW,
+    plotH,
+    metric,
+    scale,
+    yMax,
+    from,
+    to,
+    bucketSeconds: historyData ? Number(historyData.bucket_seconds) || 60 : 60,
+    visibleEnergyTotal,
+    devices,
+    bars: renderedBars,
+    yTicks,
+    xTicks,
+    thresholdLineY,
+    thresholdWatts,
+  };
+}
+
+/**
+ * @brief Format a bucket duration in seconds into a concise label.
+ * @param {number} seconds Duration in seconds.
+ * @return {string} Label such as `1m`, `15m`, `1h`, or `1d`.
+ */
+function formatBucketDuration(seconds) {
+  if (seconds >= 86400) {
+    return `${Math.round(seconds / 86400)}d`;
+  }
+  if (seconds >= 3600) {
+    return `${Math.round(seconds / 3600)}h`;
+  }
+  if (seconds >= 60) {
+    return `${Math.round(seconds / 60)}m`;
+  }
+  return `${seconds}s`;
+}
+
+/**
+ * @brief Format an epoch timestamp into an HTML `datetime-local` input string (`YYYY-MM-DDTHH:MM`).
+ * @param {number} epoch UTC epoch seconds.
+ * @return {string} Local datetime input string.
+ */
+function epochToLocalInput(epoch) {
+  const d = new Date(epoch * 1000);
+  const pad = (v) => String(v).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * @brief Render the detail inspector line for a selected or hovered chart bucket (REQ-127).
+ * @param {object} bar Rendered bar object from `computeChartModel`.
+ * @param {object} model Chart model.
+ */
+function renderHistoryDetail(bar, model) {
+  if (!elements.historyDetail) {
+    return;
+  }
+  if (!bar) {
+    elements.historyDetail.textContent =
+      "Select or hover a bar for per-meter breakdown, or drag across the plot to zoom into a detail window.";
+    return;
+  }
+  const startLabel = new Date(bar.start * 1000).toLocaleString();
+  const endLabel = new Date(bar.end * 1000).toLocaleTimeString();
+  const totalText = model.metric === "power" ? formatPower(bar.total) : formatEnergy(bar.total);
+  const parts = bar.segments.map((seg) => {
+    const valText = model.metric === "power" ? formatPower(seg.avgPowerW) : formatEnergy(seg.energyWh);
+    return `${seg.deviceId}: ${valText}`;
+  });
+  const textSpan = document.createElement("span");
+  textSpan.textContent = `${startLabel} – ${endLabel} · Total ${totalText}${parts.length ? ` (${parts.join(" | ")})` : " (no samples)"}`;
+
+  const nodes = [textSpan];
+  if (model.bucketSeconds > MIN_ZOOM_SPAN_SECONDS && bar.end > bar.start) {
+    const drillBtn = document.createElement("button");
+    drillBtn.type = "button";
+    drillBtn.className = "btn btn-ghost btn-sm";
+    drillBtn.textContent = "Zoom into bucket";
+    if (typeof drillBtn.addEventListener === "function") {
+      drillBtn.addEventListener("click", () => {
+        setHistoryWindow(bar.start, bar.end, false);
+      });
+    }
+    nodes.push(drillBtn);
+  }
+  elements.historyDetail.replaceChildren(...nodes);
+}
+
+/**
+ * @brief Render the interactive clickable per-meter legend below the chart (REQ-126).
+ * @param {object} model Chart model produced by `computeChartModel`.
+ */
+function renderHistoryLegend(model) {
+  if (!elements.historyLegend) {
+    return;
+  }
+  if (!model.devices.length) {
+    elements.historyLegend.replaceChildren();
+    return;
+  }
+  const items = model.devices.map((dev) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `legend-item${dev.hidden ? " hidden-series" : ""}`;
+    if (typeof btn.setAttribute === "function") {
+      btn.setAttribute("aria-pressed", String(!dev.hidden));
+    }
+    const swatch = document.createElement("span");
+    swatch.className = "legend-swatch";
+    if (swatch.style) {
+      swatch.style.backgroundColor = dev.color;
+    }
+    const label = document.createElement("span");
+    label.textContent = `${dev.id} (${formatEnergy(dev.totalEnergyWh)})`;
+    btn.append(swatch, label);
+    if (typeof btn.addEventListener === "function") {
+      btn.addEventListener("click", () => {
+        if (appState.history.hiddenDevices.has(dev.id)) {
+          appState.history.hiddenDevices.delete(dev.id);
+        } else {
+          appState.history.hiddenDevices.add(dev.id);
+        }
+        renderHistoryChart();
+      });
+    }
+    return btn;
+  });
+  elements.historyLegend.replaceChildren(...items);
+}
+
+/**
+ * @brief Render the stacked vertical bar chart SVG with brush drag zoom, wheel zoom, and bar inspection (REQ-125, REQ-126, REQ-127).
+ * @return {object|null} Computed chart model.
+ * @satisfies REQ-125 REQ-126 REQ-127
+ */
+function renderHistoryChart() {
+  if (!elements.historyChart) {
+    return null;
+  }
+  const data = appState.history.data;
+  if (!data) {
+    const empty = document.createElement("div");
+    empty.className = "chart-empty";
+    empty.textContent = appState.history.loading
+      ? "Loading consumption history…"
+      : "No historical data loaded yet.";
+    elements.historyChart.replaceChildren(empty);
+    return null;
+  }
+
+  const model = computeChartModel(data, {
+    metric: appState.history.metric,
+    scale: appState.history.scale,
+    hiddenDevices: appState.history.hiddenDevices,
+    thresholdWatts: appState.lastThresholdWatts,
+  });
+
+  if (elements.historySummary) {
+    const bucketLabel = formatBucketDuration(model.bucketSeconds);
+    const scaleLabel = model.scale === "log" ? "Log" : "Linear";
+    const metricLabel = model.metric === "power" ? "Power" : "Energy";
+    elements.historySummary.textContent =
+      `Total ${formatEnergy(model.visibleEnergyTotal)} · ${model.bars.length} buckets (${bucketLabel}) · ${metricLabel} / ${scaleLabel}`;
+  }
+
+  const svg = createSvgEl("svg", {
+    class: "chart-svg",
+    viewBox: `0 0 ${model.width} ${model.height}`,
+    role: "img",
+    "aria-label": `Historical stacked consumption bar chart (${model.metric}, ${model.scale} scale)`,
+  });
+
+  // Horizontal grid lines and Y-axis ticks
+  for (const tick of model.yTicks) {
+    svg.appendChild(createSvgEl("line", {
+      x1: model.padLeft,
+      y1: tick.y.toFixed(1),
+      x2: model.padLeft + model.plotW,
+      y2: tick.y.toFixed(1),
+      stroke: "#1e293b",
+      "stroke-width": 1,
+    }));
+    svg.appendChild(createSvgEl("text", {
+      x: model.padLeft - 8,
+      y: (tick.y + 4).toFixed(1),
+      fill: "#94a3b8",
+      "font-size": "10.5",
+      "text-anchor": "end",
+    }, tick.label));
+  }
+
+  // X-axis ticks
+  for (const tick of model.xTicks) {
+    svg.appendChild(createSvgEl("text", {
+      x: tick.x.toFixed(1),
+      y: model.height - 10,
+      fill: "#94a3b8",
+      "font-size": "10.5",
+      "text-anchor": "middle",
+    }, tick.label));
+  }
+
+  // Stacked bars
+  const barsGroup = createSvgEl("g", { "data-bars": String(model.bars.length) });
+  for (const bar of model.bars) {
+    const hit = createSvgEl("rect", {
+      x: bar.x.toFixed(1),
+      y: model.padTop,
+      width: Math.max(1, bar.slotW).toFixed(1),
+      height: model.plotH,
+      fill: appState.history.selectedBucketIndex === bar.index ? "rgba(56, 189, 248, 0.14)" : "transparent",
+    });
+    if (typeof hit.addEventListener === "function") {
+      hit.addEventListener("mouseenter", () => renderHistoryDetail(bar, model));
+      hit.addEventListener("click", () => {
+        appState.history.selectedBucketIndex = bar.index;
+        renderHistoryDetail(bar, model);
+      });
+    }
+    barsGroup.appendChild(hit);
+
+    for (const seg of bar.rects) {
+      const rect = createSvgEl("rect", {
+        x: seg.x.toFixed(1),
+        y: seg.y.toFixed(1),
+        width: seg.width.toFixed(1),
+        height: seg.height.toFixed(1),
+        rx: 1.5,
+        fill: seg.color,
+        "data-device-id": seg.deviceId,
+      });
+      if (typeof rect.addEventListener === "function") {
+        rect.addEventListener("mouseenter", () => renderHistoryDetail(bar, model));
+        rect.addEventListener("click", () => {
+          appState.history.selectedBucketIndex = bar.index;
+          renderHistoryDetail(bar, model);
+        });
+      }
+      barsGroup.appendChild(rect);
+    }
+  }
+  svg.appendChild(barsGroup);
+
+  // Alert threshold dashed line in Power mode
+  if (model.thresholdLineY != null) {
+    svg.appendChild(createSvgEl("line", {
+      x1: model.padLeft,
+      y1: model.thresholdLineY.toFixed(1),
+      x2: model.padLeft + model.plotW,
+      y2: model.thresholdLineY.toFixed(1),
+      stroke: "#ef4444",
+      "stroke-width": 1.6,
+      "stroke-dasharray": "6 4",
+      "data-threshold-line": String(model.thresholdWatts),
+    }));
+    svg.appendChild(createSvgEl("text", {
+      x: model.padLeft + model.plotW - 4,
+      y: Math.max(model.padTop + 12, model.thresholdLineY - 4).toFixed(1),
+      fill: "#f87171",
+      "font-size": "10",
+      "font-weight": "700",
+      "text-anchor": "end",
+    }, `Alert ${model.thresholdWatts} W`));
+  }
+
+  // Brush selection overlay rectangle
+  const brushRect = createSvgEl("rect", {
+    x: model.padLeft,
+    y: model.padTop,
+    width: 0,
+    height: model.plotH,
+    fill: "rgba(56, 189, 248, 0.24)",
+    stroke: "#38bdf8",
+    "stroke-width": 1.2,
+    visibility: "hidden",
+  });
+  svg.appendChild(brushRect);
+
+  // Attach interactive pointer/touch brush zoom & mouse wheel zoom (REQ-127)
+  if (typeof svg.addEventListener === "function") {
+    let dragStartX = null;
+    const clientToSvgX = (clientX) => {
+      if (typeof svg.getBoundingClientRect !== "function") {
+        return model.padLeft;
+      }
+      const box = svg.getBoundingClientRect();
+      if (!box || box.width <= 0) {
+        return model.padLeft;
+      }
+      return ((clientX - box.left) / box.width) * model.width;
+    };
+    const clampPlotX = (svgX) => Math.max(model.padLeft, Math.min(model.padLeft + model.plotW, svgX));
+
+    const beginDrag = (clientX) => {
+      dragStartX = clampPlotX(clientToSvgX(clientX));
+      brushRect.setAttribute("x", dragStartX.toFixed(1));
+      brushRect.setAttribute("width", "0");
+      brushRect.setAttribute("visibility", "visible");
+    };
+    const moveDrag = (clientX) => {
+      if (dragStartX == null) {
+        return;
+      }
+      const currentX = clampPlotX(clientToSvgX(clientX));
+      const left = Math.min(dragStartX, currentX);
+      const w = Math.abs(currentX - dragStartX);
+      brushRect.setAttribute("x", left.toFixed(1));
+      brushRect.setAttribute("width", w.toFixed(1));
+    };
+    const endDrag = (clientX) => {
+      if (dragStartX == null) {
+        return;
+      }
+      const endX = clampPlotX(clientToSvgX(clientX));
+      const startX = dragStartX;
+      dragStartX = null;
+      brushRect.setAttribute("visibility", "hidden");
+      if (Math.abs(endX - startX) < 10) {
+        return;
+      }
+      const r0 = (Math.min(startX, endX) - model.padLeft) / model.plotW;
+      const r1 = (Math.max(startX, endX) - model.padLeft) / model.plotW;
+      const span = Math.max(MIN_ZOOM_SPAN_SECONDS, model.to - model.from);
+      const nextFrom = Math.round(model.from + r0 * span);
+      const nextTo = Math.max(nextFrom + MIN_ZOOM_SPAN_SECONDS, Math.round(model.from + r1 * span));
+      setHistoryWindow(nextFrom, nextTo, false);
+    };
+
+    svg.addEventListener("mousedown", (event) => {
+      if (event.button === 0) {
+        beginDrag(event.clientX);
+      }
+    });
+    svg.addEventListener("mousemove", (event) => moveDrag(event.clientX));
+    svg.addEventListener("mouseup", (event) => endDrag(event.clientX));
+    svg.addEventListener("mouseleave", () => {
+      if (dragStartX != null) {
+        dragStartX = null;
+        brushRect.setAttribute("visibility", "hidden");
+      }
+    });
+    svg.addEventListener("touchstart", (event) => {
+      if (event.touches && event.touches.length === 1) {
+        beginDrag(event.touches[0].clientX);
+      }
+    }, { passive: true });
+    svg.addEventListener("touchmove", (event) => {
+      if (dragStartX != null && event.touches && event.touches.length === 1) {
+        moveDrag(event.touches[0].clientX);
+      }
+    }, { passive: true });
+    svg.addEventListener("touchend", (event) => {
+      if (dragStartX != null && event.changedTouches && event.changedTouches.length > 0) {
+        endDrag(event.changedTouches[0].clientX);
+      }
+    }, { passive: true });
+    svg.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const svgX = clampPlotX(clientToSvgX(event.clientX));
+      const ratio = (svgX - model.padLeft) / model.plotW;
+      const factor = event.deltaY < 0 ? 0.65 : 1.5;
+      const zoomed = computeZoomWindow(appState.history.from, appState.history.to, factor, ratio);
+      setHistoryWindow(zoomed.from, zoomed.to, false);
+    }, { passive: false });
+  }
+
+  elements.historyChart.replaceChildren(svg);
+  renderHistoryLegend(model);
+  if (appState.history.selectedBucketIndex != null && model.bars[appState.history.selectedBucketIndex]) {
+    renderHistoryDetail(model.bars[appState.history.selectedBucketIndex], model);
+  }
+  return model;
+}
+
+/**
+ * @brief Sync history control inputs and active button states with `appState.history`.
+ */
+function syncHistoryControls() {
+  if (elements.historyLiveBtn) {
+    elements.historyLiveBtn.className = `btn btn-live btn-sm${appState.history.live ? " active" : ""}`;
+  }
+  if (elements.metricEnergyBtn && elements.metricPowerBtn) {
+    elements.metricEnergyBtn.className = `seg-btn${appState.history.metric === "energy" ? " active" : ""}`;
+    elements.metricPowerBtn.className = `seg-btn${appState.history.metric === "power" ? " active" : ""}`;
+  }
+  if (elements.scaleLinearBtn && elements.scaleLogBtn) {
+    elements.scaleLinearBtn.className = `seg-btn${appState.history.scale === "linear" ? " active" : ""}`;
+    elements.scaleLogBtn.className = `seg-btn${appState.history.scale === "log" ? " active" : ""}`;
+  }
+  if (elements.historyFromInput) {
+    elements.historyFromInput.value = epochToLocalInput(appState.history.from);
+  }
+  if (elements.historyToInput) {
+    elements.historyToInput.value = epochToLocalInput(appState.history.to);
+  }
+  if (elements.historyPresets && elements.historyPresets.children) {
+    for (const btn of Array.from(elements.historyPresets.children)) {
+      const win = Number(btn.getAttribute && btn.getAttribute("data-window"));
+      const active = appState.history.live && win === appState.history.windowSeconds;
+      btn.className = `chip${active ? " active" : ""}`;
+    }
+  }
+}
+
+/**
+ * @brief Update the active history window and fetch higher-resolution buckets from `./api/history` (REQ-125, REQ-127).
+ * @param {number} from Start epoch seconds.
+ * @param {number} to End epoch seconds.
+ * @param {boolean} live Whether window tracks live time.
+ */
+function setHistoryWindow(from, to, live) {
+  const safeFrom = Math.floor(from);
+  const safeTo = Math.max(safeFrom + MIN_ZOOM_SPAN_SECONDS, Math.floor(to));
+  appState.history.from = safeFrom;
+  appState.history.to = safeTo;
+  appState.history.windowSeconds = safeTo - safeFrom;
+  appState.history.live = Boolean(live);
+  appState.history.selectedBucketIndex = null;
+  syncHistoryControls();
+  fetchHistory();
+}
+
+/**
+ * @brief Fetch bucketed historical consumption from `./api/history` with same-origin credentials (REQ-115, REQ-125).
+ * @return {Promise<object|null>} Parsed history document or `null` on failure.
+ */
+async function fetchHistory() {
+  if (appState.history.live) {
+    const now = Math.floor(Date.now() / 1000);
+    appState.history.to = now;
+    appState.history.from = now - appState.history.windowSeconds;
+    syncHistoryControls();
+  }
+  appState.history.loading = true;
+  const params = new URLSearchParams({
+    from: String(appState.history.from),
+    to: String(appState.history.to),
+  });
+  if (appState.history.bucket && appState.history.bucket !== "auto") {
+    params.set("bucket", appState.history.bucket);
+  }
+  try {
+    const response = await fetch(`${HISTORY_URL}?${params.toString()}`, {
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (response.status === 401 || response.status === 403) {
+      showAuthBanner(response.status);
+      return null;
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const data = await response.json();
+    appState.history.data = data;
+    appState.history.lastFetchedAt = Date.now();
+    appState.history.loading = false;
+    renderHistoryChart();
+    return data;
+  } catch (error) {
+    appState.history.loading = false;
+    if (elements.historySummary) {
+      elements.historySummary.textContent = `History unavailable: ${error.message}`;
+    }
+    return null;
+  }
+}
+
+/**
+ * @brief Display the reverse-proxy re-authentication prompt on HTTP 401/403 (REQ-120).
+ * @param {number} statusCode HTTP status code (`401` or `403`).
+ * @satisfies REQ-120
+ */
+function showAuthBanner(statusCode) {
+  if (elements.authBanner) {
+    elements.authBanner.hidden = false;
+  }
+  if (elements.authBannerText) {
+    elements.authBannerText.textContent =
+      `Proxy returned HTTP ${statusCode}. Reload to re-authenticate your session.`;
+  }
+}
+
+/**
+ * @brief Hide the reverse-proxy re-authentication banner once authenticated polls succeed.
+ */
+function hideAuthBanner() {
+  if (elements.authBanner) {
+    elements.authBanner.hidden = true;
+  }
+}
+
+/**
+ * @brief Convert a base64url VAPID public key string into a `Uint8Array` for `pushManager.subscribe`.
+ * @param {string} base64Url Base64url-encoded public key.
+ * @return {Uint8Array} Raw 65-byte key buffer.
+ */
+function urlBase64ToUint8Array(base64Url) {
+  const padded = base64Url.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (base64Url.length % 4)) % 4);
+  const raw = atob(padded);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) {
+    bytes[i] = raw.charCodeAt(i);
+  }
+  return bytes;
+}
+
+/**
+ * @brief Update the Web Push control buttons and status summary text (REQ-110, REQ-122, REQ-123).
+ * @param {string} [feedback] Optional transient status message.
+ * @param {boolean} [isError] When `true`, styles feedback as an error.
+ */
+function updatePushUi(feedback, isError) {
+  const profile = appState.deviceProfile || detectDeviceProfile();
+  const hasSw = typeof navigator !== "undefined" && "serviceWorker" in navigator;
+  const hasPush = typeof window !== "undefined" && "PushManager" in window;
+  const hasNotif = typeof Notification !== "undefined";
+  const subscribed = Boolean(appState.pushSubscription);
+
+  if (elements.pushStatusText) {
+    if (profile.os === "ios" && !profile.standalone) {
+      elements.pushStatusText.textContent =
+        "iPhone/iPad requires Add to Home Screen (PWA mode) for background Web Push.";
+    } else if (!hasSw || !hasPush || !hasNotif) {
+      elements.pushStatusText.textContent =
+        "Background Web Push requires HTTPS (via nginx) and a Push-capable browser.";
+    } else if (Notification.permission === "denied") {
+      elements.pushStatusText.textContent =
+        "Notifications are blocked in browser/OS settings.";
+    } else if (subscribed) {
+      elements.pushStatusText.textContent =
+        "Subscribed: this device will receive background alert notifications.";
+    } else {
+      elements.pushStatusText.textContent =
+        "Ready to enable background Web Push alerts on this device.";
+    }
+  }
+
+  if (elements.pushToggleBtn) {
+    elements.pushToggleBtn.textContent = subscribed ? "Disable Push" : "Enable Push";
+    elements.pushToggleBtn.disabled =
+      !hasSw || !hasPush || !hasNotif || (profile.os === "ios" && !profile.standalone);
+  }
+  if (elements.pushFeedback && feedback != null) {
+    elements.pushFeedback.textContent = feedback;
+    elements.pushFeedback.className = `push-feedback${isError ? " error" : ""}`;
+  }
+}
+
+/**
+ * @brief Register the relative-scope Service Worker and inspect existing push subscription (REQ-123).
+ * @return {Promise<void>} Resolves once SW state is inspected.
+ * @satisfies REQ-123
+ */
+async function initServiceWorkerAndPush() {
+  updatePushUi();
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return;
+  }
+  try {
+    const registration = await navigator.serviceWorker.register(SW_URL, { scope: "./" });
+    appState.swRegistration = registration;
+    if (registration.pushManager && typeof registration.pushManager.getSubscription === "function") {
+      appState.pushSubscription = await registration.pushManager.getSubscription();
+    }
+    updatePushUi();
+  } catch (error) {
+    updatePushUi(`Service Worker registration skipped: ${error.message}`, false);
+  }
+}
+
+/**
+ * @brief Subscribe or unsubscribe this browser/iOS PWA from background Web Push alerts (REQ-117, REQ-123).
+ * @return {Promise<void>} Resolves when subscription state is synchronized with the server.
+ */
+async function toggleWebPushSubscription() {
+  if (!appState.swRegistration || !appState.swRegistration.pushManager) {
+    updatePushUi("Service Worker push manager unavailable.", true);
+    return;
+  }
+  try {
+    if (appState.pushSubscription) {
+      const endpoint = appState.pushSubscription.endpoint;
+      await appState.pushSubscription.unsubscribe();
+      await fetch(PUSH_UNSUBSCRIBE_URL, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ endpoint }),
+      });
+      appState.pushSubscription = null;
+      updatePushUi("Background push notifications disabled for this device.", false);
+      return;
+    }
+
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") {
+      updatePushUi("Notification permission was not granted.", true);
+      return;
+    }
+    const keyResp = await fetch(PUSH_VAPID_URL, {
+      cache: "no-store",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    if (keyResp.status === 401 || keyResp.status === 403) {
+      showAuthBanner(keyResp.status);
+      return;
+    }
+    if (!keyResp.ok) {
+      throw new Error(`VAPID key HTTP ${keyResp.status}`);
+    }
+    const keyDoc = await keyResp.json();
+    const applicationServerKey = urlBase64ToUint8Array(keyDoc.public_key);
+    const subscription = await appState.swRegistration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey,
+    });
+    const profile = appState.deviceProfile || detectDeviceProfile();
+    const payload = {
+      ...subscription.toJSON(),
+      device: `${profile.os}/${profile.deviceType}`,
+    };
+    const subResp = await fetch(PUSH_SUBSCRIBE_URL, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!subResp.ok) {
+      const errBody = await subResp.json().catch(() => ({}));
+      throw new Error(errBody.error || `HTTP ${subResp.status}`);
+    }
+    appState.pushSubscription = subscription;
+    updatePushUi("Background push alerts enabled for this device.", false);
+  } catch (error) {
+    updatePushUi(`Push setup failed: ${error.message}`, true);
+  }
+}
+
+/**
+ * @brief Trigger a live server-side Web Push test notification via `POST ./api/push/test` (REQ-117).
+ * @return {Promise<void>} Resolves once server dispatch report returns.
+ */
+async function sendTestWebPush() {
+  try {
+    const body = appState.pushSubscription
+      ? JSON.stringify({ endpoint: appState.pushSubscription.endpoint })
+      : "{}";
+    const response = await fetch(PUSH_TEST_URL, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body,
+    });
+    if (response.status === 401 || response.status === 403) {
+      showAuthBanner(response.status);
+      return;
+    }
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const report = await response.json();
+    if (report.sent > 0) {
+      updatePushUi(`Test alert sent to ${report.sent} subscribed device(s).`, false);
+    } else if (report.subscription_count === 0) {
+      updatePushUi("No push devices subscribed yet. Enable Push first.", true);
+    } else {
+      updatePushUi(`Test delivery failed: ${report.error || "unknown error"}`, true);
+    }
+  } catch (error) {
+    updatePushUi(`Test alert error: ${error.message}`, true);
+  }
+}
+
+/**
+ * @brief Emit a deduplicated foreground browser notification on alert edge transitions when no push subscription is active.
+ * @param {object|null} alerting Current alerting snapshot.
+ */
+function maybeNotifyForeground(alerting) {
+  if (!alerting || !alerting.state) {
+    return;
+  }
+  const previous = appState.lastAlertState;
+  appState.lastAlertState = alerting.state;
+  if (!previous || previous === alerting.state || appState.pushSubscription) {
+    return;
+  }
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") {
+    return;
+  }
+  if (alerting.state === "armed" || (previous === "armed" && alerting.state === "normal")) {
+    const title = alerting.state === "armed" ? "Power Alert ARMED" : "Power Alert Recovered";
+    const body = `Current load: ${formatPower(alerting.power_watts)} (threshold ${alerting.threshold_watts} W)`;
+    try {
+      new Notification(title, { body, tag: "eastronsdm-alert" });
+    } catch {
+      // Some mobile browsers only allow notifications via ServiceWorkerRegistration.showNotification.
+    }
+  }
+}
+
 /**
  * @brief Update the top-level connection status badge.
  * @param {string} text Status description.
  * @param {boolean} online True when the latest poll succeeded.
  */
 function setConnection(text, online) {
+  if (!elements.connection) {
+    return;
+  }
   elements.connection.textContent = text;
   elements.connection.className = `badge ${online ? "online" : "offline"}`;
 }
@@ -68,9 +1623,12 @@ function formatUptime(seconds) {
 
 /**
  * @brief Render the application metadata and redacted effective configuration.
- * @param {object} application Application record from `/api/status`.
+ * @param {object} application Application record from `./api/status`.
  */
 function renderApplication(application) {
+  if (!elements.application || !application) {
+    return;
+  }
   const rows = [
     ["Name", application.name],
     ["Version", application.version],
@@ -94,11 +1652,15 @@ function renderApplication(application) {
 }
 
 /**
- * @brief Render only cached measurements; null is unavailable and zero is a reading.
+ * @brief Render only cached measurements; null is unavailable and zero is a reading (REQ-096, REQ-097).
  * @param {object|null} view REST snapshot containing devices, totals and unit labels.
+ * @satisfies REQ-096 REQ-097
  */
 function renderMeters(view) {
   const panel = document.getElementById("meters");
+  if (!panel) {
+    return;
+  }
   if (!view || !view.devices.length) {
     panel.textContent = view ? "No meters configured." : "Waiting for meter data…";
     return;
@@ -147,17 +1709,30 @@ function alertStateLabel(state) {
 }
 
 /**
- * @brief Render configured alerting settings, live state, intermediate hysteresis progress, Pushover status, and RS-485 physical alarm state (REQ-110).
+ * @brief Render configured alerting settings, live state, hysteresis progress, Pushover, RS-485 physical alarm, and redacted Web Push status (REQ-110).
  * @param {object|null|undefined} alerting REST snapshot from `application.alerting`.
+ * @satisfies REQ-110
  */
 function renderAlerting(alerting) {
   const panel = elements.alerting;
+  if (!panel) {
+    return;
+  }
   if (!alerting) {
     panel.textContent = "Waiting for alerting status…";
     return;
   }
-  const nodes = [];
+  if (elements.headerAlertBadge) {
+    elements.headerAlertBadge.className = `badge alert-${alerting.state}`;
+    elements.headerAlertBadge.textContent = alertStateLabel(alerting.state);
+  }
+  const webPush = alerting.web_push || {};
+  if (elements.pushSubscriberCount) {
+    const count = Number(webPush.subscription_count) || 0;
+    elements.pushSubscriberCount.textContent = `${count} push device${count === 1 ? "" : "s"}`;
+  }
 
+  const nodes = [];
   const header = document.createElement("div");
   header.className = "alert-header";
   const badge = document.createElement("span");
@@ -212,6 +1787,14 @@ function renderAlerting(alerting) {
     physicalText += ` — error: ${physical.last_error}`;
   }
 
+  let webPushText = `${Number(webPush.subscription_count) || 0} subscriber(s)`;
+  if (webPush.last_outcome && webPush.last_sent_at) {
+    webPushText += ` — ${webPush.last_outcome} at ${webPush.last_sent_at}`;
+  }
+  if (webPush.last_error) {
+    webPushText += ` — error: ${webPush.last_error}`;
+  }
+
   const rows = [
     ["Power / Threshold", powerText],
     ["Check interval", `${alerting.check_seconds} s`],
@@ -220,6 +1803,7 @@ function renderAlerting(alerting) {
     ["Last evaluation (UTC)", alerting.last_check_at || "—"],
     ["Pushover", pushoverText],
     ["Physical RS-485 alarm", physicalText],
+    ["Web Push (PWA)", webPushText],
   ];
   const list = document.createElement("dl");
   for (const [term, value] of rows) {
@@ -235,9 +1819,12 @@ function renderAlerting(alerting) {
 
 /**
  * @brief Render the service thread registry table.
- * @param {Array<object>} threads Slot status records from `/api/status`.
+ * @param {Array<object>} threads Slot status records from `./api/status`.
  */
 function renderThreads(threads) {
+  if (!elements.threads) {
+    return;
+  }
   const rows = (threads || []).map((thread) => {
     const tr = document.createElement("tr");
     const cells = [
@@ -266,9 +1853,12 @@ function renderThreads(threads) {
 
 /**
  * @brief Render CPU, load average, and memory utilization gauges.
- * @param {object|null} system System metrics snapshot from `/api/status`.
+ * @param {object|null} system System metrics snapshot from `./api/status`.
  */
 function renderSystem(system) {
+  if (!elements.systemError) {
+    return;
+  }
   if (!system || !system.cpu) {
     elements.systemError.textContent = "system metrics unavailable";
     return;
@@ -291,6 +1881,9 @@ function renderSystem(system) {
  * @param {number} epoch Epoch seconds from REST or 0 for local wall clock.
  */
 function renderClock(epoch) {
+  if (!elements.clock) {
+    return;
+  }
   const now = epoch ? new Date(epoch * 1000) : new Date();
   const pad = (value) => String(value).padStart(2, "0");
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -298,29 +1891,56 @@ function renderClock(epoch) {
   elements.clock.innerHTML = "";
   elements.clock.append(document.createTextNode(`${date} ${time}`));
   const small = document.createElement("small");
-  small.textContent = `UTC ${now.toISOString().slice(11, 19)} (sampled ${systemSampledAt || "-"})`;
+  small.textContent = `UTC ${now.toISOString().slice(11, 19)} (sampled ${appState.systemSampledAt || "-"})`;
   elements.clock.appendChild(small);
 }
 
-let systemSampledAt = "";
-
 /**
- * @brief Fetch the cached status JSON document from the REST endpoint.
- * @return {Promise<object>} Parsed `/api/status` document.
+ * @brief Fetch the cached status JSON document from `./api/status` with same-origin credentials (REQ-069, REQ-077, REQ-120).
+ * @return {Promise<object>} Parsed status document.
+ * @satisfies REQ-069 REQ-077 REQ-120
  */
 async function fetchStatus() {
   const response = await fetch(STATUS_URL, {
     cache: "no-store",
+    credentials: "same-origin",
     headers: { Accept: "application/json" },
   });
+  if (response.status === 401 || response.status === 403) {
+    showAuthBanner(response.status);
+    throw new Error(`auth required (HTTP ${response.status})`);
+  }
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
   }
+  hideAuthBanner();
   return response.json();
 }
 
 /**
- * @brief Execute one status poll cycle and refresh all dashboard panels.
+ * @brief Extract live combined active power in Watts from status payload.
+ * @param {object} application Application object from `/api/status`.
+ * @return {number|null} Active power in Watts or `null`.
+ */
+function resolveLivePowerWatts(application) {
+  if (application && application.meters && application.meters.totals) {
+    const val = application.meters.totals["Active power"];
+    if (val != null && Number.isFinite(Number(val))) {
+      return Number(val);
+    }
+  }
+  if (application && application.alerting && application.alerting.power_watts != null) {
+    const val = Number(application.alerting.power_watts);
+    if (Number.isFinite(val)) {
+      return val;
+    }
+  }
+  return null;
+}
+
+/**
+ * @brief Execute one status poll cycle and refresh all dashboard panels (REQ-077).
+ * @satisfies REQ-077
  */
 async function poll() {
   try {
@@ -329,14 +1949,221 @@ async function poll() {
     renderApplication(status.application);
     renderMeters(status.application.meters);
     renderAlerting(status.application.alerting);
+    maybeNotifyForeground(status.application.alerting);
+
+    const liveWatts = resolveLivePowerWatts(status.application);
+    const threshold =
+      status.application &&
+      status.application.alerting &&
+      status.application.alerting.threshold_watts
+        ? Number(status.application.alerting.threshold_watts)
+        : DEFAULT_THRESHOLD_WATTS;
+    appState.lastPowerWatts = liveWatts;
+    appState.lastThresholdWatts = threshold;
+    appState.lastAlerting = status.application.alerting;
+    renderPowerGauge(liveWatts, threshold, status.application.alerting);
+
     renderThreads(status.threads);
-    systemSampledAt = status.system && status.system.sampled_at ? status.system.sampled_at : "";
+    appState.systemSampledAt = status.system && status.system.sampled_at ? status.system.sampled_at : "";
     renderSystem(status.system);
     renderClock(status.time.epoch);
+
+    if (
+      appState.history.live &&
+      (!appState.history.lastFetchedAt || Date.now() - appState.history.lastFetchedAt >= HISTORY_REFRESH_MS)
+    ) {
+      fetchHistory();
+    }
   } catch (error) {
     setConnection(`offline: ${error.message}`, false);
   }
 }
+
+/**
+ * @brief Switch active mobile bottom tab (`dashboard`, `history`, `meters`, `system`).
+ * @param {string} tab Target tab identifier.
+ */
+function setActiveTab(tab) {
+  appState.activeTab = tab;
+  if (elements.dashboard && typeof elements.dashboard.setAttribute === "function") {
+    elements.dashboard.setAttribute("data-active-tab", tab);
+  }
+  if (elements.mobileNav && elements.mobileNav.children) {
+    for (const btn of Array.from(elements.mobileNav.children)) {
+      const target = btn.getAttribute && btn.getAttribute("data-tab");
+      btn.className = `nav-tab${target === tab ? " active" : ""}`;
+    }
+  }
+}
+
+/**
+ * @brief Wire all interactive UI event listeners cleanly (idempotent on startup).
+ */
+function bindControls() {
+  const on = (el, eventName, handler) => {
+    if (el && typeof el.addEventListener === "function") {
+      el.addEventListener(eventName, handler);
+    }
+  };
+
+  on(elements.authReloadBtn, "click", () => {
+    if (window.location && typeof window.location.reload === "function") {
+      window.location.reload();
+    }
+  });
+
+  on(elements.iosInstallDismiss, "click", () => {
+    if (elements.iosInstallBanner) {
+      elements.iosInstallBanner.hidden = true;
+    }
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(IOS_DISMISS_STORAGE_KEY, "1");
+      }
+    } catch {
+      // Ignore storage quota / privacy mode errors.
+    }
+  });
+
+  on(elements.gaugeResetPeak, "click", () => {
+    appState.peakPowerWatts = appState.lastPowerWatts != null ? appState.lastPowerWatts : 0;
+    renderPowerGauge(appState.lastPowerWatts, appState.lastThresholdWatts, appState.lastAlerting);
+  });
+
+  on(elements.pushToggleBtn, "click", () => {
+    toggleWebPushSubscription();
+  });
+
+  on(elements.pushTestBtn, "click", () => {
+    sendTestWebPush();
+  });
+
+  if (elements.historyPresets && elements.historyPresets.children) {
+    for (const btn of Array.from(elements.historyPresets.children)) {
+      on(btn, "click", () => {
+        const span = Number(btn.getAttribute("data-window")) || 86400;
+        const now = Math.floor(Date.now() / 1000);
+        setHistoryWindow(now - span, now, true);
+      });
+    }
+  }
+
+  on(elements.historyPanPrev, "click", () => {
+    const shift = Math.max(MIN_ZOOM_SPAN_SECONDS, Math.round((appState.history.to - appState.history.from) * 0.5));
+    setHistoryWindow(appState.history.from - shift, appState.history.to - shift, false);
+  });
+
+  on(elements.historyPanNext, "click", () => {
+    const shift = Math.max(MIN_ZOOM_SPAN_SECONDS, Math.round((appState.history.to - appState.history.from) * 0.5));
+    const now = Math.floor(Date.now() / 1000);
+    const nextTo = Math.min(now, appState.history.to + shift);
+    const span = appState.history.to - appState.history.from;
+    setHistoryWindow(nextTo - span, nextTo, nextTo >= now - 5);
+  });
+
+  on(elements.historyLiveBtn, "click", () => {
+    const now = Math.floor(Date.now() / 1000);
+    setHistoryWindow(now - appState.history.windowSeconds, now, true);
+  });
+
+  on(elements.metricEnergyBtn, "click", () => {
+    appState.history.metric = "energy";
+    syncHistoryControls();
+    renderHistoryChart();
+  });
+
+  on(elements.metricPowerBtn, "click", () => {
+    appState.history.metric = "power";
+    syncHistoryControls();
+    renderHistoryChart();
+  });
+
+  on(elements.scaleLinearBtn, "click", () => {
+    appState.history.scale = "linear";
+    syncHistoryControls();
+    renderHistoryChart();
+  });
+
+  on(elements.scaleLogBtn, "click", () => {
+    appState.history.scale = "log";
+    syncHistoryControls();
+    renderHistoryChart();
+  });
+
+  on(elements.historyBucket, "change", () => {
+    appState.history.bucket = elements.historyBucket.value || "auto";
+    fetchHistory();
+  });
+
+  on(elements.zoomInBtn, "click", () => {
+    const zoomed = computeZoomWindow(appState.history.from, appState.history.to, 0.5, 0.5);
+    setHistoryWindow(zoomed.from, zoomed.to, false);
+  });
+
+  on(elements.zoomOutBtn, "click", () => {
+    const zoomed = computeZoomWindow(appState.history.from, appState.history.to, 2.0, 0.5);
+    setHistoryWindow(zoomed.from, zoomed.to, false);
+  });
+
+  on(elements.zoomResetBtn, "click", () => {
+    appState.history.bucket = "auto";
+    if (elements.historyBucket) {
+      elements.historyBucket.value = "auto";
+    }
+    const now = Math.floor(Date.now() / 1000);
+    setHistoryWindow(now - 86400, now, true);
+  });
+
+  on(elements.historyApplyRangeBtn, "click", () => {
+    const rawFrom = elements.historyFromInput ? elements.historyFromInput.value : "";
+    const rawTo = elements.historyToInput ? elements.historyToInput.value : "";
+    const parsedFrom = rawFrom ? Math.floor(new Date(rawFrom).getTime() / 1000) : NaN;
+    const parsedTo = rawTo ? Math.floor(new Date(rawTo).getTime() / 1000) : NaN;
+    if (Number.isFinite(parsedFrom) && Number.isFinite(parsedTo) && parsedTo > parsedFrom) {
+      setHistoryWindow(parsedFrom, parsedTo, false);
+    }
+  });
+
+  if (elements.mobileNav && elements.mobileNav.children) {
+    for (const btn of Array.from(elements.mobileNav.children)) {
+      on(btn, "click", () => {
+        const tab = btn.getAttribute("data-tab") || "dashboard";
+        setActiveTab(tab);
+      });
+    }
+  }
+
+  const refreshProfile = () => {
+    applyDeviceProfile(detectDeviceProfile());
+    updatePushUi();
+  };
+  on(window, "resize", refreshProfile);
+  on(window, "orientationchange", refreshProfile);
+}
+
+// Expose pure helpers on window for deterministic unit tests and inspection.
+window.EastronSDMMonitor = {
+  detectDeviceProfile,
+  applyDeviceProfile,
+  computeGaugeModel,
+  computeChartModel,
+  computeZoomWindow,
+  urlBase64ToUint8Array,
+  renderPowerGauge,
+  renderHistoryChart,
+  setHistoryWindow,
+  setActiveTab,
+  fetchHistory,
+  toggleWebPushSubscription,
+  sendTestWebPush,
+  appState,
+};
+
+applyDeviceProfile(detectDeviceProfile());
+syncHistoryControls();
+bindControls();
+renderPowerGauge(null, DEFAULT_THRESHOLD_WATTS, null);
+initServiceWorkerAndPush();
 
 poll();
 setInterval(poll, POLL_INTERVAL_MS);

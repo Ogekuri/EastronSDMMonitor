@@ -21,8 +21,24 @@
 const BROWSER_GLOBALS = Object.freeze({
   window: "readonly",
   document: "readonly",
+  navigator: "readonly",
   fetch: "readonly",
   setInterval: "readonly",
+  localStorage: "readonly",
+  URLSearchParams: "readonly",
+  Notification: "readonly",
+  atob: "readonly",
+});
+
+/**
+ * @brief Service Worker globals referenced by `src/eastronsdmmonitor/service/web/sw.js` (DES-125).
+ */
+const SERVICE_WORKER_GLOBALS = Object.freeze({
+  self: "readonly",
+  caches: "readonly",
+  fetch: "readonly",
+  URL: "readonly",
+  atob: "readonly",
 });
 
 /**
@@ -34,6 +50,9 @@ const NODE_TEST_GLOBALS = Object.freeze({
   require: "readonly",
   __dirname: "readonly",
   setImmediate: "readonly",
+  Buffer: "readonly",
+  URLSearchParams: "readonly",
+  atob: "readonly",
 });
 
 /**
@@ -128,7 +147,18 @@ export default [
   {
     name: "eastronsdmmonitor/status-application",
     files: ["src/**/*.js"],
+    ignores: ["src/**/sw.js"],
     languageOptions: SCRIPT_LANGUAGE,
+    rules: { ...RECOMMENDED_RULES },
+  },
+  {
+    name: "eastronsdmmonitor/service-worker",
+    files: ["src/**/sw.js"],
+    languageOptions: {
+      ecmaVersion: "latest",
+      sourceType: "script",
+      globals: SERVICE_WORKER_GLOBALS,
+    },
     rules: { ...RECOMMENDED_RULES },
   },
   {

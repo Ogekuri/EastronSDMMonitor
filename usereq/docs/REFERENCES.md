@@ -28,8 +28,10 @@
     │   │   ├── syslog.rs
     │   │   ├── system_metrics.rs
     │   │   ├── web
-    │   │   │   └── app.js
-    │   │   └── web_app.rs
+    │   │   │   ├── app.js
+    │   │   │   └── sw.js
+    │   │   ├── web_app.rs
+    │   │   └── web_push.rs
     │   └── version_check.rs
     ├── lib.rs
     ├── main.rs
@@ -75,12 +77,12 @@ use serde_json::{Map, Value};
 - @brief ANSI SGR prefix wrapping the new-version availability notification (REQ-012).
 - @brief ANSI SGR prefix wrapping the error notification (REQ-014).
 
-### fn `pub fn color_config() -> &'static Value` (L46-51)
+### fn `pub fn color_config() -> &'static Value` (L46-50)
 
 - const `static CONFIG: OnceLock<Value> = OnceLock::new();` `priv` (L47)
-### fn `pub fn palette() -> &'static Map<String, Value>` (L60-64)
+### fn `pub fn palette() -> &'static Map<String, Value>` (L60-73)
 
-### fn `pub fn notification_colors() -> NotificationColors` (L73-87)
+### fn `pub fn notification_colors() -> NotificationColors` (L73-82)
 - @brief Resolve the hardcoded ANSI prefixes for notifications.
 - @details Selects `palette` entries through the `notifications`
 assignment of the embedded JSON document (REQ-041); hardcoded
@@ -94,10 +96,10 @@ values need no I/O and cannot fail (REQ-026). Complexity: O(1).
 |---|---|---|---|---|
 |`COLOR_CONFIG_JSON`|const|pub|25||
 |`NotificationColors`|struct|pub|32-37|pub struct NotificationColors|
-|`color_config`|fn|pub|46-51|pub fn color_config() -> &'static Value|
+|`color_config`|fn|pub|46-50|pub fn color_config() -> &'static Value|
 |`CONFIG`|const|priv|47||
-|`palette`|fn|pub|60-64|pub fn palette() -> &'static Map<String, Value>|
-|`notification_colors`|fn|pub|73-87|pub fn notification_colors() -> NotificationColors|
+|`palette`|fn|pub|60-73|pub fn palette() -> &'static Map<String, Value>|
+|`notification_colors`|fn|pub|73-82|pub fn notification_colors() -> NotificationColors|
 
 
 ---
@@ -166,15 +168,16 @@ use super::management::PROGRAM_NAME;
 - @brief Canonical CLI path token of the section.
 - @brief Concise English description rendered in `--print` and `--info`.
 
-### impl `impl SectionSpec` `priv` (L159-169)
+### impl `impl SectionSpec` `priv` (L159-168)
 - @brief Look up a parameter descriptor by canonical token.
 - @details Case-sensitive comparison (REQ-022). Complexity: O(number of parameters).
 - @param token Exact parameter path token.
-- fn `pub fn param(&self, token: &str) -> Option<&'static ParamSpec>` (L164-168)
-  - @brief Look up a parameter descriptor by canonical token.
-  - @details Case-sensitive comparison (REQ-022). Complexity: O(number of parameters).
-  - @param token Exact parameter path token.
-  - @return Matching descriptor, or `None` when absent.
+
+### fn `pub fn param(&self, token: &str) -> Option<&'static ParamSpec>` (L164-172)
+- @brief Look up a parameter descriptor by canonical token.
+- @details Case-sensitive comparison (REQ-022). Complexity: O(number of parameters).
+- @param token Exact parameter path token.
+- @return Matching descriptor, or `None` when absent.
 
 - const `pub const DISABLE_VERSION_CHECK_PARAM: ParamSpec = ParamSpec {` (L172)
 - @brief Schema descriptor of the automatic-check suppression parameter (REQ-042).
@@ -250,11 +253,11 @@ Complexity: O(configuration size).
 - @brief Diagnostic logging settings controlling lightweight syslog debug output.
 - @satisfies REQ-111 REQ-112
 - const `pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION, CAPTURE, ALERTING, LOGGING];` (L464)
-### fn `pub fn schema() -> &'static [SectionSpec]` (L468-470)
+### fn `pub fn schema() -> &'static [SectionSpec]` (L468-490)
 - @brief Access the canonical configuration schema.
 - @return Ordered slice of section descriptors.
 
-### fn `pub fn section(token: &str) -> Option<&'static SectionSpec>` (L481-483)
+### fn `pub fn section(token: &str) -> Option<&'static SectionSpec>` (L481-490)
 - @brief Look up one schema section descriptor by canonical token.
 - @details Public schema access point (DES-058): cross-module consumers
 (renderers, documentation builders) resolve sections through
@@ -277,14 +280,15 @@ O(number of sections).
   - @param message Diagnostic message (English, single line).
   - @return Error value carrying `message`.
 
-### impl `impl fmt::Display for ConfigError` `priv` (L506-513)
+### impl `impl fmt::Display for ConfigError` `priv` (L506-512)
 - @brief Render the diagnostic message.
 - @param f Output formatter.
 - @return `fmt::Result` of the formatter.
-- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L510-512)
-  - @brief Render the diagnostic message.
-  - @param f Output formatter.
-  - @return `fmt::Result` of the formatter.
+
+### fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L510-515)
+- @brief Render the diagnostic message.
+- @param f Output formatter.
+- @return `fmt::Result` of the formatter.
 
 - impl `impl std::error::Error for ConfigError {}` `priv` (L515)
 ### fn `pub fn config_path(home: &Path) -> PathBuf` (L524-529)
@@ -330,7 +334,7 @@ O(value size).
 - @param value JSON value to serialize.
 - @param text Output accumulator, mutated in place.
 
-### fn `pub fn json_type_name(value: &Value) -> &'static str` (L660-669)
+### fn `pub fn json_type_name(value: &Value) -> &'static str` (L660-668)
 - @brief Name the JSON type of one value for diagnostics.
 - @param value JSON value to name.
 - @return One of `object`, `array`, `string`, `number`, `boolean`, `null`.
@@ -398,7 +402,7 @@ return `None` (no mode preservation).
 - @return `Ok(())` after applying the mode.
 - @exception io::Error When the mode cannot be applied.
 
-### fn `fn commit_temporary(` `priv` (L841-854)
+### fn `fn commit_temporary(mut temporary: File, temporary_path: &Path, target: &Path, text: &str, prior_mode: Option<u32>,) -> io::Result<()>` `priv` (L841-854)
 - @brief Write, fsync, and atomically move the temporary file onto the target.
 - @details Sequence of the atomic replace (DES-014): write all bytes,
 flush, fsync, close, apply the prior permission bits, then
@@ -520,15 +524,16 @@ the enabling enum token; `false` otherwise.
 - @brief Whole-section path `Section`.
 - @brief Parameter path `Section:Parameter`.
 
-### impl `impl ConfigPath` `priv` (L1095-1115)
+### impl `impl ConfigPath` `priv` (L1095-1103)
 - @brief Access the owning section descriptor.
 - @return Section descriptor of the resolved path.
-- const `pub const fn section(&self) -> &'static SectionSpec` (L1098)
+- fn `pub const fn section(&self) -> &'static SectionSpec` (L1098-1102)
   - @brief Access the owning section descriptor.
   - @return Section descriptor of the resolved path.
-- fn `pub fn canonical_path(&self) -> String` (L1107-1114)
-  - @brief Render the canonical path text.
-  - @return `Section` or `Section:Parameter`.
+
+### fn `pub fn canonical_path(&self) -> String` (L1107-1114)
+- @brief Render the canonical path text.
+- @return `Section` or `Section:Parameter`.
 
 ### fn `fn valid_sections() -> String` `priv` (L1119-1126)
 - @brief Render the comma-separated list of valid section tokens.
@@ -548,7 +553,7 @@ parameter tokens, and excessive depth; messages list valid
 alternatives.
 - @satisfies REQ-022 REQ-023
 
-### fn `pub fn get_value<'a>(payload: &'a Value, path: &ConfigPath) -> &'a Value` (L1190-1196)
+### fn `pub fn get_value<'a>(payload: &'a Value, path: &ConfigPath) -> &'a Value` (L1190-1195)
 - @brief Extract the JSON value stored at a resolved path.
 - @details Depth 1 yields the section object; depth 2 yields the
 parameter value; the caller serializes it with `json_document`.
@@ -613,7 +618,7 @@ Complexity: O(payload size).
 - @exception ConfigError On path resolution or validation failure.
 - @satisfies REQ-018 REQ-023 REQ-049 REQ-051 DES-101
 
-### fn `pub fn operand_values(` (L1331-1354)
+### fn `pub fn operand_values(args: &[String], flag: &str, minimum: usize, maximum: usize,) -> Result<Vec<String>, ConfigError>` (L1331-1354)
 
 ### fn `pub fn usage_examples(flag: &str) -> String` (L1364-1409)
 - @brief Build schema-valid usage examples for one configuration flag.
@@ -640,7 +645,7 @@ success writer stays untouched so no partial output exists
 - @param operands Operand list validated to hold exactly one token.
 - @return The operand.
 
-### fn `pub fn handle_get(` (L1447-1467)
+### fn `pub fn handle_get(args: &[String], config_file: &Path, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L1447-1467)
 - @brief Execute `--get Path` (REQ-016).
 - @details Bootstraps storage, loads and strictly validates the sparse
 file (REQ-053), materializes the effective configuration
@@ -658,7 +663,7 @@ Complexity: O(file length).
 - @exception io::Error When a writer fails.
 - @satisfies REQ-016 REQ-022 REQ-023 REQ-049 REQ-053
 
-### fn `pub fn handle_set(` (L1482-1504)
+### fn `pub fn handle_set(args: &[String], config_file: &Path, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L1482-1504)
 - @brief Execute `--set Path Value` (REQ-017, DES-014).
 - @details Parses `Value` into the schema type, normalizes the resulting
 configuration by pruning default-valued members (DES-101,
@@ -673,7 +678,7 @@ Complexity: O(file length).
 - @exception io::Error When a writer fails.
 - @satisfies REQ-017 REQ-022 REQ-023 REQ-049 REQ-050 REQ-051 DES-014 DES-101
 
-### fn `pub fn handle_unset(` (L1518-1536)
+### fn `pub fn handle_unset(args: &[String], config_file: &Path, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L1518-1536)
 - @brief Execute `--unset Path` (REQ-018, DES-014).
 - @details Restores the targeted parameter or section to its schema
 default by removing the stored members (sparse storage,
@@ -687,7 +692,7 @@ Complexity: O(file length).
 - @exception io::Error When a writer fails.
 - @satisfies REQ-018 REQ-022 REQ-023 REQ-049 REQ-051 DES-014 DES-101
 
-### fn `pub fn handle_print_raw(` (L1550-1570)
+### fn `pub fn handle_print_raw(args: &[String], config_file: &Path, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L1550-1570)
 - @brief Execute `--print-raw` (REQ-021).
 - @details Emits the exact bytes of the global configuration JSON file
 without parsing, reformatting, headings, or trailing text; no
@@ -721,8 +726,8 @@ Complexity: O(file length).
 |`ParamSpec.allowed_values`|fn|pub|120-126|pub fn allowed_values(&self) -> String|
 |`ParamSpec.allows`|fn|pub|131-142|pub fn allows(&self, value: &str) -> bool|
 |`SectionSpec`|struct|pub|150-157|pub struct SectionSpec|
-|`SectionSpec`|impl|priv|159-169|impl SectionSpec|
-|`SectionSpec.param`|fn|pub|164-168|pub fn param(&self, token: &str) -> Option<&'static Param...|
+|`SectionSpec`|impl|priv|159-168|impl SectionSpec|
+|`param`|fn|pub|164-172|pub fn param(&self, token: &str) -> Option<&'static Param...|
 |`DISABLE_VERSION_CHECK_PARAM`|const|pub|172||
 |`VERSION_CHECK_SECTION`|const|pub|181||
 |`parse_meters`|fn|pub|190-205|pub fn parse_meters(text: &str) -> Option<Vec<(std::net::...|
@@ -736,20 +741,20 @@ Complexity: O(file length).
 |`ALERTING`|const|pub|373||
 |`LOGGING`|const|pub|438||
 |`SCHEMA`|const|pub|464||
-|`schema`|fn|pub|468-470|pub fn schema() -> &'static [SectionSpec]|
-|`section`|fn|pub|481-483|pub fn section(token: &str) -> Option<&'static SectionSpec>|
+|`schema`|fn|pub|468-490|pub fn schema() -> &'static [SectionSpec]|
+|`section`|fn|pub|481-490|pub fn section(token: &str) -> Option<&'static SectionSpec>|
 |`ConfigError`|struct|pub|490-493|pub struct ConfigError|
 |`ConfigError`|impl|priv|495-504|impl ConfigError|
 |`ConfigError.new`|fn|pub|499-503|pub fn new(message: impl Into<String>) -> Self|
-|`fmt`|impl|priv|506-513|impl fmt::Display for ConfigError|
-|`fmt.fmt`|fn|priv|510-512|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
-|`std`|impl|priv|515|impl std::error::Error for ConfigError {}|
+|`ConfigError`|impl|priv|506-512|impl fmt::Display for ConfigError|
+|`fmt`|fn|priv|510-515|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`ConfigError`|impl|priv|515|impl std::error::Error for ConfigError {}|
 |`config_path`|fn|pub|524-529|pub fn config_path(home: &Path) -> PathBuf|
 |`default_config`|fn|pub|539-562|pub fn default_config() -> Value|
 |`prune_default_values`|fn|pub|576-603|pub fn prune_default_values(payload: &Value) -> Value|
 |`json_document`|fn|pub|614-618|pub fn json_document(value: &Value) -> String|
 |`write_json`|fn|priv|625-655|fn write_json(value: &Value, text: &mut String)|
-|`json_type_name`|fn|pub|660-669|pub fn json_type_name(value: &Value) -> &'static str|
+|`json_type_name`|fn|pub|660-668|pub fn json_type_name(value: &Value) -> &'static str|
 |`quoted`|fn|priv|674-676|fn quoted(token: &str) -> String|
 |`bracketed`|fn|priv|681-684|fn bracketed(tokens: &[&str]) -> String|
 |`sorted`|fn|priv|688-691|fn sorted(tokens: &mut Vec<&str>)|
@@ -758,7 +763,7 @@ Complexity: O(file length).
 |`open_temporary`|fn|priv|786-792|fn open_temporary(path: &Path) -> io::Result<File>|
 |`read_prior_mode`|fn|priv|800-812|fn read_prior_mode(path: &Path) -> Option<u32>|
 |`apply_prior_mode`|fn|priv|820-828|fn apply_prior_mode(temporary_path: &Path, mode: Option<u...|
-|`commit_temporary`|fn|priv|841-854|fn commit_temporary(|
+|`commit_temporary`|fn|priv|841-854|fn commit_temporary(mut temporary: File, temporary_path: ...|
 |`TEMPORARY_COUNTER`|const|priv|857||
 |`atomic_write_json`|fn|pub|877-912|pub fn atomic_write_json(path: &Path, payload: &Value) ->...|
 |`ensure_bootstrapped`|fn|pub|926-941|pub fn ensure_bootstrapped(path: &Path) -> Result<(), Con...|
@@ -768,24 +773,24 @@ Complexity: O(file length).
 |`effective_config`|fn|pub|1033-1056|pub fn effective_config(payload: &Value) -> Value|
 |`version_check_disabled`|fn|pub|1070-1077|pub fn version_check_disabled(path: &Path) -> bool|
 |`ConfigPath`|enum|pub|1083-1093|pub enum ConfigPath|
-|`ConfigPath`|impl|priv|1095-1115|impl ConfigPath|
-|`ConfigPath.fn`|const|pub|1098||
-|`ConfigPath.canonical_path`|fn|pub|1107-1114|pub fn canonical_path(&self) -> String|
+|`ConfigPath`|impl|priv|1095-1103|impl ConfigPath|
+|`ConfigPath.section`|fn|pub|1098-1102|pub const fn section(&self) -> &'static SectionSpec|
+|`canonical_path`|fn|pub|1107-1114|pub fn canonical_path(&self) -> String|
 |`valid_sections`|fn|priv|1119-1126|fn valid_sections() -> String|
 |`resolve_path`|fn|pub|1140-1180|pub fn resolve_path(path: &str) -> Result<ConfigPath, Con...|
-|`get_value`|fn|pub|1190-1196|pub fn get_value<'a>(payload: &'a Value, path: &ConfigPat...|
+|`get_value`|fn|pub|1190-1195|pub fn get_value<'a>(payload: &'a Value, path: &ConfigPat...|
 |`parse_value`|fn|pub|1208-1218|pub fn parse_value(spec: &ParamSpec, raw: &str) -> Result...|
 |`root_mut`|fn|priv|1226-1233|fn root_mut(payload: &mut Value) -> Result<&mut Map<Strin...|
 |`set_value`|fn|pub|1252-1282|pub fn set_value(payload: &Value, path: &str, raw: &str) ...|
 |`unset_value`|fn|pub|1298-1317|pub fn unset_value(payload: &Value, path: &str) -> Result...|
-|`operand_values`|fn|pub|1331-1354|pub fn operand_values(|
+|`operand_values`|fn|pub|1331-1354|pub fn operand_values(args: &[String], flag: &str, minimu...|
 |`usage_examples`|fn|pub|1364-1409|pub fn usage_examples(flag: &str) -> String|
 |`fail`|fn|pub|1419-1422|pub fn fail(error: &ConfigError, err: &mut dyn Write) -> ...|
 |`single`|fn|priv|1427-1429|fn single(operands: Vec<String>) -> String|
-|`handle_get`|fn|pub|1447-1467|pub fn handle_get(|
-|`handle_set`|fn|pub|1482-1504|pub fn handle_set(|
-|`handle_unset`|fn|pub|1518-1536|pub fn handle_unset(|
-|`handle_print_raw`|fn|pub|1550-1570|pub fn handle_print_raw(|
+|`handle_get`|fn|pub|1447-1467|pub fn handle_get(args: &[String], config_file: &Path, ou...|
+|`handle_set`|fn|pub|1482-1504|pub fn handle_set(args: &[String], config_file: &Path, ou...|
+|`handle_unset`|fn|pub|1518-1536|pub fn handle_unset(args: &[String], config_file: &Path, ...|
+|`handle_print_raw`|fn|pub|1550-1570|pub fn handle_print_raw(args: &[String], config_file: &Pa...|
 
 
 ---
@@ -841,7 +846,7 @@ mandate applies (DES-102).
 - @brief Build one configuration tree node.
 - @param token Canonical token.
 - @param canonical_path Full canonical path, or `None` for the virtual root.
-- fn `pub fn new(` (L102-118)
+- fn `pub fn new(token: &str, canonical_path: Option<String>, kind: NodeKind, heading: String, details: Vec<String>, children: Vec<ConfigNode>,) -> Self` (L102-118)
   - @brief Build one configuration tree node.
   - @param token Canonical token.
   - @param canonical_path Full canonical path, or `None` for the virtual root.
@@ -896,7 +901,7 @@ output length).
 - @return Complete multi-line rendering without trailing newline.
 - @satisfies DES-012 REQ-019
 
-### fn `fn emit_node(` `priv` (L233-266)
+### fn `fn emit_node(node: &ConfigNode, ancestor_has_next: &[bool], is_last: bool, lines: &mut Vec<String>,)` `priv` (L233-266)
 - @brief Emit one real node, its details, then its child nodes.
 - @details Recursive worker of `render_tree`; `ancestor_has_next` holds
 one entry per actual ancestor recording whether that ancestor
@@ -931,7 +936,7 @@ Complexity: O(1).
 - @return `ANSI SGR <code> (<color name>)` for palette tokens; `-` otherwise.
 - @satisfies DES-010 REQ-040 REQ-042
 
-### fn `fn current_value<'a>(payload: &'a Value, section_token: &str, param: &ParamSpec) -> &'a str` `priv` (L319-323)
+### fn `fn current_value<'a>(payload: &'a Value, section_token: &str, param: &ParamSpec) -> &'a str` `priv` (L319-329)
 - @brief Read the current value of one parameter from a schema-shaped payload.
 - @details Falls back to the schema default when the member is absent or
 not a string. Complexity: O(1).
@@ -1008,7 +1013,7 @@ unconnected display root with its descendants (REQ-020).
 - @exception ConfigError When `config::resolve_path` rejects the path (REQ-022).
 - @satisfies REQ-020 REQ-022 DES-058
 
-### fn `fn render_tree_command(` `priv` (L562-573)
+### fn `fn render_tree_command(args: &[String], flag: &str, config_file: &Path, build: impl Fn(&Value, Option<&str>) -> Result<ConfigNode, ConfigError>,) -> Result<String, ConfigError>` `priv` (L562-573)
 - @brief Load the display payload and render one configuration tree.
 - @details Shared prologue of `--print` and `--info`: validates the
 operand count against `flag`, bootstraps storage, loads the
@@ -1022,7 +1027,7 @@ length + output length).
 - @return Rendered tree text without trailing newline.
 - @exception ConfigError On operand, file, path, or rendering failures.
 
-### fn `pub fn handle_print(` (L591-604)
+### fn `pub fn handle_print(args: &[String], config_file: &Path, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L591-604)
 - @brief Execute `--print [Path]` (REQ-019).
 - @details Bootstraps storage, loads the schema-shaped display view via
 `config::load_display` so content persisted by an older schema
@@ -1040,7 +1045,7 @@ the success writer and report one diagnostic with exit 1
 - @exception io::Error When a writer fails.
 - @satisfies REQ-019 REQ-023
 
-### fn `pub fn handle_info(` (L620-633)
+### fn `pub fn handle_info(args: &[String], config_file: &Path, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L620-633)
 - @brief Execute `--info [Path]` (REQ-020).
 - @details Shares the renderer with `--print` and loads the same
 schema-shaped display view so content persisted by an older
@@ -1070,15 +1075,15 @@ and report one diagnostic with exit 1 (REQ-023).
 |`NodeKind`|enum|pub|63-70|pub enum NodeKind|
 |`ConfigNode`|struct|pub|78-91|pub struct ConfigNode|
 |`ConfigNode`|impl|priv|93-119|impl ConfigNode|
-|`ConfigNode.new`|fn|pub|102-118|pub fn new(|
+|`ConfigNode.new`|fn|pub|102-118|pub fn new(token: &str, canonical_path: Option<String>, k...|
 |`display_width`|fn|pub|128-130|pub fn display_width(text: &str) -> usize|
 |`format_table`|fn|pub|150-196|pub fn format_table(headers: &[&str], rows: &[Vec<String>...|
 |`render_tree`|fn|pub|212-222|pub fn render_tree(root: &ConfigNode) -> String|
-|`emit_node`|fn|priv|233-266|fn emit_node(|
+|`emit_node`|fn|priv|233-266|fn emit_node(node: &ConfigNode, ancestor_has_next: &[bool...|
 |`json_string`|fn|priv|273-275|fn json_string(text: &str) -> String|
 |`selection_rows`|fn|priv|281-290|fn selection_rows(param: &ParamSpec, current: &str) -> Ve...|
 |`color_meaning`|fn|pub|301-310|pub fn color_meaning(token: &str) -> String|
-|`current_value`|fn|priv|319-323|fn current_value<'a>(payload: &'a Value, section_token: &...|
+|`current_value`|fn|priv|319-329|fn current_value<'a>(payload: &'a Value, section_token: &...|
 |`section_heading`|fn|priv|329-334|fn section_heading(section: &SectionSpec) -> String|
 |`build_print_section`|fn|pub|341-357|pub fn build_print_section(section: &SectionSpec, payload...|
 |`build_print_parameter`|fn|pub|368-390|pub fn build_print_parameter(section: &SectionSpec, param...|
@@ -1086,9 +1091,9 @@ and report one diagnostic with exit 1 (REQ-023).
 |`build_info_parameter`|fn|pub|433-488|pub fn build_info_parameter(section: &SectionSpec, param:...|
 |`build_print_root`|fn|pub|501-523|pub fn build_print_root(payload: &Value, path: Option<&st...|
 |`build_info_root`|fn|pub|533-548|pub fn build_info_root(path: Option<&str>) -> Result<Conf...|
-|`render_tree_command`|fn|priv|562-573|fn render_tree_command(|
-|`handle_print`|fn|pub|591-604|pub fn handle_print(|
-|`handle_info`|fn|pub|620-633|pub fn handle_info(|
+|`render_tree_command`|fn|priv|562-573|fn render_tree_command(args: &[String], flag: &str, confi...|
+|`handle_print`|fn|pub|591-604|pub fn handle_print(args: &[String], config_file: &Path, ...|
+|`handle_info`|fn|pub|620-633|pub fn handle_info(args: &[String], config_file: &Path, o...|
 
 
 ---
@@ -1195,21 +1200,22 @@ signal yields `1`. Complexity: O(child lifetime).
   - @return Response body text.
   - @exception FetchError On HTTP status, timeout, transport, or payload failure.
 
-### struct `struct RuntimeTransport<'a>` `priv` (L153-160)
+### struct `struct RuntimeTransport<'a>` `priv` (L153-174)
 - @brief Runtime providing the HTTPS transport.
 - @brief Cache file path derived from the runtime home directory (DES-007).
 
-### impl `impl RuntimeTransport<'_>` `priv` (L162-180)
+### impl `impl RuntimeTransport<'_>` `priv` (L162-178)
+- @brief Epoch seconds captured once before the check (REQ-010).
 - @brief Bind one runtime and capture its clock and cache path.
 - @details An unresolvable home directory yields an empty cache path
-- fn `fn new(runtime: &mut dyn Runtime) -> RuntimeTransport<'_>` `priv` (L168-179)
+- fn `fn new(runtime: &mut dyn Runtime) -> RuntimeTransport<'_>` `priv` (L168-178)
   - @brief Bind one runtime and capture its clock and cache path.
   - @details An unresolvable home directory yields an empty cache path
 whose best-effort writes are ignored (REQ-046). Complexity: O(1).
   - @param runtime Runtime providing the clock, the home directory, and the transport.
   - @return Adapter holding the runtime and the captured values.
 
-### impl `impl Transport for RuntimeTransport<'_>` `priv` (L182-190)
+### impl `impl Transport for RuntimeTransport<'_>` `priv` (L182-189)
 - @brief GET the JSON body of one version source over HTTPS.
 - @param target Version source to query.
 - @return Response body text.
@@ -1227,7 +1233,7 @@ Complexity: O(1).
 - @param transport Adapter owned by the caller frame.
 - @return Environment bound to `transport`.
 
-### fn `pub fn dispatch(` (L242-311)
+### fn `pub fn dispatch(args: &[String], runtime: &mut dyn Runtime, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L242-311)
 - @brief Execute the gated version check, then dispatch commands.
 - @details Dispatch order: `--help` or no arguments yield the help
 screen; `--ver` or `--version` yield the aligned three-row
@@ -1298,13 +1304,13 @@ O(argument count) plus dispatch cost.
 |`SystemRuntime.is_linux`|fn|priv|124-126|fn is_linux(&self) -> bool|
 |`SystemRuntime.run_command`|fn|priv|135-138|fn run_command(&mut self, argv: &[&str]) -> io::Result<i32>|
 |`SystemRuntime.fetch`|fn|priv|144-146|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
-|`RuntimeTransport`|struct|priv|153-160|struct RuntimeTransport<'a>|
-|`RuntimeTransport`|impl|priv|162-180|impl RuntimeTransport<'_>|
-|`RuntimeTransport.new`|fn|priv|168-179|fn new(runtime: &mut dyn Runtime) -> RuntimeTransport<'_>|
-|`RuntimeTransport`|impl|priv|182-190|impl Transport for RuntimeTransport<'_>|
+|`RuntimeTransport`|struct|priv|153-174|struct RuntimeTransport<'a>|
+|`RuntimeTransport`|impl|priv|162-178|impl RuntimeTransport<'_>|
+|`RuntimeTransport.new`|fn|priv|168-178|fn new(runtime: &mut dyn Runtime) -> RuntimeTransport<'_>|
+|`RuntimeTransport`|impl|priv|182-189|impl Transport for RuntimeTransport<'_>|
 |`RuntimeTransport.fetch`|fn|priv|187-189|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
 |`check_environment`|fn|priv|198-206|fn check_environment<'a>(transport: &'a mut RuntimeTransp...|
-|`dispatch`|fn|pub|242-311|pub fn dispatch(|
+|`dispatch`|fn|pub|242-311|pub fn dispatch(args: &[String], runtime: &mut dyn Runtim...|
 |`run`|fn|pub|324-342|pub fn run() -> i32|
 
 
@@ -1392,7 +1398,7 @@ command of the requested variant (REQ-004, REQ-006, REQ-033).
 - @param command Exact argv whose space-joined form is printed as manual command.
 - @return Warning line and manual-command line, each newline-terminated.
 
-### fn `pub fn cmd_upgrade(` (L261-270)
+### fn `pub fn cmd_upgrade(runtime: &mut dyn Runtime, develop: bool, force: bool, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L261-270)
 - @brief Upgrade the installed binary through `cargo install` on Linux.
 - @details On Linux the exact argv selected by `develop` and `force`
 executes as a child process with inherited standard streams
@@ -1412,7 +1418,7 @@ the child exit code, or `1` when the child cannot spawn.
 - @exception io::Error When a writer fails.
 - @satisfies REQ-003 REQ-004 REQ-032 REQ-033 REQ-034 REQ-035 REQ-036 REQ-037 CTN-009
 
-### fn `pub fn cmd_uninstall(` (L286-292)
+### fn `pub fn cmd_uninstall(runtime: &mut dyn Runtime, out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` (L286-292)
 - @brief Uninstall the binary through `cargo uninstall` on Linux.
 - @details On Linux the exact `UNINSTALL_COMMAND` argv executes as a
 child process with inherited standard streams and its exit
@@ -1428,7 +1434,7 @@ the child exit code, or `1` when the child cannot spawn.
 - @exception io::Error When a writer fails.
 - @satisfies REQ-005 REQ-006 CTN-009
 
-### fn `fn run_management_command(` `priv` (L309-327)
+### fn `fn run_management_command(runtime: &mut dyn Runtime, flag: &str, command: &[&str], out: &mut dyn Write, err: &mut dyn Write,) -> io::Result<i32>` `priv` (L309-327)
 - @brief Execute one management command through the platform gate.
 - @details Shared worker of `cmd_upgrade` and `cmd_uninstall`: non-Linux
 platforms print the manual fallback and return `0`; Linux
@@ -1463,9 +1469,9 @@ the child exit code, or `1` when the child cannot spawn.
 |`upgrade_command`|fn|pub|210-217|pub fn upgrade_command(develop: bool, force: bool) -> &'s...|
 |`print_help`|fn|pub|225-228|pub fn print_help(version: &str, out: &mut dyn Write) -> ...|
 |`manual_fallback`|fn|priv|236-241|fn manual_fallback(flag: &str, command: &[&str]) -> String|
-|`cmd_upgrade`|fn|pub|261-270|pub fn cmd_upgrade(|
-|`cmd_uninstall`|fn|pub|286-292|pub fn cmd_uninstall(|
-|`run_management_command`|fn|priv|309-327|fn run_management_command(|
+|`cmd_upgrade`|fn|pub|261-270|pub fn cmd_upgrade(runtime: &mut dyn Runtime, develop: bo...|
+|`cmd_uninstall`|fn|pub|286-292|pub fn cmd_uninstall(runtime: &mut dyn Runtime, out: &mut...|
+|`run_management_command`|fn|priv|309-327|fn run_management_command(runtime: &mut dyn Runtime, flag...|
 
 
 ---
@@ -1477,24 +1483,22 @@ the child exit code, or `1` when the child cannot spawn.
 
 - mod `pub mod colors;` (L21)
 - @brief Root of the `eastronsdmmonitor` application module tree.
-!
 - @details Declares the seven distributed modules held under
-! `src/eastronsdmmonitor/` (DES-004, DES-009). `core` owns the
-! CLI dispatch and the injected side-effect boundary; the other
-! modules are independent leaves reached only from `core`
-! (`colors` additionally serves `version_check` and
-! `config_render`), so management commands, the version check,
-! the configuration subsystem, and the service mode stay isolated
-! from one another (DES-005, DES-006, DES-011, DES-111).
-! Module map:
-! - `core`: gated pre-dispatch, command routing, exit codes, `service` subcommand routing.
-! - `management`: help screen, `--upgrade`, `--uninstall`.
-! - `version_check`: HTTPS queries, idle-time cache, notifications, `--ver` report.
-! - `colors`: embedded internal color JSON document.
-! - `config`: canonical schema, validation, atomic persistence, configuration CLI handlers.
-! - `config_render`: shared data-driven tree and table renderer of `--print` and `--info`.
-! - `service`: long-running service mode: thread supervisor, lifecycle signals, PID file, syslog, HTTP and REST servers (PRJ-010).
-!
+`src/eastronsdmmonitor/` (DES-004, DES-009). `core` owns the
+CLI dispatch and the injected side-effect boundary; the other
+modules are independent leaves reached only from `core`
+(`colors` additionally serves `version_check` and
+`config_render`), so management commands, the version check,
+the configuration subsystem, and the service mode stay isolated
+from one another (DES-005, DES-006, DES-011, DES-111).
+Module map:
+- `core`: gated pre-dispatch, command routing, exit codes, `service` subcommand routing.
+- `management`: help screen, `--upgrade`, `--uninstall`.
+- `version_check`: HTTPS queries, idle-time cache, notifications, `--ver` report.
+- `colors`: embedded internal color JSON document.
+- `config`: canonical schema, validation, atomic persistence, configuration CLI handlers.
+- `config_render`: shared data-driven tree and table renderer of `--print` and `--info`.
+- `service`: long-running service mode: thread supervisor, lifecycle signals, PID file, syslog, HTTP and REST servers (PRJ-010).
 - @satisfies DES-004 DES-005 DES-006 DES-011 DES-111
 - mod `pub mod config;` (L22)
 - mod `pub mod config_render;` (L23)
@@ -1516,7 +1520,7 @@ the child exit code, or `1` when the child cannot spawn.
 
 ---
 
-# alerting.rs | Rust | 952L | 42 symbols | 10 imports | 190 comments
+# alerting.rs | Rust | 963L | 42 symbols | 10 imports | 190 comments
 > Path: `src/eastronsdmmonitor/service/alerting.rs`
 
 ## Imports
@@ -1547,11 +1551,12 @@ use crate::eastronsdmmonitor::{config, version_check};
 - @brief Combined power is below threshold and alarm is inactive.
 - @brief Combined power meets or exceeds threshold; waiting for hysteresis confirmation.
 
-### impl `impl AlertPhase` `priv` (L61-80)
+### impl `impl AlertPhase` `priv` (L61-72)
 - @brief Canonical lowercase state label exposed in `/api/status` (REQ-102, REQ-109).
 - @return One of `"normal"`, `"arming"`, `"armed"`, `"disarming"`.
-- const `pub const fn label(self) -> &'static str` (L65)
-- const `pub const fn is_alarm_active(self) -> bool` (L77)
+- fn `pub const fn label(self) -> &'static str` (L65-71)
+
+### fn `pub const fn is_alarm_active(self) -> bool` `#[must_use]` (L77-79)
 
 ### enum `pub enum AlertTransition` `#[derive(Debug, Clone, Copy, PartialEq)]` (L84-103)
 - @brief No confirmed alarm activation or recovery occurred on this evaluation.
@@ -1571,14 +1576,14 @@ use crate::eastronsdmmonitor::{config, version_check};
 ### impl `impl AlertStateMachine` `priv` (L128-325)
 - @brief Initialize in `AlertPhase::Normal` with no active timers.
 - @return Fresh state machine.
-- const `pub const fn new() -> Self` (L132)
-- const `pub const fn phase(&self) -> AlertPhase` (L144)
-- const `pub const fn armed_since(&self) -> Option<i64>` (L151)
-- const `pub const fn last_transition_epoch(&self) -> Option<i64>` (L158)
+- fn `pub const fn new() -> Self` (L132-139)
+- fn `pub const fn phase(&self) -> AlertPhase` (L144-146)
+- fn `pub const fn armed_since(&self) -> Option<i64>` (L151-153)
+- fn `pub const fn last_transition_epoch(&self) -> Option<i64>` (L158-160)
 - fn `pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64` (L167-174)
 - fn `pub fn hysteresis_remaining(&self, hysteresis_seconds: u64, now_epoch: i64) -> u64` (L183-190)
 - fn `pub fn armed_duration(&self, now_epoch: i64) -> u64` (L197-200)
-- fn `pub fn evaluate(` (L216-324)
+- fn `pub fn evaluate(&mut self, power_watts: Option<f64>, threshold_watts: f64, hysteresis_seconds: u64, now_epoch: i64,) -> AlertTransition` (L216-324)
   - @brief Advance the state machine by one power sample evaluation (REQ-100 to REQ-102).
   - @details When `power_watts` is `None` (or non-finite), cancels any pending
 intermediate phase (`Arming -> Normal`, `Disarming -> Armed`) while
@@ -1619,9 +1624,9 @@ back to `Normal`, or starts/advances `Disarming` toward `Normal` (immediate if
 - @brief Last observed combined active power in Watts.
 - @brief UTC epoch seconds of the most recent evaluation.
 
-### fn `pub fn format_notification(` `#[must_use]` (L452-493)
+### fn `pub fn format_notification(transition: AlertTransition, threshold_watts: u16, token: &str, user: &str, priority: i8,) -> Option<PushoverMessage>` `#[must_use]` (L452-493)
 
-### fn `fn deactivate_relay_with_retry(` `priv` (L504-531)
+### fn `fn deactivate_relay_with_retry(bus: &ModbusBus, target: (SocketAddr, u8, u16), logger: &SyslogLogger,) -> Result<(), String>` `priv` (L504-531)
 - @brief De-energize one physical RS-485 alarm coil with bounded retries (REQ-108).
 - @details Retries up to `DEACTIVATE_RETRIES` times with `DEACTIVATE_RETRY_DELAY`
 between failures so a transient RS-485 glitch does not leave the relay stuck ON.
@@ -1632,7 +1637,7 @@ Complexity: O(DEACTIVATE_RETRIES).
 - @return `Ok(())` once confirmed OFF; `Err(diagnostic)` if all attempts fail.
 - @satisfies REQ-089 REQ-108
 
-### fn `fn activate_relay(` `priv` (L539-560)
+### fn `fn activate_relay(bus: &ModbusBus, target: (SocketAddr, u8, u16), logger: &SyslogLogger,) -> Result<(), String>` `priv` (L539-560)
 - @brief Energize one physical RS-485 alarm coil over the shared bus (REQ-107).
 - @param bus Shared Modbus RTU bus.
 - @param target `(endpoint, unit, coil)` to energize.
@@ -1640,7 +1645,7 @@ Complexity: O(DEACTIVATE_RETRIES).
 - @return `Ok(())` once confirmed ON; `Err(diagnostic)` on transport/framing error.
 - @satisfies REQ-089 REQ-107
 
-### fn `fn publish(` `priv` (L570-608)
+### fn `fn publish(context: &ServiceContext, settings: &AlertSettings, fsm: &AlertStateMachine, telemetry: &AlertTelemetry, now_epoch: i64,)` `priv` (L570-609)
 - @brief Publish the live alerting snapshot onto `ServiceBoard::alerting` (REQ-109).
 - @details Complexity: O(1).
 - @param context Execution context holding the shared board.
@@ -1650,21 +1655,21 @@ Complexity: O(DEACTIVATE_RETRIES).
 - @param now_epoch Current UTC epoch seconds.
 - @satisfies REQ-109
 
-### struct `pub struct Alerting` (L614-617)
+### struct `pub struct Alerting` (L615-618)
 - @brief Pushover notification delivery backend.
 
-### impl `impl Alerting` `priv` (L619-766)
+### impl `impl Alerting` `priv` (L620-767)
 - @brief Build the production alerting runner using `HttpPushoverSender`.
 - @return Runner instance.
-- fn `pub fn new() -> Self` (L623-627)
-- fn `pub fn with_sender(sender: Arc<dyn PushoverSender>) -> Self` (L633-635)
-- fn `fn dispatch_pushover(` `priv` (L642-696)
+- fn `pub fn new() -> Self` (L624-628)
+- fn `pub fn with_sender(sender: Arc<dyn PushoverSender>) -> Self` (L634-636)
+- fn `fn dispatch_pushover(&self, settings: &AlertSettings, transition: AlertTransition, telemetry: &mut AlertTelemetry, logger: &SyslogLogger,)` `priv` (L643-697)
   - @brief Deliver a Pushover notification if configured and record telemetry (REQ-104, REQ-105).
   - @param settings Active alerting settings.
   - @param transition Confirmed alarm transition.
   - @param telemetry Mutable telemetry updated with outcome.
   - @param logger Logger receiving notices, warnings, and `DebugSection::Pushover` traces.
-- fn `fn sync_physical_alarm(` `priv` (L707-765)
+- fn `fn sync_physical_alarm(bus: &ModbusBus, settings: &AlertSettings, desired_active: bool, telemetry: &mut AlertTelemetry, logger: &SyslogLogger,)` `priv` (L708-766)
   - @brief Reconcile the physical RS-485 alarm relay state against the desired alarm state.
   - @details De-energizes any superseded target when settings changed, energizes
 the configured target while the alarm is active (retrying on failure),
@@ -1675,21 +1680,21 @@ and de-energizes with bounded retries when the alarm returns to `Normal`.
   - @param telemetry Mutable telemetry updated with relay confirmation and errors.
   - @param logger Logger receiving diagnostics.
 
-### impl `impl Default for Alerting` `priv` (L768-774)
+### impl `impl Default for Alerting` `priv` (L769-775)
 - @brief Build the default production alerting runner.
 - @return Result of `Alerting::new`.
-- fn `fn default() -> Self` `priv` (L771-773)
+- fn `fn default() -> Self` `priv` (L772-774)
   - @brief Build the default production alerting runner.
   - @return Result of `Alerting::new`.
 
-### fn `fn sleep_tick(stop: &StopToken)` `priv` (L778-782)
+### fn `fn sleep_tick(stop: &StopToken)` `priv` (L779-783)
 - @brief Observe a sleep interval while polling `stop` at `TICK` resolution (DES-114).
 - @param stop Stop token.
 
-### impl `impl Service for Alerting` `priv` (L784-952)
+### impl `impl Service for Alerting` `priv` (L785-963)
 - @brief Monitor combined active power, apply hysteresis, notify, and drive the RS-485 alarm until stopped.
 - @details Polls `context.stop` every `TICK` (100 ms, DES-114); reloads
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L797-951)
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L798-962)
   - @brief Monitor combined active power, apply hysteresis, notify, and drive the RS-485 alarm until stopped.
   - @details Polls `context.stop` every `TICK` (100 ms, DES-114); reloads
 effective alerting settings live on every tick; evaluates the
@@ -1711,43 +1716,43 @@ Complexity: O(process lifetime).
 |`DEACTIVATE_RETRIES`|const|priv|43||
 |`DEACTIVATE_RETRY_DELAY`|const|priv|46||
 |`AlertPhase`|enum|pub|50-59|pub enum AlertPhase|
-|`AlertPhase`|impl|priv|61-80|impl AlertPhase|
-|`AlertPhase.fn`|const|pub|65||
-|`AlertPhase.fn`|const|pub|77||
+|`AlertPhase`|impl|priv|61-72|impl AlertPhase|
+|`AlertPhase.label`|fn|pub|65-71|pub const fn label(self) -> &'static str|
+|`is_alarm_active`|fn|pub|77-79|pub const fn is_alarm_active(self) -> bool|
 |`AlertTransition`|enum|pub|84-103|pub enum AlertTransition|
 |`AlertStateMachine`|struct|pub|109-118|pub struct AlertStateMachine|
 |`AlertStateMachine`|impl|priv|120-126|impl Default for AlertStateMachine|
 |`AlertStateMachine.default`|fn|priv|123-125|fn default() -> Self|
 |`AlertStateMachine`|impl|priv|128-325|impl AlertStateMachine|
-|`AlertStateMachine.fn`|const|pub|132||
-|`AlertStateMachine.fn`|const|pub|144||
-|`AlertStateMachine.fn`|const|pub|151||
-|`AlertStateMachine.fn`|const|pub|158||
+|`AlertStateMachine.new`|fn|pub|132-139|pub const fn new() -> Self|
+|`AlertStateMachine.phase`|fn|pub|144-146|pub const fn phase(&self) -> AlertPhase|
+|`AlertStateMachine.armed_since`|fn|pub|151-153|pub const fn armed_since(&self) -> Option<i64>|
+|`AlertStateMachine.last_transition_epoch`|fn|pub|158-160|pub const fn last_transition_epoch(&self) -> Option<i64>|
 |`AlertStateMachine.hysteresis_elapsed`|fn|pub|167-174|pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64|
 |`AlertStateMachine.hysteresis_remaining`|fn|pub|183-190|pub fn hysteresis_remaining(&self, hysteresis_seconds: u6...|
 |`AlertStateMachine.armed_duration`|fn|pub|197-200|pub fn armed_duration(&self, now_epoch: i64) -> u64|
-|`AlertStateMachine.evaluate`|fn|pub|216-324|pub fn evaluate(|
+|`AlertStateMachine.evaluate`|fn|pub|216-324|pub fn evaluate(&mut self, power_watts: Option<f64>, thre...|
 |`AlertSettings`|struct|priv|329-348|struct AlertSettings|
 |`AlertSettings`|impl|priv|350-417|impl AlertSettings|
 |`AlertSettings.load`|fn|priv|356-403|fn load(context: &ServiceContext) -> Result<Self, Service...|
 |`AlertSettings.pushover_configured`|fn|priv|407-409|fn pushover_configured(&self) -> bool|
 |`AlertSettings.alarm_target`|fn|priv|413-416|fn alarm_target(&self) -> Option<(SocketAddr, u8, u16)>|
 |`AlertTelemetry`|struct|priv|421-438|struct AlertTelemetry|
-|`format_notification`|fn|pub|452-493|pub fn format_notification(|
-|`deactivate_relay_with_retry`|fn|priv|504-531|fn deactivate_relay_with_retry(|
-|`activate_relay`|fn|priv|539-560|fn activate_relay(|
-|`publish`|fn|priv|570-608|fn publish(|
-|`Alerting`|struct|pub|614-617|pub struct Alerting|
-|`Alerting`|impl|priv|619-766|impl Alerting|
-|`Alerting.new`|fn|pub|623-627|pub fn new() -> Self|
-|`Alerting.with_sender`|fn|pub|633-635|pub fn with_sender(sender: Arc<dyn PushoverSender>) -> Self|
-|`Alerting.dispatch_pushover`|fn|priv|642-696|fn dispatch_pushover(|
-|`Alerting.sync_physical_alarm`|fn|priv|707-765|fn sync_physical_alarm(|
-|`Alerting`|impl|priv|768-774|impl Default for Alerting|
-|`Alerting.default`|fn|priv|771-773|fn default() -> Self|
-|`sleep_tick`|fn|priv|778-782|fn sleep_tick(stop: &StopToken)|
-|`Alerting`|impl|priv|784-952|impl Service for Alerting|
-|`Alerting.run`|fn|priv|797-951|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`format_notification`|fn|pub|452-493|pub fn format_notification(transition: AlertTransition, t...|
+|`deactivate_relay_with_retry`|fn|priv|504-531|fn deactivate_relay_with_retry(bus: &ModbusBus, target: (...|
+|`activate_relay`|fn|priv|539-560|fn activate_relay(bus: &ModbusBus, target: (SocketAddr, u...|
+|`publish`|fn|priv|570-609|fn publish(context: &ServiceContext, settings: &AlertSett...|
+|`Alerting`|struct|pub|615-618|pub struct Alerting|
+|`Alerting`|impl|priv|620-767|impl Alerting|
+|`Alerting.new`|fn|pub|624-628|pub fn new() -> Self|
+|`Alerting.with_sender`|fn|pub|634-636|pub fn with_sender(sender: Arc<dyn PushoverSender>) -> Self|
+|`Alerting.dispatch_pushover`|fn|priv|643-697|fn dispatch_pushover(&self, settings: &AlertSettings, tra...|
+|`Alerting.sync_physical_alarm`|fn|priv|708-766|fn sync_physical_alarm(bus: &ModbusBus, settings: &AlertS...|
+|`Alerting`|impl|priv|769-775|impl Default for Alerting|
+|`Alerting.default`|fn|priv|772-774|fn default() -> Self|
+|`sleep_tick`|fn|priv|779-783|fn sleep_tick(stop: &StopToken)|
+|`Alerting`|impl|priv|785-963|impl Service for Alerting|
+|`Alerting.run`|fn|priv|798-962|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
 
 
 ---
@@ -1782,7 +1787,7 @@ use super::syslog::{DebugSection, SyslogLogger};
 ### impl `impl EndpointSession` `priv` (L43-88)
 - @brief Ensure an open TCP stream to `endpoint` exists, connecting lazily when absent.
 - @details Applies `CONNECT_TIMEOUT`, `WRITE_TIMEOUT`, and `TCP_NODELAY`.
-- fn `fn ensure_connected(` `priv` (L51-69)
+- fn `fn ensure_connected(&mut self, endpoint: SocketAddr, logger: &SyslogLogger,) -> io::Result<&mut TcpStream>` `priv` (L51-69)
   - @brief Ensure an open TCP stream to `endpoint` exists, connecting lazily when absent.
   - @details Applies `CONNECT_TIMEOUT`, `WRITE_TIMEOUT`, and `TCP_NODELAY`.
 Complexity: O(1) when already connected.
@@ -1807,7 +1812,7 @@ Complexity: O(1) when already connected.
   - @param endpoint Gateway socket address.
   - @return Shared session mutex for `endpoint`.
   - @exception io::Error When the outer pool mutex is poisoned.
-- fn `pub fn read_metric(` (L135-173)
+- fn `pub fn read_metric(&self, endpoint: SocketAddr, unit: u8, register: u16, logger: &SyslogLogger,) -> io::Result<Option<f32>>` (L135-173)
   - @brief Execute one Modbus RTU input-register read (`0x04`) on the shared endpoint session.
   - @details Serializes with any concurrent meter or alarm transaction targeting the
 same `endpoint`, connects lazily, enforces `TURNAROUND_DELAY`, and
@@ -1820,7 +1825,7 @@ Complexity: O(log endpoints) plus one RTU transaction.
   - @return `Ok(Some(value))` on finite reading, `Ok(None)` on exception/NaN, or `Err`.
   - @exception io::Error On connect, timeout, framing, CRC, or lock error.
   - @satisfies DES-126 REQ-089 REQ-090 REQ-112
-- fn `pub fn write_single_coil(` (L188-228)
+- fn `pub fn write_single_coil(&self, endpoint: SocketAddr, unit: u8, coil: u16, active: bool, logger: &SyslogLogger,) -> io::Result<()>` (L188-228)
   - @brief Execute one Modbus RTU single-coil write (`0x05`) on the shared endpoint session.
   - @details Shares the exact TCP stream used by meter polling when `endpoint` matches
 a meter gateway (REQ-089, REQ-107, REQ-108). Disconnects the session on any
@@ -1849,28 +1854,28 @@ shared with another active subsystem. Complexity: O(endpoints).
 |`TURNAROUND_DELAY`|const|pub|32||
 |`EndpointSession`|struct|priv|36-41|struct EndpointSession|
 |`EndpointSession`|impl|priv|43-88|impl EndpointSession|
-|`EndpointSession.ensure_connected`|fn|priv|51-69|fn ensure_connected(|
+|`EndpointSession.ensure_connected`|fn|priv|51-69|fn ensure_connected(&mut self, endpoint: SocketAddr, logg...|
 |`EndpointSession.wait_turnaround`|fn|priv|74-81|fn wait_turnaround(&self)|
 |`EndpointSession.disconnect`|fn|priv|84-87|fn disconnect(&mut self)|
 |`ModbusBus`|struct|pub|94-97|pub struct ModbusBus|
 |`ModbusBus`|impl|priv|99-248|impl ModbusBus|
 |`ModbusBus.new`|fn|pub|103-105|pub fn new() -> Self|
 |`ModbusBus.endpoint_session`|fn|priv|112-121|fn endpoint_session(&self, endpoint: SocketAddr) -> io::R...|
-|`ModbusBus.read_metric`|fn|pub|135-173|pub fn read_metric(|
-|`ModbusBus.write_single_coil`|fn|pub|188-228|pub fn write_single_coil(|
+|`ModbusBus.read_metric`|fn|pub|135-173|pub fn read_metric(&self, endpoint: SocketAddr, unit: u8,...|
+|`ModbusBus.write_single_coil`|fn|pub|188-228|pub fn write_single_coil(&self, endpoint: SocketAddr, uni...|
 |`ModbusBus.retain_endpoints`|fn|pub|234-238|pub fn retain_endpoints(&self, active_endpoints: &[Socket...|
 |`ModbusBus.close_all`|fn|pub|243-247|pub fn close_all(&self)|
 
 
 ---
 
-# capture.rs | Rust | 345L | 15 symbols | 12 imports | 91 comments
+# capture.rs | Rust | 424L | 17 symbols | 13 imports | 105 comments
 > Path: `src/eastronsdmmonitor/service/capture.rs`
 
 ## Imports
 ```
 use super::bus::ModbusBus;
-use super::history::{cutoff, Device, History, Values};
+use super::history::{cutoff, write_dirty_snapshots, Device, History, Values};
 use super::meter::METRICS;
 use super::supervisor::{Service, ServiceContext, ServiceError, SlotId, StopToken};
 use super::syslog::{DebugSection, SyslogLogger};
@@ -1880,34 +1885,35 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 ```
 
 ## Definitions
 
-- const `pub const CONNECT_TIMEOUT: Duration = super::bus::CONNECT_TIMEOUT;` (L37)
+- const `pub const CONNECT_TIMEOUT: Duration = super::bus::CONNECT_TIMEOUT;` (L38)
 - @brief Connection budget of one endpoint session establishment (re-exported for compatibility).
-- const `pub const WRITE_TIMEOUT: Duration = super::bus::WRITE_TIMEOUT;` (L39)
+- const `pub const WRITE_TIMEOUT: Duration = super::bus::WRITE_TIMEOUT;` (L40)
 - @brief Write budget of one request frame (re-exported for compatibility).
-- const `pub const TICK: Duration = Duration::from_millis(100);` (L41)
+- const `pub const TICK: Duration = Duration::from_millis(100);` (L42)
 - @brief Scheduler tick: the stop token is observed at least this often (DES-114).
-- const `pub const HISTORY_DIR: &str = ".cache/eastronsdmmonitor";` (L43)
+- const `pub const HISTORY_DIR: &str = ".cache/eastronsdmmonitor";` (L44)
 - @brief Default history directory path relative to the home directory (REQ-098).
-- const `const ACTIVE_POWER_METRIC_INDEX: usize = 2;` `priv` (L46)
+- const `const ACTIVE_POWER_METRIC_INDEX: usize = 2;` `priv` (L47)
 - @brief Index of `Active power` inside `METRICS` (used to publish combined power for alerting).
-### struct `pub struct Capture` (L49-69)
+### struct `pub struct Capture` (L50-70)
 - @brief Runner of the `data-capture-monitoring` slot; stateless, every run rebuilds its schedule.
 - @brief Validated effective capture settings of one scheduler iteration.
 - @details Decoded from the full-schema configuration projection, so schema defaults apply
 
-### struct `struct Settings` `priv` `#[derive(PartialEq)]` (L56-69)
+### struct `struct Settings` `priv` `#[derive(PartialEq)]` (L57-70)
 - @brief Ordered endpoint and unit pairs (REQ-087).
 - @brief Monotonic polling period (REQ-088).
 
-### impl `impl Settings` `priv` (L71-125)
+### impl `impl Settings` `priv` (L72-126)
 - @brief Decode the capture settings from the effective configuration.
 - @details Reads the `capture` section (and the alarm gateway endpoint from
-- fn `fn load(context: &ServiceContext, home: &Path) -> Result<Self, ServiceError>` `priv` (L81-112)
+- fn `fn load(context: &ServiceContext, home: &Path) -> Result<Self, ServiceError>` `priv` (L82-113)
   - @brief Decode the capture settings from the effective configuration.
   - @details Reads the `capture` section (and the alarm gateway endpoint from
 `alerting`) under the configuration lock; a missing or invalid member
@@ -1917,16 +1923,16 @@ yields `ServiceError::Failure`. Complexity: O(number of devices).
   - @return Decoded settings.
   - @exception ServiceError::Failure On a poisoned configuration lock or an invalid member.
   - @satisfies REQ-087 REQ-088 REQ-092 REQ-093 REQ-098
-- fn `fn active_endpoints(&self) -> Vec<SocketAddr>` `priv` (L116-124)
+- fn `fn active_endpoints(&self) -> Vec<SocketAddr>` `priv` (L117-125)
   - @brief Collect every active gateway socket address across meters and the physical alarm.
   - @return Endpoints whose shared TCP sessions must remain open.
 
-### fn `fn resolve_home_dir() -> Option<PathBuf>` `priv` (L130-135)
+### fn `fn resolve_home_dir() -> Option<PathBuf>` `priv` (L131-136)
 - @brief Resolve the user home directory from `$HOME`, falling back to `std::env::home_dir`.
 - @details Matches `lifecycle.rs`, `pid_file.rs`, and `core.rs`. Complexity: O(1).
 - @return Resolved home directory path, or `None` when unavailable.
 
-### fn `fn acquire(` `priv` (L149-166)
+### fn `fn acquire(device: Device, bus: &ModbusBus, stop: &StopToken, logger: &SyslogLogger,) -> io::Result<Values>` `priv` (L150-167)
 - @brief Acquire the full metric sweep of one device over the shared per-endpoint Modbus bus.
 - @details Reads every metric in `METRICS` order through `ModbusBus::read_metric`,
 observing `stop` between transactions so an alerting coil write on the
@@ -1940,7 +1946,7 @@ for a whole sweep (REQ-089, DES-126). Complexity: O(metrics) per device.
 - @exception io::Error `Interrupted` on a requested stop, or the first transaction failure.
 - @satisfies DES-126 REQ-089 REQ-091
 
-### fn `fn publish(` `priv` (L182-219)
+### fn `fn publish(context: &ServiceContext, devices: &[Device], history: &History, errors: &BTreeMap<Device, String>,)` `priv` (L183-220)
 - @brief Publish the REST projection of the retained readings and combined active power on the shared board.
 - @details One row per configured device in configuration order: `id` (`endpoint/unit`),
 `epoch` of the latest sample (JSON `null` before the first sample), `error` text of
@@ -1956,48 +1962,68 @@ active power without re-parsing JSON (REQ-099). Complexity: O(devices x metrics)
 - @param errors Last acquisition error per device.
 - @satisfies REQ-095 REQ-097 REQ-099
 
-### impl `impl Service for Capture` `priv` (L221-345)
+### fn `fn checkpoint_shared(shared: &RwLock<History>, dir: &Path, stop: &StopToken,) -> io::Result<()>` `priv` (L232-254)
+- @brief Checkpoint dirty shards from the shared `RwLock<History>` without holding any lock across disk I/O (DES-133).
+- @details Takes a brief read lock to clone dirty shards, writes/fsyncs them lock-free,
+then takes a brief write lock to mark committed snapshots clean.
+Complexity: O(records of dirty shards).
+- @param shared Shared history lock.
+- @param dir Target history directory.
+- @param stop Cooperative stop token observed between shard files.
+- @return `Ok(())` when all dirty shards committed cleanly.
+- @exception io::Error `Interrupted` on cooperative stop, or I/O error.
+- @satisfies DES-114 DES-133 REQ-093
+
+### fn `fn publish_shared(context: &ServiceContext, devices: &[Device], errors: &BTreeMap<Device, String>,)` `priv` (L260-268)
+- @brief Publish the REST projection from the shared `RwLock<History>` under a brief read lock (DES-133).
+- @param context Execution context holding the board.
+- @param devices Configured devices in order.
+- @param errors Last acquisition error per device.
+
+### impl `impl Service for Capture` `priv` (L270-424)
 - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
 - @details Sequence: resolve `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`,
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L236-344)
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L285-423)
   - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
   - @details Sequence: resolve `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`,
-REQ-098), load committed shards, expire and publish once before the loop; then
-every tick re-read settings (hot-reloading `data-dir` by committing dirty shards
-to the previous directory before loading the new one), sweep all devices on the
-shared `ModbusBus` when the poll period elapsed, publish, and checkpoint when the
-save period elapsed (always resetting `saved = Instant::now()` after a completed
-or failed checkpoint, REQ-093). On stop the remaining dirty shards are committed.
-Complexity: O(process lifetime).
+REQ-098), load committed shards into the shared `ServiceBoard::history`
+(DES-133), expire and publish once before the loop; then every tick re-read
+settings (hot-reloading `data-dir` by committing dirty shards lock-free before
+loading the new one), sweep all devices on the shared `ModbusBus` without
+holding any history lock, insert samples under a brief write lock, publish,
+and checkpoint lock-free when the save period elapsed (REQ-093). On stop the
+remaining dirty shards are committed. Complexity: O(process lifetime).
   - @param context Execution context of the current run, consumed by the runner.
   - @return `Ok(())` after a requested stop with a clean final checkpoint.
   - @exception ServiceError::Failure On an unresolvable home directory, an unreadable or
 malformed history directory, an invalid configuration, or a failed final commit.
-  - @satisfies REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-098 DES-114 DES-126
+  - @satisfies REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-098 DES-114 DES-126 DES-133
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`CONNECT_TIMEOUT`|const|pub|37||
-|`WRITE_TIMEOUT`|const|pub|39||
-|`TICK`|const|pub|41||
-|`HISTORY_DIR`|const|pub|43||
-|`ACTIVE_POWER_METRIC_INDEX`|const|priv|46||
-|`Capture`|struct|pub|49-69|pub struct Capture|
-|`Settings`|struct|priv|56-69|struct Settings|
-|`Settings`|impl|priv|71-125|impl Settings|
-|`Settings.load`|fn|priv|81-112|fn load(context: &ServiceContext, home: &Path) -> Result<...|
-|`Settings.active_endpoints`|fn|priv|116-124|fn active_endpoints(&self) -> Vec<SocketAddr>|
-|`resolve_home_dir`|fn|priv|130-135|fn resolve_home_dir() -> Option<PathBuf>|
-|`acquire`|fn|priv|149-166|fn acquire(|
-|`publish`|fn|priv|182-219|fn publish(|
-|`Capture`|impl|priv|221-345|impl Service for Capture|
-|`Capture.run`|fn|priv|236-344|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`CONNECT_TIMEOUT`|const|pub|38||
+|`WRITE_TIMEOUT`|const|pub|40||
+|`TICK`|const|pub|42||
+|`HISTORY_DIR`|const|pub|44||
+|`ACTIVE_POWER_METRIC_INDEX`|const|priv|47||
+|`Capture`|struct|pub|50-70|pub struct Capture|
+|`Settings`|struct|priv|57-70|struct Settings|
+|`Settings`|impl|priv|72-126|impl Settings|
+|`Settings.load`|fn|priv|82-113|fn load(context: &ServiceContext, home: &Path) -> Result<...|
+|`Settings.active_endpoints`|fn|priv|117-125|fn active_endpoints(&self) -> Vec<SocketAddr>|
+|`resolve_home_dir`|fn|priv|131-136|fn resolve_home_dir() -> Option<PathBuf>|
+|`acquire`|fn|priv|150-167|fn acquire(device: Device, bus: &ModbusBus, stop: &StopTo...|
+|`publish`|fn|priv|183-220|fn publish(context: &ServiceContext, devices: &[Device], ...|
+|`checkpoint_shared`|fn|priv|232-254|fn checkpoint_shared(shared: &RwLock<History>, dir: &Path...|
+|`publish_shared`|fn|priv|260-268|fn publish_shared(context: &ServiceContext, devices: &[De...|
+|`Capture`|impl|priv|270-424|impl Service for Capture|
+|`Capture.run`|fn|priv|285-423|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
 
 
 ---
 
-# history.rs | Rust | 269L | 18 symbols | 8 imports | 97 comments
+# history.rs | Rust | 734L | 37 symbols | 9 imports | 180 comments
 > Path: `src/eastronsdmmonitor/service/history.rs`
 
 ## Imports
@@ -2005,6 +2031,7 @@ malformed history directory, an invalid configuration, or a failed final commit.
 use super::meter::METRICS;
 use super::supervisor::StopToken;
 use crate::eastronsdmmonitor::version_check::civil_from_days;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -2014,21 +2041,35 @@ use std::path::{Path, PathBuf};
 
 ## Definitions
 
-- type `pub type Device = (SocketAddr, u8);` (L26)
+- type `pub type Device = (SocketAddr, u8);` (L27)
 - @brief Stable device key: TCP endpoint of the gateway and Modbus unit, independent of order.
-- type `pub type Values = [f32; METRICS.len()];` (L28)
+- type `pub type Values = [f32; METRICS.len()];` (L29)
 - @brief Native register-pair floats in `METRICS` order; NaN denotes an unavailable channel.
-- type `pub type Sample = (i64, Values);` (L30)
+- type `pub type Sample = (i64, Values);` (L31)
 - @brief UTC epoch seconds and the unscaled measurements taken at that instant.
-- const `const DAY: i64 = 86400;` `priv` (L33)
+- const `const DAY: i64 = 86400;` `priv` (L34)
 - @brief Seconds of one UTC day; the shard partition granularity.
-- const `const WIDTH: usize = 8 + METRICS.len() * 4;` `priv` (L35)
+- const `const WIDTH: usize = 8 + METRICS.len() * 4;` `priv` (L36)
 - @brief Binary record width: eight epoch bytes plus one binary32 per collected quantity.
-- const `const SHARD_EXTENSION: &str = "v1";` `priv` (L37)
+- const `const SHARD_EXTENSION: &str = "v1";` `priv` (L38)
 - @brief File extension of a committed shard checkpoint.
-- const `const STAGING_EXTENSION: &str = "pending";` `priv` (L39)
+- const `const STAGING_EXTENSION: &str = "pending";` `priv` (L40)
 - @brief File extension of the staging sibling renamed over a committed checkpoint.
-### fn `pub fn cutoff(now: i64, months: u16) -> i64` (L50-66)
+- const `pub const MAX_HISTORY_BUCKETS: usize = 360;` (L43)
+- @brief Maximum number of time buckets returned by `History::query_consumption` (REQ-116).
+- const `const CLEAN_BUCKET_SECONDS: [i64; 12] = [` `priv` (L46)
+- @brief Clean human-readable bucket durations in seconds (REQ-116).
+- const `const ACTIVE_POWER_IDX: usize = 2;` `priv` (L51)
+- @brief Index of `Active power` (W) inside `METRICS`.
+- const `const IMPORTED_ACTIVE_ENERGY_IDX: usize = 8;` `priv` (L54)
+- @brief Index of `Imported active energy` (kWh raw -> x1000 Wh) inside `METRICS`.
+- const `const TOTAL_ACTIVE_ENERGY_IDX: usize = 12;` `priv` (L57)
+- @brief Index of `Total active energy` (kWh raw -> x1000 Wh) inside `METRICS`.
+### struct `pub struct DirtyShardSnapshot` `#[derive(Debug, Clone)]` (L61-68)
+- @brief Device key of the shard.
+- @brief UTC day number of the shard.
+
+### fn `pub fn cutoff(now: i64, months: u16) -> i64` (L79-95)
 - @brief Compute the retention cutoff `months` calendar months before `now`.
 - @details Subtracts whole UTC calendar months from the civil date of `now`, clamping the day
 to the last day of the target month (March 31 minus one month yields February 28
@@ -2039,32 +2080,32 @@ is located by binary search over day numbers, so no month-length table exists
 - @param months Retention width in calendar months.
 - @return Epoch seconds of the first instant still inside the window.
 
-### struct `struct Shard` `priv` `#[derive(Default, Debug)]` (L72-77)
+### struct `struct Shard` `priv` `#[derive(Default, Debug)]` (L101-106)
 - @brief Chronologically ordered samples of the day.
 - @brief In-memory content differs from the committed checkpoint.
 
-### struct `pub struct History(BTreeMap<(Device, i64), Shard>)` `#[derive(Default, Debug)]` (L83-247)
+### struct `pub struct History(BTreeMap<(Device, i64), Shard>)` `#[derive(Default, Debug)]` (L112-553)
 - @brief Load every committed shard checkpoint of one directory.
-- fn `pub fn load(dir: &Path, stop: &StopToken) -> io::Result<Self>` (L100-153)
-- fn `pub fn insert(&mut self, device: Device, sample: Sample)` (L160-168)
+- fn `pub fn load(dir: &Path, stop: &StopToken) -> io::Result<Self>` (L129-182)
+- fn `pub fn insert(&mut self, device: Device, sample: Sample)` (L189-197)
   - @brief Insert one acquired sample into its device/day shard.
   - @details Keeps the shard chronologically ordered (binary search, insert after equal
 epochs) and marks it dirty. Complexity: O(log records) plus the shift.
   - @param device Device that produced the sample.
   - @param sample Epoch and values to retain.
-- fn `pub fn expire(&mut self, cutoff: i64)` (L175-184)
+- fn `pub fn expire(&mut self, cutoff: i64)` (L204-213)
   - @brief Drop every sample older than the retention cutoff.
   - @details Only shards of days at or before the cutoff day can hold expired samples; each
 touched shard is marked dirty so the next `save` rewrites or deletes its file
 (REQ-092). Complexity: O(discarded samples).
   - @param cutoff First retained instant, as produced by `cutoff`.
-- fn `pub fn latest(&self, device: Device) -> Option<&Sample>` (L191-196)
+- fn `pub fn latest(&self, device: Device) -> Option<&Sample>` (L220-225)
   - @brief Latest retained sample of one device.
   - @details Reverse scan over the day shards of `device`; `None` before the first successful
 acquisition or after full expiry. Complexity: O(days of the device).
   - @param device Device to look up.
   - @return The newest sample, or `None` when nothing is retained.
-- fn `pub fn save(&mut self, dir: &Path, stop: &StopToken) -> io::Result<()>` (L212-234)
+- fn `pub fn save(&mut self, dir: &Path, stop: &StopToken) -> io::Result<()>` (L241-263)
   - @brief Checkpoint every dirty shard, observing the stop token between two shards.
   - @details Periodic checkpoint of the capture loop: creates the directory on demand,
 streams each dirty shard to a `.pending` sibling, fsyncs it, and renames it
@@ -2079,7 +2120,7 @@ Complexity: O(records of dirty shards).
   - @exception io::Error `Interrupted` on a requested stop; on directory creation,
 staging write, fsync, rename, or removal failure.
   - @satisfies DES-114 REQ-093
-- fn `pub fn commit(&mut self, dir: &Path) -> io::Result<()>` (L244-246)
+- fn `pub fn commit(&mut self, dir: &Path) -> io::Result<()>` (L273-275)
   - @brief Final checkpoint of a run: commit every dirty shard regardless of any stop.
   - @details Equal to `save` with a token that is never stopped, so the last
 checkpoint of the capture runner always completes (REQ-093); its
@@ -2088,12 +2129,64 @@ Complexity: O(records of dirty shards).
   - @param dir History directory.
   - @return `Ok(())` after every dirty shard is committed.
   - @exception io::Error On directory creation, staging write, fsync, rename, or removal failure.
+- fn `pub fn snapshot_dirty_shards(&self) -> Vec<DirtyShardSnapshot>` (L282-292)
+- fn `pub fn mark_snapshots_clean(&mut self, committed: &[DirtyShardSnapshot])` (L300-312)
+  - @brief Mark previously checkpointed shards clean if untouched by concurrent inserts (DES-133).
+  - @details Compares row count and latest sample epoch against the committed snapshot so
+any sample inserted while disk I/O was running remains dirty for the next save.
+Complexity: O(committed shards).
+  - @param committed Snapshots successfully written to disk.
+  - @satisfies DES-133
+- fn `pub fn available_range(&self) -> (Option<i64>, Option<i64>)` (L319-331)
+- fn `pub fn select_bucket_seconds(from_epoch: i64, to_epoch: i64, requested: Option<i64>) -> i64` (L344-367)
+- fn `pub fn query_consumption(&self, from_epoch: i64, to_epoch: i64, requested_bucket_seconds: Option<i64>, configured_devices: &[Device],) -> Value` (L381-552)
 
-### impl `impl History` `priv` (L85-247)
+### impl `impl History` `priv` (L114-553)
 - @brief Load every committed shard checkpoint of one directory.
 - @details A missing directory yields an empty history; any other read failure, a file
 
-### fn `fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>` `priv` (L257-269)
+### fn `pub fn write_dirty_snapshots(dir: &Path, snapshots: &[DirtyShardSnapshot], stop: &StopToken,) -> (Vec<DirtyShardSnapshot>, Option<io::Error>)` (L564-593)
+- @brief Write detached dirty shard snapshots to disk without holding any `History` lock (DES-133).
+- @details Observes `stop` between shard files; returns the subset of snapshots that
+succeeded before completion or interruption so the caller can mark only those clean.
+Complexity: O(records of snapshots).
+- @param dir History directory.
+- @param snapshots Detached snapshots produced by `History::snapshot_dirty_shards`.
+- @param stop Cooperative stop token.
+- @return `(committed_snapshots, optional_io_error)`.
+- @satisfies DES-114 DES-133 REQ-093
+
+### struct `struct BucketAcc` `priv` `#[derive(Debug, Default, Clone)]` (L597-622)
+- @brief Carried-over imported energy (kWh) from the sample immediately preceding this bucket.
+- @brief First imported energy (kWh) inside this bucket.
+
+### struct `struct BucketResult` `priv` `#[derive(Debug, Default, Clone, Copy)]` (L626-635)
+- @brief Bucket energy consumption in Watt-hours (Wh).
+- @brief Mean active power in Watts (W).
+
+### impl `impl BucketAcc` `priv` (L637-683)
+- @brief Finalize energy (counter delta or power-integration fallback) and power statistics (REQ-116).
+- @param bucket_seconds Width of the bucket in seconds.
+- @return Finalized `BucketResult`.
+- fn `fn finalize(&self, bucket_seconds: i64) -> BucketResult` `priv` (L641-682)
+  - @brief Finalize energy (counter delta or power-integration fallback) and power statistics (REQ-116).
+  - @param bucket_seconds Width of the bucket in seconds.
+  - @return Finalized `BucketResult`.
+
+### fn `fn finite_f64(value: f32) -> Option<f64>` `priv` (L686-688)
+- @brief Convert a finite `f32` measurement to `Some(f64)`, or `None` for NaN/Inf.
+
+### fn `fn round2(value: f64) -> f64` `priv` (L691-693)
+- @brief Round a float to two decimal places for compact JSON output.
+
+### fn `fn checkpoint_rows(path: &Path, rows: &[Sample]) -> io::Result<()>` `priv` (L700-712)
+- @brief Stream one slice of samples to a staging sibling, fsync it, and rename it over the checkpoint.
+- @param path Committed checkpoint path.
+- @param rows Ordered samples to write.
+- @return `Ok(())` after the atomic rename.
+- @exception io::Error On staging creation, write, flush, fsync, or rename failure.
+
+### fn `fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>` `priv` (L722-734)
 - @brief Stream one shard to a staging sibling, fsync it, and rename it over the checkpoint.
 - @details `File::create` truncates any leftover staging file; the rename is atomic within the
 directory, so a reader of `path` observes either the previous or the new content.
@@ -2106,35 +2199,54 @@ Complexity: O(records).
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`Device`|type|pub|26||
-|`Values`|type|pub|28||
-|`Sample`|type|pub|30||
-|`DAY`|const|priv|33||
-|`WIDTH`|const|priv|35||
-|`SHARD_EXTENSION`|const|priv|37||
-|`STAGING_EXTENSION`|const|priv|39||
-|`cutoff`|fn|pub|50-66|pub fn cutoff(now: i64, months: u16) -> i64|
-|`Shard`|struct|priv|72-77|struct Shard|
-|`History`|struct|pub|83-247|pub struct History(BTreeMap<(Device, i64), Shard>)|
-|`History`|impl|priv|85-247|impl History|
-|`History.load`|fn|pub|100-153|pub fn load(dir: &Path, stop: &StopToken) -> io::Result<S...|
-|`History.insert`|fn|pub|160-168|pub fn insert(&mut self, device: Device, sample: Sample)|
-|`History.expire`|fn|pub|175-184|pub fn expire(&mut self, cutoff: i64)|
-|`History.latest`|fn|pub|191-196|pub fn latest(&self, device: Device) -> Option<&Sample>|
-|`History.save`|fn|pub|212-234|pub fn save(&mut self, dir: &Path, stop: &StopToken) -> i...|
-|`History.commit`|fn|pub|244-246|pub fn commit(&mut self, dir: &Path) -> io::Result<()>|
-|`checkpoint`|fn|priv|257-269|fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>|
+|`Device`|type|pub|27||
+|`Values`|type|pub|29||
+|`Sample`|type|pub|31||
+|`DAY`|const|priv|34||
+|`WIDTH`|const|priv|36||
+|`SHARD_EXTENSION`|const|priv|38||
+|`STAGING_EXTENSION`|const|priv|40||
+|`MAX_HISTORY_BUCKETS`|const|pub|43||
+|`CLEAN_BUCKET_SECONDS`|const|priv|46||
+|`ACTIVE_POWER_IDX`|const|priv|51||
+|`IMPORTED_ACTIVE_ENERGY_IDX`|const|priv|54||
+|`TOTAL_ACTIVE_ENERGY_IDX`|const|priv|57||
+|`DirtyShardSnapshot`|struct|pub|61-68|pub struct DirtyShardSnapshot|
+|`cutoff`|fn|pub|79-95|pub fn cutoff(now: i64, months: u16) -> i64|
+|`Shard`|struct|priv|101-106|struct Shard|
+|`History`|struct|pub|112-553|pub struct History(BTreeMap<(Device, i64), Shard>)|
+|`History`|impl|priv|114-553|impl History|
+|`History.load`|fn|pub|129-182|pub fn load(dir: &Path, stop: &StopToken) -> io::Result<S...|
+|`History.insert`|fn|pub|189-197|pub fn insert(&mut self, device: Device, sample: Sample)|
+|`History.expire`|fn|pub|204-213|pub fn expire(&mut self, cutoff: i64)|
+|`History.latest`|fn|pub|220-225|pub fn latest(&self, device: Device) -> Option<&Sample>|
+|`History.save`|fn|pub|241-263|pub fn save(&mut self, dir: &Path, stop: &StopToken) -> i...|
+|`History.commit`|fn|pub|273-275|pub fn commit(&mut self, dir: &Path) -> io::Result<()>|
+|`History.snapshot_dirty_shards`|fn|pub|282-292|pub fn snapshot_dirty_shards(&self) -> Vec<DirtyShardSnap...|
+|`History.mark_snapshots_clean`|fn|pub|300-312|pub fn mark_snapshots_clean(&mut self, committed: &[Dirty...|
+|`History.available_range`|fn|pub|319-331|pub fn available_range(&self) -> (Option<i64>, Option<i64>)|
+|`History.select_bucket_seconds`|fn|pub|344-367|pub fn select_bucket_seconds(from_epoch: i64, to_epoch: i...|
+|`History.query_consumption`|fn|pub|381-552|pub fn query_consumption(&self, from_epoch: i64, to_epoch...|
+|`write_dirty_snapshots`|fn|pub|564-593|pub fn write_dirty_snapshots(dir: &Path, snapshots: &[Dir...|
+|`BucketAcc`|struct|priv|597-622|struct BucketAcc|
+|`BucketResult`|struct|priv|626-635|struct BucketResult|
+|`BucketAcc`|impl|priv|637-683|impl BucketAcc|
+|`BucketAcc.finalize`|fn|priv|641-682|fn finalize(&self, bucket_seconds: i64) -> BucketResult|
+|`finite_f64`|fn|priv|686-688|fn finite_f64(value: f32) -> Option<f64>|
+|`round2`|fn|priv|691-693|fn round2(value: f64) -> f64|
+|`checkpoint_rows`|fn|priv|700-712|fn checkpoint_rows(path: &Path, rows: &[Sample]) -> io::R...|
+|`checkpoint`|fn|priv|722-734|fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>|
 
 
 ---
 
-# http.rs | Rust | 486L | 29 symbols | 8 imports | 165 comments
+# http.rs | Rust | 694L | 46 symbols | 8 imports | 211 comments
 > Path: `src/eastronsdmmonitor/service/http.rs`
 
 ## Imports
 ```
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -2145,87 +2257,134 @@ use crate::eastronsdmmonitor::service::supervisor::StopToken;
 
 ## Definitions
 
-- const `pub const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;` (L41)
-- @brief Maximum accepted size of one request head in bytes.
-- const `pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);` (L45)
-- @brief Total budget of one connection: deadline of the request head read and timeout of the response write.
+- const `pub const MAX_REQUEST_HEAD_BYTES: usize = 16 * 1024;` (L40)
+- @brief Maximum accepted size of one request head in bytes (DES-129).
+- const `pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;` (L43)
+- @brief Maximum accepted size of one request body in bytes (REQ-114).
+- const `pub const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);` (L47)
+- @brief Total budget of one connection: deadline of the request read and timeout of the response write.
 - @details Bounds the lifetime of one connection thread to about twice this budget (DES-114).
-- const `pub const CONNECTION_THREAD_NAME: &str = "eastronsdmmonitor/connection";` (L48)
+- const `pub const CONNECTION_THREAD_NAME: &str = "eastronsdmmonitor/connection";` (L50)
 - @brief Name of the thread serving one accepted connection.
-- const `pub const POLL_INTERVAL: Duration = Duration::from_millis(100);` (L51)
+- const `pub const POLL_INTERVAL: Duration = Duration::from_millis(100);` (L53)
 - @brief Sleep between two non-blocking accept attempts while idle.
-- const `pub const MAX_ACCEPT_FAILURES: u32 = 100;` (L54)
+- const `pub const MAX_ACCEPT_FAILURES: u32 = 100;` (L56)
 - @brief Consecutive accept failures tolerated before the server reports a failure.
-- const `pub const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";` (L57)
-- @brief Methods accepted by both servers, listed in the `Allow` header.
-### struct `pub struct Request` `#[derive(Debug, Clone, PartialEq, Eq)]` (L63-70)
-- @brief Request method, for example `GET`.
+- const `pub const ALLOWED_METHODS: &str = "GET, HEAD, OPTIONS";` (L59)
+- @brief Default methods accepted on read-only endpoints, listed in the `Allow` header.
+- const `pub const ALLOWED_POST_METHODS: &str = "POST, OPTIONS";` (L62)
+- @brief Methods accepted on POST-only endpoints, listed in the `Allow` header.
+- const `pub const CACHE_CONTROL_NO_STORE: &str = "no-store";` (L65)
+- @brief Default `Cache-Control` value for dynamic API, HTML, and Service Worker responses (REQ-076).
+- const `pub const CACHE_CONTROL_IMMUTABLE_ASSET: &str = "public, max-age=86400, immutable";` (L68)
+- @brief Long-lived `Cache-Control` value for immutable static icon assets (REQ-076).
+### struct `pub struct Request` `#[derive(Debug, Clone, PartialEq, Eq)]` (L72-81)
+- @brief Request method, for example `GET` or `POST`.
 - @brief Request target as received, including an optional query string.
 
-### impl `impl Request` `priv` (L72-90)
+### impl `impl Request` `priv` (L83-146)
 - @brief Return the request target without its query string.
 - @return Path portion of the target.
-- fn `pub fn path(&self) -> &str` (L76-78)
-- fn `pub fn header(&self, name: &str) -> Option<&str>` (L84-89)
+- fn `pub fn path(&self) -> &str` (L87-89)
+- fn `pub fn query(&self) -> Option<&str>` (L94-96)
+- fn `pub fn query_param(&self, key: &str) -> Option<&str>` (L102-107)
+- fn `pub fn header(&self, name: &str) -> Option<&str>` (L113-118)
+- fn `pub fn host(&self) -> Option<&str>` (L123-125)
+- fn `pub fn forwarded_host(&self) -> Option<&str>` (L130-135)
+- fn `pub fn forwarded_proto(&self) -> Option<&str>` (L140-145)
 
-### struct `pub struct Response` `#[derive(Debug, Clone, PartialEq, Eq)]` (L94-107)
+### struct `pub struct Response` `#[derive(Debug, Clone, PartialEq, Eq)]` (L150-167)
 - @brief Status code.
 - @brief Reason phrase matching the status code.
 
-### impl `impl Response` `priv` (L109-185)
-- @brief Build a `200 OK` response.
+### impl `impl Response` `priv` (L169-186)
+- @brief Build a `200 OK` response with `Cache-Control: no-store`.
 - @details Complexity: O(body size).
 - @param content_type `Content-Type` header value.
-- fn `pub fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self` (L115-124)
-  - @brief Build a `200 OK` response.
+- fn `pub fn ok(content_type: &'static str, body: impl Into<Vec<u8>>) -> Self` (L175-185)
+  - @brief Build a `200 OK` response with `Cache-Control: no-store`.
   - @details Complexity: O(body size).
   - @param content_type `Content-Type` header value.
   - @param body Response body bytes.
   - @return Response without cross-origin and `Allow` headers.
-- fn `pub fn json(value: &Value) -> Self` (L131-136)
-  - @brief Build a `200 OK` JSON response from one JSON value.
-  - @details Serializes `value` with the compact serializer of the
-configuration subsystem. Complexity: O(value size).
-  - @param value JSON value to serialize.
-  - @return Response with `application/json; charset=utf-8`.
-- fn `pub fn options() -> Self` (L142-151)
-  - @brief Build a `204 No Content` response for `OPTIONS` preflights.
-  - @details The response emits neither `Content-Type` nor
-`Content-Length`.
-  - @return Empty response.
-- fn `pub fn not_found() -> Self` (L155-157)
-  - @brief Build a `404 Not Found` response.
-  - @return Empty response with a plain-text diagnostic body.
-- fn `pub fn method_not_allowed() -> Self` (L161-166)
-  - @brief Build a `405 Method Not Allowed` response carrying `Allow`.
-  - @return Empty response with a plain-text diagnostic body and `Allow`.
-- fn `pub fn bad_request() -> Self` (L170-172)
-  - @brief Build a `400 Bad Request` response.
-  - @return Empty response with a plain-text diagnostic body.
-- fn `pub fn with_status(mut self, status: u16, reason: &'static str) -> Self` (L180-184)
 
-### trait `pub trait Handler: Send + Sync` (L190-195)
+### fn `pub fn json(value: &Value) -> Self` (L193-198)
+- @brief Build a `200 OK` JSON response from one JSON value.
+- @details Serializes `value` with the compact serializer of the
+configuration subsystem. Complexity: O(value size).
+- @param value JSON value to serialize.
+- @return Response with `application/json; charset=utf-8`.
+
+### fn `pub fn json_with_status(status: u16, reason: &'static str, value: &Value) -> Self` (L205-212)
+- @brief Build a JSON response with a custom HTTP status code and reason phrase.
+- @param status HTTP status code.
+- @param reason HTTP reason phrase.
+- @param value JSON value to serialize.
+- @return Response with `application/json; charset=utf-8`.
+
+### fn `pub fn options() -> Self` (L212-223)
+- @brief Build a `204 No Content` response for `OPTIONS` preflights.
+- @details The response emits neither `Content-Type` nor `Content-Length`.
+- @return Empty response.
+
+### fn `pub fn not_found() -> Self` (L227-229)
+- @brief Build a `404 Not Found` response.
+- @return Response with a plain-text diagnostic body.
+
+### fn `pub fn method_not_allowed() -> Self` (L233-235)
+- @brief Build a `405 Method Not Allowed` response carrying the default `Allow` header.
+- @return Response with a plain-text diagnostic body and `Allow: GET, HEAD, OPTIONS`.
+
+### fn `pub fn method_not_allowed_with(allow: &'static str) -> Self` (L240-249)
+- @brief Build a `405 Method Not Allowed` response with an explicit `Allow` header (REQ-070).
+- @param allow Value of the `Allow` header.
+- @return Response with status `405` and the provided `Allow` header.
+
+### fn `pub fn bad_request() -> Self` (L249-251)
+- @brief Build a `400 Bad Request` response.
+- @return Response with a plain-text diagnostic body.
+
+### fn `pub fn bad_request_with(message: impl Into<String>) -> Self` (L256-262)
+- @brief Build a `400 Bad Request` response with an explicit diagnostic message.
+- @param message Human-readable diagnostic line.
+- @return Plain-text `400 Bad Request` response.
+
+### fn `pub fn payload_too_large() -> Self` (L266-269)
+- @brief Build a `413 Payload Too Large` response (REQ-070, REQ-114).
+- @return Response with status `413` and plain-text body.
+
+### fn `pub fn with_status(mut self, status: u16, reason: &'static str) -> Self` `#[must_use]` (L277-306)
+
+### fn `pub fn with_cache_control(mut self, cache_control: &'static str) -> Self` `#[must_use]` (L287-306)
+
+### fn `pub fn with_header(mut self, name: &'static str, value: impl Into<String>) -> Self` `#[must_use]` (L297-306)
+
+### trait `pub trait Handler: Send + Sync` (L306-311)
 - @brief Answer one request.
-- @param request Parsed request head.
+- @param request Parsed request head and body.
 - @return Response to render.
 
-### fn `fn handle(&self, request: &Request) -> Response` `priv` (L194-199)
+### fn `fn handle(&self, request: &Request) -> Response` `priv` (L310-330)
 - @brief Answer one request.
 - @brief Runtime parameters of one `serve` loop.
-- @param request Parsed request head.
+- @param request Parsed request head and body.
 - @return Response to render.
 
-### struct `pub struct ServeHooks<'a>` (L199-210)
+### struct `pub struct ServeHooks<'a>` (L315-330)
 - @brief Runtime parameters of one `serve` loop.
 - @brief Stop token polled between two accept attempts.
 - @brief Callback invoked once per accepted connection.
 - @details Groups the borrowed callbacks so the loop signature stays fixed.
 
-### enum `pub enum ServeError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L214-219)
+### enum `pub enum ServeError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L330-335)
 - @brief The listener is unusable; the slot must stop and the process restart (REQ-067).
 - @brief The accept loop cannot continue; the slot stops without a process restart.
 
-### fn `pub fn serve(` (L240-296)
+### enum `enum BodyReadError` `priv` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L339-344)
+- @brief Missing/invalid `Content-Length`, unsupported `Transfer-Encoding`, or truncated body.
+- @brief Declared `Content-Length` exceeds `MAX_REQUEST_BODY_BYTES`.
+
+### fn `pub fn serve(listener: TcpListener, handler: Arc<dyn Handler>, hooks: ServeHooks<'_>,) -> Result<(), ServeError>` (L364-420)
 - @brief Accept connections until the stop token is set.
 - @details Switches the listener to non-blocking mode, then loops:
 returns when the stop token is set; calls `on_tick` when the tick
@@ -2236,71 +2395,82 @@ lifecycle signal mask of the calling runner thread) running
 `handle_connection`, so the loop never waits for a peer; sleeps
 `POLL_INTERVAL` when no connection is pending or when `accept`
 fails; reports `ServeError::Failure` after `MAX_ACCEPT_FAILURES`
-consecutive accept or spawn failures. Connection threads still
-running when the loop returns are terminated by the process exit.
-Complexity: O(1) per poll plus one thread spawn per connection.
+consecutive accept or spawn failures. Complexity: O(1) per poll
+plus one thread spawn per connection.
 - @param listener Bound listener owned by the loop; closed when the loop returns.
-- @param handler Handler invoked for `GET` and `HEAD` requests on the connection threads.
+- @param handler Handler invoked for routed requests on the connection threads.
 - @param hooks Stop token, counters, tick callback, and cross-origin policy.
 - @return `Ok(())` when the stop token ended the loop.
 - @exception ServeError::Fatal When the non-blocking mode cannot be set.
 - @exception ServeError::Failure When the accept or spawn failure streak exceeds `MAX_ACCEPT_FAILURES`.
 
-### fn `fn handle_connection(` `priv` (L309-333)
+### fn `fn handle_connection(stream: TcpStream, handler: &dyn Handler, cross_origin: bool,) -> io::Result<()>` `priv` (L433-473)
 - @brief Serve one accepted connection on its own thread.
-- @details Applies the response write timeout, reads the request head under
-the total deadline `CONNECTION_TIMEOUT` (a peer dripping bytes
-cannot hold the thread longer), parses and routes it, writes the
-response, and closes the connection; every I/O failure and every
-expired deadline is client-side and discarded. Complexity:
-O(request head size).
+- @details Sets the socket to blocking mode (DES-129), applies the response
+write timeout, reads the request head and optional bounded body
+under `CONNECTION_TIMEOUT` (REQ-114), parses and routes it,
+writes the response, and closes the connection. Complexity:
+O(request head + body size).
 - @param stream Accepted connection.
-- @param handler Handler invoked for `GET` and `HEAD`.
+- @param handler Handler invoked for routed requests.
 - @param cross_origin Whether responses carry the cross-origin header.
 - @return `Ok(())` when the response was written or the peer was dropped; `Err` on a local setup failure.
+- @satisfies DES-129 REQ-070 REQ-114
 
-### fn `fn read_request_head(` `priv` (L348-383)
-- @brief Read one request head up to the blank line under one total deadline.
-- @details Reads line by line until a blank line ends the head; every read is
-bounded by the time left before `deadline`, so a peer that keeps
-sending bytes without completing the head cannot hold the
-connection thread longer than the budget. `None` results when the
-peer closes first, when the deadline expires, when the head
-exceeds `MAX_REQUEST_HEAD_BYTES`, or when a read fails.
-Complexity: O(head size).
+### fn `fn read_request_head(stream: &TcpStream, reader: &mut impl BufRead, deadline: Instant,) -> io::Result<Option<Vec<u8>>>` `priv` (L484-519)
+- @brief Read one request head up to the blank line under one total deadline (DES-129).
+- @details Reads line by line bounded by the remaining `MAX_REQUEST_HEAD_BYTES`
+budget and the time left before `deadline`. Complexity: O(head size).
 - @param stream Connection whose read timeout follows the remaining budget.
 - @param reader Buffered reader over the connection.
 - @param deadline Instant after which the incomplete head is abandoned.
 - @return `Ok(Some(bytes))` with the head including the blank line, or `Ok(None)`.
 - @exception io::Error When a timeout cannot be applied to the connection.
+- @satisfies DES-129
 
-### fn `pub fn parse_request(head: &[u8]) -> Result<Request, &'static str>` (L393-423)
+### fn `fn read_request_body(stream: &TcpStream, reader: &mut impl BufRead, request: &Request, deadline: Instant,) -> Result<Vec<u8>, BodyReadError>` `priv` (L533-574)
+- @brief Read a bounded request body declared via `Content-Length` within `deadline` (REQ-114).
+- @details Rejects unsupported `Transfer-Encoding` headers with `400 Bad Request`,
+invalid `Content-Length` with `400 Bad Request`, bodies exceeding
+`MAX_REQUEST_BODY_BYTES` with `413 Payload Too Large`, and truncated or
+timed-out bodies with `400 Bad Request`. Complexity: O(body size).
+- @param stream Client socket whose read timeout follows `deadline`.
+- @param reader Buffered reader positioned immediately after the request head.
+- @param request Parsed request head providing `Transfer-Encoding` and `Content-Length`.
+- @param deadline Absolute deadline shared with the head read.
+- @return Body bytes (empty when `Content-Length` is absent or zero).
+- @exception BodyReadError On malformed length, unsupported transfer encoding, or oversize body.
+- @satisfies REQ-070 REQ-114
+
+### fn `pub fn parse_request(head: &[u8]) -> Result<Request, &'static str>` (L585-595)
 - @brief Parse one request head into a `Request`.
 - @details Strict grammar: `METHOD SP TARGET SP HTTP/1.0|1.1` request line
 with exactly two spaces, header fields shaped `Name: value`
 with a non-empty name free of spaces, LF or CRLF line endings.
 Complexity: O(head size).
 - @param head Request head bytes including the terminating blank line.
-- @return Parsed request.
+- @return Parsed request with an empty body vector.
 - @exception `Err(reason)` When the head violates the grammar.
+- @satisfies REQ-070 REQ-114
 
-### fn `fn route(request: &Request, handler: &dyn Handler, cross_origin: bool) -> Response` `priv` (L434-442)
+### fn `fn route(request: &Request, handler: &dyn Handler, cross_origin: bool) -> Response` `priv` (L628-644)
 - @brief Route one parsed request by method.
-- @details `GET` and `HEAD` reach the handler; `OPTIONS` yields `204`;
-every other method yields `405` with `Allow`. The cross-origin
-flag is applied to every produced response (REQ-076).
-Complexity: O(handler cost).
+- @details `GET`, `HEAD`, `POST`, and `DELETE` reach the handler so each
+route enforces its own allowed methods with an accurate `Allow`
+header; `OPTIONS` yields `204`; every other method yields `405`
+with `Allow`. The cross-origin flag is applied to every produced
+response (REQ-076). Complexity: O(handler cost).
 - @param request Parsed request.
 - @param handler Handler of the server.
 - @param cross_origin Whether the response carries the cross-origin header.
 - @return Response of the selected branch.
 
-### fn `fn write_response(` `priv` (L456-486)
+### fn `fn write_response(mut stream: &TcpStream, response: &Response, include_body: bool,) -> io::Result<()>` `priv` (L658-694)
 - @brief Write one response and close the connection.
 - @details Renders the status line, `Content-Type`, `Content-Length`,
-`Cache-Control`, `Connection: close`, the optional
-`Access-Control-Allow-Origin` and `Allow` headers, the blank
-line, and the body unless `include_body` is `false` (`HEAD`).
+per-response `Cache-Control`, `Connection: close`, optional
+`Access-Control-Allow-Origin`, `Allow`, and extra headers, the
+blank line, and the body unless `include_body` is `false` (`HEAD`).
 A `204` response omits the entity headers. Complexity: O(response
 size).
 - @param stream Connection to write.
@@ -2312,35 +2482,52 @@ size).
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`MAX_REQUEST_HEAD_BYTES`|const|pub|41||
-|`CONNECTION_TIMEOUT`|const|pub|45||
-|`CONNECTION_THREAD_NAME`|const|pub|48||
-|`POLL_INTERVAL`|const|pub|51||
-|`MAX_ACCEPT_FAILURES`|const|pub|54||
-|`ALLOWED_METHODS`|const|pub|57||
-|`Request`|struct|pub|63-70|pub struct Request|
-|`Request`|impl|priv|72-90|impl Request|
-|`Request.path`|fn|pub|76-78|pub fn path(&self) -> &str|
-|`Request.header`|fn|pub|84-89|pub fn header(&self, name: &str) -> Option<&str>|
-|`Response`|struct|pub|94-107|pub struct Response|
-|`Response`|impl|priv|109-185|impl Response|
-|`Response.ok`|fn|pub|115-124|pub fn ok(content_type: &'static str, body: impl Into<Vec...|
-|`Response.json`|fn|pub|131-136|pub fn json(value: &Value) -> Self|
-|`Response.options`|fn|pub|142-151|pub fn options() -> Self|
-|`Response.not_found`|fn|pub|155-157|pub fn not_found() -> Self|
-|`Response.method_not_allowed`|fn|pub|161-166|pub fn method_not_allowed() -> Self|
-|`Response.bad_request`|fn|pub|170-172|pub fn bad_request() -> Self|
-|`Response.with_status`|fn|pub|180-184|pub fn with_status(mut self, status: u16, reason: &'stati...|
-|`Handler`|trait|pub|190-195|pub trait Handler: Send + Sync|
-|`handle`|fn|priv|194-199|fn handle(&self, request: &Request) -> Response|
-|`ServeHooks`|struct|pub|199-210|pub struct ServeHooks<'a>|
-|`ServeError`|enum|pub|214-219|pub enum ServeError|
-|`serve`|fn|pub|240-296|pub fn serve(|
-|`handle_connection`|fn|priv|309-333|fn handle_connection(|
-|`read_request_head`|fn|priv|348-383|fn read_request_head(|
-|`parse_request`|fn|pub|393-423|pub fn parse_request(head: &[u8]) -> Result<Request, &'st...|
-|`route`|fn|priv|434-442|fn route(request: &Request, handler: &dyn Handler, cross_...|
-|`write_response`|fn|priv|456-486|fn write_response(|
+|`MAX_REQUEST_HEAD_BYTES`|const|pub|40||
+|`MAX_REQUEST_BODY_BYTES`|const|pub|43||
+|`CONNECTION_TIMEOUT`|const|pub|47||
+|`CONNECTION_THREAD_NAME`|const|pub|50||
+|`POLL_INTERVAL`|const|pub|53||
+|`MAX_ACCEPT_FAILURES`|const|pub|56||
+|`ALLOWED_METHODS`|const|pub|59||
+|`ALLOWED_POST_METHODS`|const|pub|62||
+|`CACHE_CONTROL_NO_STORE`|const|pub|65||
+|`CACHE_CONTROL_IMMUTABLE_ASSET`|const|pub|68||
+|`Request`|struct|pub|72-81|pub struct Request|
+|`Request`|impl|priv|83-146|impl Request|
+|`Request.path`|fn|pub|87-89|pub fn path(&self) -> &str|
+|`Request.query`|fn|pub|94-96|pub fn query(&self) -> Option<&str>|
+|`Request.query_param`|fn|pub|102-107|pub fn query_param(&self, key: &str) -> Option<&str>|
+|`Request.header`|fn|pub|113-118|pub fn header(&self, name: &str) -> Option<&str>|
+|`Request.host`|fn|pub|123-125|pub fn host(&self) -> Option<&str>|
+|`Request.forwarded_host`|fn|pub|130-135|pub fn forwarded_host(&self) -> Option<&str>|
+|`Request.forwarded_proto`|fn|pub|140-145|pub fn forwarded_proto(&self) -> Option<&str>|
+|`Response`|struct|pub|150-167|pub struct Response|
+|`Response`|impl|priv|169-186|impl Response|
+|`Response.ok`|fn|pub|175-185|pub fn ok(content_type: &'static str, body: impl Into<Vec...|
+|`json`|fn|pub|193-198|pub fn json(value: &Value) -> Self|
+|`json_with_status`|fn|pub|205-212|pub fn json_with_status(status: u16, reason: &'static str...|
+|`options`|fn|pub|212-223|pub fn options() -> Self|
+|`not_found`|fn|pub|227-229|pub fn not_found() -> Self|
+|`method_not_allowed`|fn|pub|233-235|pub fn method_not_allowed() -> Self|
+|`method_not_allowed_with`|fn|pub|240-249|pub fn method_not_allowed_with(allow: &'static str) -> Self|
+|`bad_request`|fn|pub|249-251|pub fn bad_request() -> Self|
+|`bad_request_with`|fn|pub|256-262|pub fn bad_request_with(message: impl Into<String>) -> Self|
+|`payload_too_large`|fn|pub|266-269|pub fn payload_too_large() -> Self|
+|`with_status`|fn|pub|277-306|pub fn with_status(mut self, status: u16, reason: &'stati...|
+|`with_cache_control`|fn|pub|287-306|pub fn with_cache_control(mut self, cache_control: &'stat...|
+|`with_header`|fn|pub|297-306|pub fn with_header(mut self, name: &'static str, value: i...|
+|`Handler`|trait|pub|306-311|pub trait Handler: Send + Sync|
+|`handle`|fn|priv|310-330|fn handle(&self, request: &Request) -> Response|
+|`ServeHooks`|struct|pub|315-330|pub struct ServeHooks<'a>|
+|`ServeError`|enum|pub|330-335|pub enum ServeError|
+|`BodyReadError`|enum|priv|339-344|enum BodyReadError|
+|`serve`|fn|pub|364-420|pub fn serve(listener: TcpListener, handler: Arc<dyn Hand...|
+|`handle_connection`|fn|priv|433-473|fn handle_connection(stream: TcpStream, handler: &dyn Han...|
+|`read_request_head`|fn|priv|484-519|fn read_request_head(stream: &TcpStream, reader: &mut imp...|
+|`read_request_body`|fn|priv|533-574|fn read_request_body(stream: &TcpStream, reader: &mut imp...|
+|`parse_request`|fn|pub|585-595|pub fn parse_request(head: &[u8]) -> Result<Request, &'st...|
+|`route`|fn|priv|628-644|fn route(request: &Request, handler: &dyn Handler, cross_...|
+|`write_response`|fn|priv|658-694|fn write_response(mut stream: &TcpStream, response: &Resp...|
 
 
 ---
@@ -2392,9 +2579,9 @@ Complexity: O(process lifetime).
 
 ### fn `fn supervise(logger: &Arc<SyslogLogger>) -> i32` `priv` `#[cfg(not(target_os = "linux"))]` (L147-150)
 
-### fn `fn run_until_signal(` `priv` `#[cfg(target_os = "linux")]` (L166-230)
+### fn `fn run_until_signal(hub: &SignalHub, logger: &Arc<SyslogLogger>, pid_path: &Path, recorded_pid: Option<u32>, started_epoch: i64,) -> i32` `priv` `#[cfg(target_os = "linux")]` (L166-230)
 
-### fn `fn event_loop(` `priv` `#[cfg(target_os = "linux")]` (L245-284)
+### fn `fn event_loop(hub: &SignalHub, logger: &Arc<SyslogLogger>, board: &Arc<ServiceBoard>, configuration: &Arc<RwLock<EffectiveConfig>>, supervisor: &mut Supervisor,) -> i32` `priv` `#[cfg(target_os = "linux")]` (L245-284)
 
 ### fn `fn reload_configuration(configuration: &Arc<RwLock<EffectiveConfig>>, logger: &Arc<SyslogLogger>)` `priv` `#[cfg(target_os = "linux")]` (L294-319)
 
@@ -2402,7 +2589,7 @@ Complexity: O(process lifetime).
 
 ### fn `fn runners() -> [Option<Arc<dyn Service>>; 4]` `priv` `#[cfg(target_os = "linux")]` (L357-364)
 
-### fn `fn exit_label(exit: i32) -> &'static str` `priv` `#[must_use]` (L371-379)
+### fn `fn exit_label(exit: i32) -> &'static str` `priv` `#[must_use]` (L371-378)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -2417,12 +2604,12 @@ Complexity: O(process lifetime).
 |`run_service`|fn|pub|81-89|pub fn run_service() -> i32|
 |`supervise`|fn|priv|99-139|fn supervise(logger: &Arc<SyslogLogger>) -> i32|
 |`supervise`|fn|priv|147-150|fn supervise(logger: &Arc<SyslogLogger>) -> i32|
-|`run_until_signal`|fn|priv|166-230|fn run_until_signal(|
-|`event_loop`|fn|priv|245-284|fn event_loop(|
+|`run_until_signal`|fn|priv|166-230|fn run_until_signal(hub: &SignalHub, logger: &Arc<SyslogL...|
+|`event_loop`|fn|priv|245-284|fn event_loop(hub: &SignalHub, logger: &Arc<SyslogLogger>...|
 |`reload_configuration`|fn|priv|294-319|fn reload_configuration(configuration: &Arc<RwLock<Effect...|
 |`load_effective_configuration`|fn|priv|329-350|fn load_effective_configuration(logger: &Arc<SyslogLogger...|
 |`runners`|fn|priv|357-364|fn runners() -> [Option<Arc<dyn Service>>; 4]|
-|`exit_label`|fn|priv|371-379|fn exit_label(exit: i32) -> &'static str|
+|`exit_label`|fn|priv|371-378|fn exit_label(exit: i32) -> &'static str|
 
 
 ---
@@ -2488,7 +2675,7 @@ Complexity: O(bytes length).
 - @param bytes Frame bytes to format.
 - @return Uppercase hex representation, for example `05 05 00 00 FF 00 8D B2`.
 
-### fn `pub fn write_single_coil(` (L179-224)
+### fn `pub fn write_single_coil(stream: &mut TcpStream, unit: u8, coil: u16, active: bool,) -> io::Result<()>` (L179-224)
 - @brief Write a single Modbus RTU coil (function `0x05`) on one RS-485 unit.
 - @details Sends `[unit, 0x05, coil_hi, coil_lo, value_hi, value_lo, crc_lo, crc_hi]`
 where `value` is `0xFF00` when `active` is `true` and `0x0000` otherwise
@@ -2517,92 +2704,13 @@ on header, echo, exception, or CRC16 failure.
 |`COIL_ON`|const|pub|145||
 |`COIL_OFF`|const|pub|148||
 |`format_hex`|fn|pub|155-161|pub fn format_hex(bytes: &[u8]) -> String|
-|`write_single_coil`|fn|pub|179-224|pub fn write_single_coil(|
+|`write_single_coil`|fn|pub|179-224|pub fn write_single_coil(stream: &mut TcpStream, unit: u8...|
 
 
 ---
 
-# mod.rs | Rust | 49L | 15 symbols | 0 imports | 27 comments
+# mod.rs | Rust | 51L | 0 symbols | 0 imports | 23 comments
 > Path: `src/eastronsdmmonitor/service/mod.rs`
-
-## Definitions
-
-### mod `pub mod alerting` (L29-49)
-- @brief Root of the service-mode module tree of `eastronsdmmonitor`.
-!
-- @details Declares the leaf modules held under
-! `src/eastronsdmmonitor/service/` (DES-111) and re-exports the
-! composition-root surface of `lifecycle`: the `service`
-! subcommand predicate (REQ-054), the process entry `run_service`
-! (PRJ-010), the exit statuses (A-24), the listen endpoints
-! (CTN-015), and the soft-shutdown grace period (REQ-056).
-! Module map:
-! - `lifecycle`: composition root; PID file, signal hub, configuration
-! reload pipeline, event loop, exit statuses, listen endpoints.
-! - `supervisor`: slot registry, stop tokens, status board, `Service`
-! trait, thread launch and software stop.
-! - `signal_hub`: self-pipe delivery of the lifecycle signals.
-! - `pid_file`: exclusive PID file guard.
-! - `syslog`: `syslog(3)` logger.
-! - `http`: blocking HTTP/1.1 server used by both servers.
-! - `bus`: shared per-endpoint TCP-to-RS485 Modbus RTU session manager.
-! - `capture`: `data-capture-monitoring` slot; shared-bus schedule and REST projection.
-! - `meter`: RTU request/reply transactions (FC04 reads and FC05 coil writes) and quantity table.
-! - `history`: retained readings, retention window, and shard checkpoints.
-! - `alerting`: `alerting` slot; four-state hysteresis FSM, Pushover, and RS-485 physical alarm.
-! - `pushover`: blocking Pushover HTTPS notification client.
-! - `web_app`: `http-server` slot serving the status application.
-! - `rest_api`: `rest-api` slot serving `/api/status`.
-! - `system_metrics`: `/proc` sampler of CPU, load, and memory.
-!
-- @satisfies DES-111 DES-126 DES-127 PRJ-010 PRJ-014
-
-### mod `pub mod bus` (L30-49)
-
-### mod `pub mod capture` (L31-49)
-
-### mod `pub mod history` (L32-49)
-
-### mod `pub mod http` (L33-49)
-
-### mod `pub mod lifecycle` (L34-49)
-
-### mod `pub mod meter` (L35-49)
-
-### mod `pub mod pid_file` (L36-49)
-
-### mod `pub mod pushover` (L37-49)
-
-### mod `pub mod rest_api` (L38-49)
-
-### mod `pub mod signal_hub` `#[cfg(unix)]` (L40-49)
-
-### mod `pub mod supervisor` (L41-49)
-
-### mod `pub mod syslog` (L42-49)
-
-### mod `pub mod system_metrics` (L43-49)
-
-### mod `pub mod web_app` (L44-49)
-
-## Symbol Index
-|Symbol|Kind|Vis|Lines|Sig|
-|---|---|---|---|---|
-|`alerting`|mod|pub|29-49||
-|`bus`|mod|pub|30-49||
-|`capture`|mod|pub|31-49||
-|`history`|mod|pub|32-49||
-|`http`|mod|pub|33-49||
-|`lifecycle`|mod|pub|34-49||
-|`meter`|mod|pub|35-49||
-|`pid_file`|mod|pub|36-49||
-|`pushover`|mod|pub|37-49||
-|`rest_api`|mod|pub|38-49||
-|`signal_hub`|mod|pub|40-49||
-|`supervisor`|mod|pub|41-49||
-|`syslog`|mod|pub|42-49||
-|`system_metrics`|mod|pub|43-49||
-|`web_app`|mod|pub|44-49||
 
 
 ---
@@ -2642,11 +2750,11 @@ use crate::eastronsdmmonitor::version_check;
   - @param error Underlying I/O error.
   - @return Error value carrying the diagnostic.
 
-### impl `impl fmt::Display for PidFileError` `priv` (L55-70)
+### impl `impl fmt::Display for PidFileError` `priv` (L55-69)
 - @brief Render the user-facing diagnostic.
 - @param f Output formatter.
 - @return `fmt::Result` of the formatter.
-- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L59-69)
+- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L59-68)
   - @brief Render the user-facing diagnostic.
   - @param f Output formatter.
   - @return `fmt::Result` of the formatter.
@@ -2698,8 +2806,8 @@ leading decimal integer. Complexity: O(file size).
 |`PidFileError`|enum|pub|36-41|pub enum PidFileError|
 |`PidFileError`|impl|priv|43-53|impl PidFileError|
 |`PidFileError.from_io`|fn|priv|50-52|fn from_io(action: &str, path: &Path, error: &io::Error) ...|
-|`fmt`|impl|priv|55-70|impl fmt::Display for PidFileError|
-|`fmt.fmt`|fn|priv|59-69|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`PidFileError`|impl|priv|55-69|impl fmt::Display for PidFileError|
+|`PidFileError.fmt`|fn|priv|59-68|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
 |`PidFile`|struct|pub|77-82|pub struct PidFile|
 |`PidFile`|impl|priv|84-140|impl PidFile|
 |`PidFile.acquire`|fn|pub|95-122|pub fn acquire(path: &Path) -> Result<Self, PidFileError>|
@@ -2739,7 +2847,7 @@ use crate::eastronsdmmonitor::management::PROGRAM_NAME;
 - @brief Pushover application API token.
 - @brief Pushover recipient user key.
 
-### fn `pub fn build_form_fields(payload: &PushoverMessage) -> Vec<(&'static str, String)>` `#[must_use]` (L54-67)
+### fn `pub fn build_form_fields(payload: &PushoverMessage) -> Vec<(&'static str, String)>` `#[must_use]` (L54-65)
 
 ### trait `pub trait PushoverSender: Send + Sync` (L73-78)
 - @brief Deliver one Pushover notification.
@@ -2790,7 +2898,7 @@ strings. Complexity: O(message length).
 |`EMERGENCY_RETRY_SECONDS`|const|pub|25||
 |`EMERGENCY_EXPIRE_SECONDS`|const|pub|28||
 |`PushoverMessage`|struct|pub|32-43|pub struct PushoverMessage|
-|`build_form_fields`|fn|pub|54-67|pub fn build_form_fields(payload: &PushoverMessage) -> Ve...|
+|`build_form_fields`|fn|pub|54-65|pub fn build_form_fields(payload: &PushoverMessage) -> Ve...|
 |`PushoverSender`|trait|pub|73-78|pub trait PushoverSender: Send + Sync|
 |`send`|fn|priv|77-82|fn send(&self, payload: &PushoverMessage) -> Result<(), S...|
 |`HttpPushoverSender`|struct|pub|82-89|pub struct HttpPushoverSender|
@@ -2807,7 +2915,7 @@ strings. Complexity: O(message length).
 
 ---
 
-# rest_api.rs | Rust | 253L | 18 symbols | 11 imports | 69 comments
+# rest_api.rs | Rust | 515L | 29 symbols | 11 imports | 93 comments
 > Path: `src/eastronsdmmonitor/service/rest_api.rs`
 
 ## Imports
@@ -2819,7 +2927,7 @@ use serde_json::{json, Value};
 use crate::eastronsdmmonitor::config;
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
-use crate::eastronsdmmonitor::service::http::{self, Request, Response, ServeHooks};
+use crate::eastronsdmmonitor::service::history::Device;
 use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
 use crate::eastronsdmmonitor::version_check;
@@ -2827,30 +2935,42 @@ use crate::eastronsdmmonitor::version_check;
 
 ## Definitions
 
-- const `pub const REST_LISTEN_ENDPOINT: &str = "127.0.0.1:18081";` (L39)
+- const `pub const REST_LISTEN_ENDPOINT: &str = "127.0.0.1:18081";` (L41)
 - @brief Loopback listen endpoint of the REST service (CTN-015).
-- const `pub const STATUS_PATH: &str = "/api/status";` (L42)
+- const `pub const STATUS_PATH: &str = "/api/status";` (L44)
 - @brief Path of the status document (REQ-071).
-- const `const TICK_INTERVAL: Duration = Duration::from_secs(1);` `priv` (L45)
+- const `pub const HISTORY_PATH: &str = "/api/history";` (L47)
+- @brief Path of the historical consumption query endpoint (REQ-115).
+- const `pub const PUSH_VAPID_PATH: &str = "/api/push/vapid-public-key";` (L50)
+- @brief Path exposing the base64url VAPID public key (REQ-117).
+- const `pub const PUSH_SUBSCRIBE_PATH: &str = "/api/push/subscribe";` (L53)
+- @brief Path registering a browser Web Push subscription (REQ-117).
+- const `pub const PUSH_UNSUBSCRIBE_PATH: &str = "/api/push/unsubscribe";` (L56)
+- @brief Path removing a browser Web Push subscription (REQ-117).
+- const `pub const PUSH_TEST_PATH: &str = "/api/push/test";` (L59)
+- @brief Path triggering a test Web Push alert notification (REQ-117).
+- const `const TICK_INTERVAL: Duration = Duration::from_secs(1);` `priv` (L62)
 - @brief Delay between two system metrics refreshes (REQ-075).
-### fn `pub fn rest_port() -> &'static str` `#[must_use]` (L51-56)
+- const `const DEFAULT_HISTORY_SPAN_SECONDS: i64 = 86_400;` `priv` (L65)
+- @brief Default history query span in seconds (`24` hours) when `from` is omitted.
+### fn `pub fn rest_port() -> &'static str` `#[must_use]` (L71-83)
 
-### struct `pub struct RestApi` `#[derive(Debug, Clone, Copy, Default)]` (L61-70)
+### struct `pub struct RestApi` `#[derive(Debug, Clone, Copy, Default)]` (L81-90)
 - @brief Build the runner.
-- fn `pub fn new() -> Self` (L67-69)
+- fn `pub fn new() -> Self` (L87-89)
   - @brief Build the runner.
   - @details Complexity: O(1).
   - @return Runner instance.
 
-### impl `impl RestApi` `priv` (L63-70)
+### impl `impl RestApi` `priv` (L83-90)
 - @brief Build the runner.
 - @details Complexity: O(1).
 - @return Runner instance.
 
-### impl `impl Service for RestApi` `priv` (L72-113)
+### impl `impl Service for RestApi` `priv` (L92-133)
 - @brief Bind the REST endpoint and serve until the stop token is set.
 - @details A bind failure is `ServiceError::Fatal` (REQ-067); the idle
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L82-112)
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L102-132)
   - @brief Bind the REST endpoint and serve until the stop token is set.
   - @details A bind failure is `ServiceError::Fatal` (REQ-067); the idle
 tick refreshes the system sampler through `SystemSampler::refresh`
@@ -2861,65 +2981,92 @@ Complexity: O(requests) plus O(file size) per tick.
   - @exception ServiceError::Fatal When `REST_LISTEN_ENDPOINT` cannot be bound.
   - @exception ServiceError::Failure When the accept loop cannot continue.
 
-### struct `struct RestHandler` `priv` `#[derive(Debug)]` (L117-128)
-- @brief Shared status board.
+### struct `pub struct RestHandler` `#[derive(Debug)]` (L137-148)
+- @brief Shared status board holding meters, alerting, history, and Web Push manager.
 - @brief Shared effective configuration.
 
-### impl `impl RestHandler` `priv` (L130-232)
-- @brief Build the status document (DES-124).
-- @details Member order: `application`, `threads`, `time`, `system`.
-- fn `fn status_document(&self) -> Value` `priv` (L136-143)
-- fn `fn application_document(&self) -> Value` `priv` (L148-168)
-  - @brief Build the `application` member (REQ-073).
+### impl `impl RestHandler` `priv` (L150-450)
+- @brief Construct a REST handler bound to the shared service state.
+- @param board Shared status board.
+- @param configuration Shared effective configuration.
+- fn `pub fn new(board: Arc<ServiceBoard>, configuration: ConfigHandle, metrics: Arc<Mutex<SystemSampler>>, logger: Arc<SyslogLogger>, pid: u32,) -> Self` (L159-173)
+- fn `fn status_document(&self) -> Value` `priv` (L180-187)
+- fn `fn application_document(&self) -> Value` `priv` (L192-220)
+  - @brief Build the `application` member (REQ-073, REQ-109, REQ-119).
   - @details Complexity: O(configuration size).
   - @return JSON value of the application record.
-- fn `fn threads_document(&self) -> Value` `priv` (L174-191)
+- fn `fn threads_document(&self) -> Value` `priv` (L226-243)
   - @brief Build the `threads` member (REQ-072).
   - @details One entry per registry slot in registry order. Complexity:
 O(number of slots).
   - @return JSON array of the slot records.
-- fn `fn time_document(&self) -> Value` `priv` (L196-202)
+- fn `fn time_document(&self) -> Value` `priv` (L248-254)
   - @brief Build the `time` member.
   - @details Complexity: O(1).
   - @return JSON value holding the UTC timestamp and the epoch seconds.
-- fn `fn system_document(&self) -> Value` `priv` (L208-231)
+- fn `fn system_document(&self) -> Value` `priv` (L260-283)
   - @brief Build the `system` member (REQ-074).
   - @details Reads the latest published sample; a poisoned sampler
 publishes `Null` metrics. Complexity: O(1).
   - @return JSON value of the system metrics.
+- fn `fn configured_devices(&self) -> Vec<Device>` `priv` (L287-297)
+  - @brief Resolve configured meter devices from the effective configuration.
+  - @return Configured `Device` list (empty if unconfigured or unreadable).
+- fn `fn handle_history(&self, request: &Request) -> Response` `priv` (L303-341)
+  - @brief Answer `GET /api/history` with bucketed per-meter consumption (REQ-115, REQ-116).
+  - @param request Incoming request holding optional `from`, `to`, and `bucket` query parameters.
+  - @return JSON history document or `400 Bad Request` on invalid parameters.
+  - @satisfies DES-133 REQ-115 REQ-116
+- fn `fn handle_push_subscribe(&self, request: &Request) -> Response` `priv` (L347-384)
+  - @brief Answer `POST /api/push/subscribe` by validating and storing one Web Push subscription (REQ-117).
+  - @param request Incoming POST request containing the browser `PushSubscription` JSON.
+  - @return `200 OK` JSON confirmation or `400 Bad Request` on validation failure.
+  - @satisfies REQ-117
+- fn `fn handle_push_unsubscribe(&self, request: &Request) -> Response` `priv` (L390-413)
+  - @brief Answer `POST /api/push/unsubscribe` by removing a subscription endpoint (REQ-117).
+  - @param request Incoming POST request containing `{"endpoint": "..."}`.
+  - @return `200 OK` JSON result or `400 Bad Request` on invalid JSON.
+  - @satisfies REQ-117
+- fn `fn handle_push_test(&self, request: &Request) -> Response` `priv` (L419-449)
+  - @brief Answer `POST /api/push/test` by sending a live test Web Push notification (REQ-117).
+  - @param request Incoming POST request with optional `{"endpoint": "..."}` filter.
+  - @return `200 OK` JSON dispatch report.
+  - @satisfies REQ-117 REQ-118
 
-### impl `impl http::Handler for RestHandler` `priv` (L234-253)
-- @brief Answer `GET /api/status` with the status document.
-- @details Every other path returns `404` (REQ-070); the cross-origin
-- fn `fn handle(&self, request: &Request) -> Response` `priv` (L241-252)
-  - @brief Answer `GET /api/status` with the status document.
-  - @details Every other path returns `404` (REQ-070); the cross-origin
-flag marks every produced response (REQ-076). Complexity:
-O(number of slots).
-  - @param request Parsed request.
-  - @return JSON response or `404`.
+### impl `impl http::Handler for RestHandler` `priv` (L452-515)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`REST_LISTEN_ENDPOINT`|const|pub|39||
-|`STATUS_PATH`|const|pub|42||
-|`TICK_INTERVAL`|const|priv|45||
-|`rest_port`|fn|pub|51-56|pub fn rest_port() -> &'static str|
-|`RestApi`|struct|pub|61-70|pub struct RestApi|
-|`RestApi`|impl|priv|63-70|impl RestApi|
-|`RestApi.new`|fn|pub|67-69|pub fn new() -> Self|
-|`RestApi`|impl|priv|72-113|impl Service for RestApi|
-|`RestApi.run`|fn|priv|82-112|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
-|`RestHandler`|struct|priv|117-128|struct RestHandler|
-|`RestHandler`|impl|priv|130-232|impl RestHandler|
-|`RestHandler.status_document`|fn|priv|136-143|fn status_document(&self) -> Value|
-|`RestHandler.application_document`|fn|priv|148-168|fn application_document(&self) -> Value|
-|`RestHandler.threads_document`|fn|priv|174-191|fn threads_document(&self) -> Value|
-|`RestHandler.time_document`|fn|priv|196-202|fn time_document(&self) -> Value|
-|`RestHandler.system_document`|fn|priv|208-231|fn system_document(&self) -> Value|
-|`http`|impl|priv|234-253|impl http::Handler for RestHandler|
-|`http.handle`|fn|priv|241-252|fn handle(&self, request: &Request) -> Response|
+|`REST_LISTEN_ENDPOINT`|const|pub|41||
+|`STATUS_PATH`|const|pub|44||
+|`HISTORY_PATH`|const|pub|47||
+|`PUSH_VAPID_PATH`|const|pub|50||
+|`PUSH_SUBSCRIBE_PATH`|const|pub|53||
+|`PUSH_UNSUBSCRIBE_PATH`|const|pub|56||
+|`PUSH_TEST_PATH`|const|pub|59||
+|`TICK_INTERVAL`|const|priv|62||
+|`DEFAULT_HISTORY_SPAN_SECONDS`|const|priv|65||
+|`rest_port`|fn|pub|71-83|pub fn rest_port() -> &'static str|
+|`RestApi`|struct|pub|81-90|pub struct RestApi|
+|`RestApi`|impl|priv|83-90|impl RestApi|
+|`RestApi.new`|fn|pub|87-89|pub fn new() -> Self|
+|`RestApi`|impl|priv|92-133|impl Service for RestApi|
+|`RestApi.run`|fn|priv|102-132|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`RestHandler`|struct|pub|137-148|pub struct RestHandler|
+|`RestHandler`|impl|priv|150-450|impl RestHandler|
+|`RestHandler.new`|fn|pub|159-173|pub fn new(board: Arc<ServiceBoard>, configuration: Confi...|
+|`RestHandler.status_document`|fn|priv|180-187|fn status_document(&self) -> Value|
+|`RestHandler.application_document`|fn|priv|192-220|fn application_document(&self) -> Value|
+|`RestHandler.threads_document`|fn|priv|226-243|fn threads_document(&self) -> Value|
+|`RestHandler.time_document`|fn|priv|248-254|fn time_document(&self) -> Value|
+|`RestHandler.system_document`|fn|priv|260-283|fn system_document(&self) -> Value|
+|`RestHandler.configured_devices`|fn|priv|287-297|fn configured_devices(&self) -> Vec<Device>|
+|`RestHandler.handle_history`|fn|priv|303-341|fn handle_history(&self, request: &Request) -> Response|
+|`RestHandler.handle_push_subscribe`|fn|priv|347-384|fn handle_push_subscribe(&self, request: &Request) -> Res...|
+|`RestHandler.handle_push_unsubscribe`|fn|priv|390-413|fn handle_push_unsubscribe(&self, request: &Request) -> R...|
+|`RestHandler.handle_push_test`|fn|priv|419-449|fn handle_push_test(&self, request: &Request) -> Response|
+|`RestHandler`|impl|priv|452-515|impl http::Handler for RestHandler|
 
 
 ---
@@ -3037,7 +3184,7 @@ thread. Complexity: O(1).
 
 ---
 
-# supervisor.rs | Rust | 787L | 63 symbols | 12 imports | 265 comments
+# supervisor.rs | Rust | 805L | 64 symbols | 14 imports | 273 comments
 > Path: `src/eastronsdmmonitor/service/supervisor.rs`
 
 ## Imports
@@ -3051,139 +3198,151 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use serde_json::Value;
 use crate::eastronsdmmonitor::service::bus::ModbusBus;
+use crate::eastronsdmmonitor::service::history::History;
 use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
+use crate::eastronsdmmonitor::service::web_push::WebPushManager;
 use crate::eastronsdmmonitor::version_check;
 ```
 
 ## Definitions
 
-### enum `pub enum SlotId` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L42-51)
+### enum `pub enum SlotId` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L44-53)
 - @brief `http-server`: serves the status application (REQ-068, REQ-069).
 - @brief `rest-api`: serves `/api/status` (REQ-071).
 
-### impl `impl SlotId` `priv` (L53-109)
+### impl `impl SlotId` `priv` (L55-74)
 - @brief Every slot in registry order.
-- const `pub const ALL: [SlotId; 4] = [` (L55)
+- const `pub const ALL: [SlotId; 4] = [` (L57)
   - @brief Every slot in registry order.
-- const `pub const fn id(self) -> &'static str` (L65)
-- const `pub const fn name(self) -> &'static str` (L77)
-- const `pub const fn detail(self) -> &'static str` (L89)
-- const `pub const fn index(self) -> usize` (L101)
+- fn `pub const fn id(self) -> &'static str` (L67-73)
 
-### enum `pub enum ServiceState` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L113-126)
+### fn `pub const fn name(self) -> &'static str` `#[must_use]` (L79-85)
+
+### fn `pub const fn detail(self) -> &'static str` `#[must_use]` (L91-97)
+
+### fn `pub const fn index(self) -> usize` `#[must_use]` (L103-110)
+
+### enum `pub enum ServiceState` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L115-128)
 - @brief Slot declared without runner (DES-113).
 - @brief Thread spawned; the runner has not reported `Running` yet.
 
-### impl `impl ServiceState` `priv` (L128-142)
+### impl `impl ServiceState` `priv` (L130-143)
 - @brief Lowercase label published in the status document.
 - @return State label.
-- const `pub const fn label(self) -> &'static str` (L132)
+- fn `pub const fn label(self) -> &'static str` (L134-142)
 
-### struct `pub struct ServiceStatus` `#[derive(Debug, Clone, PartialEq, Eq)]` (L146-159)
+### struct `pub struct ServiceStatus` `#[derive(Debug, Clone, PartialEq, Eq)]` (L148-161)
 - @brief Slot identifier.
 - @brief Slot display name.
 
-### enum `pub enum ProcessPhase` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L163-176)
+### enum `pub enum ProcessPhase` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L165-178)
 - @brief Runner threads are being started.
 - @brief Every implemented slot started; the event loop waits.
 
-### impl `impl ProcessPhase` `priv` (L178-192)
+### impl `impl ProcessPhase` `priv` (L180-193)
 - @brief Lowercase label published in the status document.
 - @return Phase label.
-- const `pub const fn label(self) -> &'static str` (L182)
+- fn `pub const fn label(self) -> &'static str` (L184-192)
 
-### struct `pub struct ServiceBoard` `#[derive(Debug)]` (L199-216)
+### struct `pub struct ServiceBoard` `#[derive(Debug)]` (L201-222)
 - @brief Read-only REST projection of the latest capture cycle (REQ-095).
 - @brief Read-only REST projection of the live alerting state and hysteresis progress (REQ-109).
 
-### impl `impl ServiceBoard` `priv` (L218-352)
+### impl `impl ServiceBoard` `priv` (L224-370)
 - @brief Build the board in the `Starting` phase with every slot `Reserved`.
 - @details Complexity: O(number of slots).
 - @param started_epoch Epoch seconds of the process start.
-- fn `pub fn new(started_epoch: i64) -> Self` (L223-234)
+- fn `pub fn new(started_epoch: i64) -> Self` (L229-231)
   - @brief Build the board in the `Starting` phase with every slot `Reserved`.
   - @details Complexity: O(number of slots).
   - @param started_epoch Epoch seconds of the process start.
   - @return Board with the initial records.
-- fn `pub fn set_total_active_power(&self, watts: Option<f64>)` (L239-243)
+- fn `pub fn with_web_push(started_epoch: i64, web_push: Arc<WebPushManager>) -> Self` (L239-252)
+  - @brief Build the board with an injected `WebPushManager` (for isolated tests).
+  - @details Complexity: O(number of slots).
+  - @param started_epoch Epoch seconds of the process start.
+  - @param web_push Shared Web Push manager.
+  - @return Board with the initial records.
+  - @satisfies DES-131 DES-133
+- fn `pub fn set_total_active_power(&self, watts: Option<f64>)` (L257-261)
   - @brief Publish the latest combined active power across all configured meters (REQ-099).
   - @details No-op on a poisoned lock. Complexity: O(1).
   - @param watts Combined active power in Watts, or `None` when any contributor is unavailable.
-- fn `pub fn total_active_power(&self) -> Option<f64>` (L249-251)
-- fn `fn initial_states() -> Vec<ServiceStatus>` `priv` (L257-269)
+- fn `pub fn total_active_power(&self) -> Option<f64>` (L267-269)
+- fn `fn initial_states() -> Vec<ServiceStatus>` `priv` (L275-287)
   - @brief Build the initial slot records.
   - @details Every slot starts `Reserved` at the process start epoch with
 its default detail. Complexity: O(number of slots).
   - @return Records in registry order.
-- fn `pub fn set_phase(&self, phase: ProcessPhase)` (L274-278)
+- fn `pub fn set_phase(&self, phase: ProcessPhase)` (L292-296)
   - @brief Publish the process phase.
   - @details No-op on a poisoned lock. Complexity: O(1).
   - @param phase New phase.
-- fn `pub fn phase(&self) -> ProcessPhase` (L284-289)
-- fn `pub fn set_state(&self, slot: SlotId, state: ServiceState, detail: &str)` (L297-304)
+- fn `pub fn phase(&self) -> ProcessPhase` (L302-307)
+- fn `pub fn set_state(&self, slot: SlotId, state: ServiceState, detail: &str)` (L315-322)
   - @brief Publish the state of one slot.
   - @details Stamps the current epoch; the request counter is preserved.
 No-op on a poisoned lock. Complexity: O(1).
   - @param slot Target slot.
   - @param state New state.
   - @param detail New detail text.
-- fn `pub fn record_request(&self, slot: SlotId)` (L309-313)
+- fn `pub fn record_request(&self, slot: SlotId)` (L327-331)
   - @brief Count one served request of one slot.
   - @details No-op on a poisoned lock. Complexity: O(1).
   - @param slot Slot that served the request.
-- fn `pub fn record_reload(&self)` (L317-319)
+- fn `pub fn record_reload(&self)` (L335-337)
   - @brief Count one completed configuration reload.
   - @details Complexity: O(1).
-- fn `pub fn record_soft_restart(&self)` (L323-325)
+- fn `pub fn record_soft_restart(&self)` (L341-343)
   - @brief Count one completed soft restart.
   - @details Complexity: O(1).
-- fn `pub fn reloads(&self) -> u64` (L330-332)
-- fn `pub fn soft_restarts(&self) -> u64` (L337-339)
-- fn `pub fn snapshot(&self) -> Vec<ServiceStatus>` (L346-351)
+- fn `pub fn reloads(&self) -> u64` (L348-350)
+- fn `pub fn soft_restarts(&self) -> u64` (L355-357)
+- fn `pub fn snapshot(&self) -> Vec<ServiceStatus>` (L364-369)
 
-### struct `pub struct StopToken` `#[derive(Debug, Clone, Default)]` (L358-361)
+### struct `pub struct StopToken` `#[derive(Debug, Clone, Default)]` (L376-379)
 - @brief Shared flag.
 
-### impl `impl StopToken` `priv` (L363-382)
+### impl `impl StopToken` `priv` (L381-400)
 - @brief Build a token that is not stopped.
 - @return New token.
-- fn `pub fn new() -> Self` (L366-368)
+- fn `pub fn new() -> Self` (L384-386)
   - @brief Build a token that is not stopped.
   - @return New token.
-- fn `pub fn stop(&self)` (L372-374)
+- fn `pub fn stop(&self)` (L390-392)
   - @brief Request the stop.
   - @details Idempotent; visible to every clone.
-- fn `pub fn is_stopped(&self) -> bool` (L379-381)
+- fn `pub fn is_stopped(&self) -> bool` (L397-399)
 
-### struct `pub struct EffectiveConfig` `#[derive(Debug, Clone, PartialEq)]` (L388-395)
+### struct `pub struct EffectiveConfig` `#[derive(Debug, Clone, PartialEq)]` (L406-413)
 - @brief Full-schema configuration projection.
 - @brief Source file of the projection.
 
-- type `pub type ConfigHandle = Arc<RwLock<EffectiveConfig>>;` (L398)
+- type `pub type ConfigHandle = Arc<RwLock<EffectiveConfig>>;` (L416)
 - @brief Shared handle of the effective configuration.
-### enum `pub enum ServiceError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L402-407)
+### enum `pub enum ServiceError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L420-425)
 - @brief The slot is unusable; request the REQ-061 hard restart.
 - @brief The slot failed; keep the remaining slots running (REQ-066).
 
-### impl `impl fmt::Display for ServiceError` `priv` (L409-419)
+### impl `impl fmt::Display for ServiceError` `priv` (L427-436)
 - @brief Render the error text.
 - @param f Output formatter.
 - @return `fmt::Result` of the formatter.
-- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L413-418)
+- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L431-435)
   - @brief Render the error text.
   - @param f Output formatter.
   - @return `fmt::Result` of the formatter.
 
-### struct `pub struct ServiceContext` `#[derive(Debug, Clone)]` (L426-441)
+### struct `pub struct ServiceContext` `#[derive(Debug, Clone)]` (L444-459)
 - @brief Slot executed by the runner.
 - @brief Stop token of the current run.
 
-### trait `pub trait Service: Send + Sync` (L447-456)
+### trait `pub trait Service: Send + Sync` (L465-474)
 - @brief Execute the runner loop.
 - @details MUST poll `context.stop` at least once per second (DES-114)
 
-### fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L455-462)
+### fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L473-480)
 - @brief Execute the runner loop.
 - @brief Outcome of one `Supervisor::stop_all` execution.
 - @details MUST poll `context.stop` at least once per second (DES-114)
@@ -3193,23 +3352,23 @@ and MUST return promptly once it is set.
 - @exception ServiceError::Fatal When the slot cannot serve (REQ-067).
 - @exception ServiceError::Failure On any other failure (REQ-066).
 
-### struct `pub struct StopOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L462-467)
+### struct `pub struct StopOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L480-485)
 - @brief Threads that exited within the grace period.
 - @brief Slots whose thread was still alive at the deadline and was joined after it.
 
-### struct `struct RunningService` `priv` `#[derive(Debug)]` (L471-476)
+### struct `struct RunningService` `priv` `#[derive(Debug)]` (L489-494)
 - @brief Stop token handed to the thread.
 - @brief Join handle of the thread.
 
-### struct `pub struct Supervisor` (L482-497)
+### struct `pub struct Supervisor` (L500-515)
 - @brief Shared status board.
 - @brief Shared syslog logger.
 
-### impl `impl Supervisor` `priv` (L499-657)
+### impl `impl Supervisor` `priv` (L517-675)
 - @brief Build a supervisor over the four registry slots.
 - @details Complexity: O(number of slots).
 - @param board Shared status board.
-- fn `pub fn new(` (L508-523)
+- fn `pub fn new(board: Arc<ServiceBoard>, logger: Arc<SyslogLogger>, configuration: ConfigHandle, metrics: Arc<Mutex<SystemSampler>>, runners: [Option<Arc<dyn Service>>; 4],) -> Self` (L526-541)
   - @brief Build a supervisor over the four registry slots.
   - @details Complexity: O(number of slots).
   - @param board Shared status board.
@@ -3218,7 +3377,7 @@ and MUST return promptly once it is set.
   - @param metrics Shared system metrics sampler.
   - @param runners Runner of every slot in registry order; `None` marks a reserved slot.
   - @return Supervisor with no running thread.
-- fn `pub fn with_bus(` (L534-551)
+- fn `pub fn with_bus(board: Arc<ServiceBoard>, logger: Arc<SyslogLogger>, configuration: ConfigHandle, metrics: Arc<Mutex<SystemSampler>>, bus: Arc<ModbusBus>, runners: [Option<Arc<dyn Service>>; 4],) -> Self` (L552-569)
   - @brief Build a supervisor over the four registry slots with an explicit shared `ModbusBus`.
   - @details Complexity: O(number of slots).
   - @param board Shared status board.
@@ -3228,12 +3387,12 @@ and MUST return promptly once it is set.
   - @param bus Shared TCP-to-RS485 Modbus RTU bus.
   - @param runners Runner of every slot in registry order; `None` marks a reserved slot.
   - @return Supervisor with no running thread.
-- fn `pub fn start_all(&mut self)` (L559-563)
-- fn `fn start(&mut self, slot: SlotId)` `priv` (L568-601)
+- fn `pub fn start_all(&mut self)` (L577-581)
+- fn `fn start(&mut self, slot: SlotId)` `priv` (L586-619)
   - @brief Start one slot.
   - @details Complexity: O(1) plus the thread spawn.
   - @param slot Slot to start.
-- fn `pub fn stop_all(&mut self, grace: Duration) -> StopOutcome` (L615-647)
+- fn `pub fn stop_all(&mut self, grace: Duration) -> StopOutcome` (L633-665)
   - @brief Stop every running slot, joining every runner thread.
   - @details Sets every stop token and marks the slots `Stopping`. Each thread
 is joined by its own waiter (`JoinWaiter`) and the supervisor
@@ -3246,9 +3405,9 @@ state is published by the exiting runner (`supervise_runner`).
 Complexity: O(number of slots) plus the longest runner exit.
   - @param grace Shared deadline of the expected runner exits.
   - @return Threads joined within the grace period and the slots joined after it.
-- fn `pub fn is_running(&self, slot: SlotId) -> bool` (L654-656)
+- fn `pub fn is_running(&self, slot: SlotId) -> bool` (L672-674)
 
-### fn `fn supervise_runner(runner: Arc<dyn Service>, context: ServiceContext)` `priv` (L669-697)
+### fn `fn supervise_runner(runner: Arc<dyn Service>, context: ServiceContext)` `priv` (L687-715)
 - @brief Thread body of one runner.
 - @details Publishes `Running`, executes `Service::run`, and maps the
 outcome onto the board: `Ok` -> `Stopped`; `Failure` -> `Failed`
@@ -3260,106 +3419,107 @@ lifetime).
 - @param runner Shared runner of the slot.
 - @param context Execution context of the current run.
 
-### struct `struct UnreportedExit` `priv` `#[derive(Debug)]` (L702-711)
+### struct `struct UnreportedExit` `priv` `#[derive(Debug)]` (L720-729)
 - @brief Board receiving the `Failed` state.
 - @brief Logger receiving the error record.
 
-### impl `impl Drop for UnreportedExit` `priv` (L713-725)
+### impl `impl Drop for UnreportedExit` `priv` (L731-743)
 - @brief Publish the panic outcome when the guard is still armed.
-- fn `fn drop(&mut self)` `priv` (L715-724)
+- fn `fn drop(&mut self)` `priv` (L733-742)
   - @brief Publish the panic outcome when the guard is still armed.
 
-### struct `struct JoinWaiter` `priv` `#[derive(Debug)]` (L733-736)
+### struct `struct JoinWaiter` `priv` `#[derive(Debug)]` (L751-754)
 - @brief Receiver of the completion signal.
 
-### impl `impl JoinWaiter` `priv` (L738-768)
+### impl `impl JoinWaiter` `priv` (L756-786)
 - @brief Start the waiter of one runner thread.
 - @details Spawns a detached thread joining `thread`; the runner is joined
-- fn `fn start(thread: JoinHandle<()>) -> Self` `priv` (L745-752)
+- fn `fn start(thread: JoinHandle<()>) -> Self` `priv` (L763-770)
   - @brief Start the waiter of one runner thread.
   - @details Spawns a detached thread joining `thread`; the runner is joined
 exactly once, whatever the supervisor decides afterwards.
 Complexity: O(1).
   - @param thread Handle of the runner thread, consumed.
   - @return Waiter of the completion.
-- fn `fn wait_until(&self, deadline: Instant) -> bool` `priv` (L758-761)
+- fn `fn wait_until(&self, deadline: Instant) -> bool` `priv` (L776-779)
   - @brief Wait for the completion until one deadline.
   - @details Complexity: O(remaining time).
   - @param deadline Instant after which the wait ends without a completion.
   - @return `true` when the thread exited before the deadline.
-- fn `fn join(&self)` `priv` (L765-767)
+- fn `fn join(&self)` `priv` (L783-785)
   - @brief Wait for the completion without any bound.
   - @details Complexity: O(exit delay of the runner).
 
-### fn `fn request_hard_restart()` `priv` `#[cfg(unix)]` (L775-781)
+### fn `fn request_hard_restart()` `priv` `#[cfg(unix)]` (L793-799)
 
-- fn `fn request_hard_restart() {}` `priv` (L787)
+- fn `fn request_hard_restart() {}` `priv` (L805)
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`SlotId`|enum|pub|42-51|pub enum SlotId|
-|`SlotId`|impl|priv|53-109|impl SlotId|
-|`SlotId.ALL`|const|pub|55||
-|`SlotId.fn`|const|pub|65||
-|`SlotId.fn`|const|pub|77||
-|`SlotId.fn`|const|pub|89||
-|`SlotId.fn`|const|pub|101||
-|`ServiceState`|enum|pub|113-126|pub enum ServiceState|
-|`ServiceState`|impl|priv|128-142|impl ServiceState|
-|`ServiceState.fn`|const|pub|132||
-|`ServiceStatus`|struct|pub|146-159|pub struct ServiceStatus|
-|`ProcessPhase`|enum|pub|163-176|pub enum ProcessPhase|
-|`ProcessPhase`|impl|priv|178-192|impl ProcessPhase|
-|`ProcessPhase.fn`|const|pub|182||
-|`ServiceBoard`|struct|pub|199-216|pub struct ServiceBoard|
-|`ServiceBoard`|impl|priv|218-352|impl ServiceBoard|
-|`ServiceBoard.new`|fn|pub|223-234|pub fn new(started_epoch: i64) -> Self|
-|`ServiceBoard.set_total_active_power`|fn|pub|239-243|pub fn set_total_active_power(&self, watts: Option<f64>)|
-|`ServiceBoard.total_active_power`|fn|pub|249-251|pub fn total_active_power(&self) -> Option<f64>|
-|`ServiceBoard.initial_states`|fn|priv|257-269|fn initial_states() -> Vec<ServiceStatus>|
-|`ServiceBoard.set_phase`|fn|pub|274-278|pub fn set_phase(&self, phase: ProcessPhase)|
-|`ServiceBoard.phase`|fn|pub|284-289|pub fn phase(&self) -> ProcessPhase|
-|`ServiceBoard.set_state`|fn|pub|297-304|pub fn set_state(&self, slot: SlotId, state: ServiceState...|
-|`ServiceBoard.record_request`|fn|pub|309-313|pub fn record_request(&self, slot: SlotId)|
-|`ServiceBoard.record_reload`|fn|pub|317-319|pub fn record_reload(&self)|
-|`ServiceBoard.record_soft_restart`|fn|pub|323-325|pub fn record_soft_restart(&self)|
-|`ServiceBoard.reloads`|fn|pub|330-332|pub fn reloads(&self) -> u64|
-|`ServiceBoard.soft_restarts`|fn|pub|337-339|pub fn soft_restarts(&self) -> u64|
-|`ServiceBoard.snapshot`|fn|pub|346-351|pub fn snapshot(&self) -> Vec<ServiceStatus>|
-|`StopToken`|struct|pub|358-361|pub struct StopToken|
-|`StopToken`|impl|priv|363-382|impl StopToken|
-|`StopToken.new`|fn|pub|366-368|pub fn new() -> Self|
-|`StopToken.stop`|fn|pub|372-374|pub fn stop(&self)|
-|`StopToken.is_stopped`|fn|pub|379-381|pub fn is_stopped(&self) -> bool|
-|`EffectiveConfig`|struct|pub|388-395|pub struct EffectiveConfig|
-|`ConfigHandle`|type|pub|398||
-|`ServiceError`|enum|pub|402-407|pub enum ServiceError|
-|`fmt`|impl|priv|409-419|impl fmt::Display for ServiceError|
-|`fmt.fmt`|fn|priv|413-418|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
-|`ServiceContext`|struct|pub|426-441|pub struct ServiceContext|
-|`Service`|trait|pub|447-456|pub trait Service: Send + Sync|
-|`run`|fn|priv|455-462|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
-|`StopOutcome`|struct|pub|462-467|pub struct StopOutcome|
-|`RunningService`|struct|priv|471-476|struct RunningService|
-|`Supervisor`|struct|pub|482-497|pub struct Supervisor|
-|`Supervisor`|impl|priv|499-657|impl Supervisor|
-|`Supervisor.new`|fn|pub|508-523|pub fn new(|
-|`Supervisor.with_bus`|fn|pub|534-551|pub fn with_bus(|
-|`Supervisor.start_all`|fn|pub|559-563|pub fn start_all(&mut self)|
-|`Supervisor.start`|fn|priv|568-601|fn start(&mut self, slot: SlotId)|
-|`Supervisor.stop_all`|fn|pub|615-647|pub fn stop_all(&mut self, grace: Duration) -> StopOutcome|
-|`Supervisor.is_running`|fn|pub|654-656|pub fn is_running(&self, slot: SlotId) -> bool|
-|`supervise_runner`|fn|priv|669-697|fn supervise_runner(runner: Arc<dyn Service>, context: Se...|
-|`UnreportedExit`|struct|priv|702-711|struct UnreportedExit|
-|`UnreportedExit`|impl|priv|713-725|impl Drop for UnreportedExit|
-|`UnreportedExit.drop`|fn|priv|715-724|fn drop(&mut self)|
-|`JoinWaiter`|struct|priv|733-736|struct JoinWaiter|
-|`JoinWaiter`|impl|priv|738-768|impl JoinWaiter|
-|`JoinWaiter.start`|fn|priv|745-752|fn start(thread: JoinHandle<()>) -> Self|
-|`JoinWaiter.wait_until`|fn|priv|758-761|fn wait_until(&self, deadline: Instant) -> bool|
-|`JoinWaiter.join`|fn|priv|765-767|fn join(&self)|
-|`request_hard_restart`|fn|priv|775-781|fn request_hard_restart()|
-|`request_hard_restart`|fn|priv|787|fn request_hard_restart() {}|
+|`SlotId`|enum|pub|44-53|pub enum SlotId|
+|`SlotId`|impl|priv|55-74|impl SlotId|
+|`SlotId.ALL`|const|pub|57||
+|`SlotId.id`|fn|pub|67-73|pub const fn id(self) -> &'static str|
+|`name`|fn|pub|79-85|pub const fn name(self) -> &'static str|
+|`detail`|fn|pub|91-97|pub const fn detail(self) -> &'static str|
+|`index`|fn|pub|103-110|pub const fn index(self) -> usize|
+|`ServiceState`|enum|pub|115-128|pub enum ServiceState|
+|`ServiceState`|impl|priv|130-143|impl ServiceState|
+|`ServiceState.label`|fn|pub|134-142|pub const fn label(self) -> &'static str|
+|`ServiceStatus`|struct|pub|148-161|pub struct ServiceStatus|
+|`ProcessPhase`|enum|pub|165-178|pub enum ProcessPhase|
+|`ProcessPhase`|impl|priv|180-193|impl ProcessPhase|
+|`ProcessPhase.label`|fn|pub|184-192|pub const fn label(self) -> &'static str|
+|`ServiceBoard`|struct|pub|201-222|pub struct ServiceBoard|
+|`ServiceBoard`|impl|priv|224-370|impl ServiceBoard|
+|`ServiceBoard.new`|fn|pub|229-231|pub fn new(started_epoch: i64) -> Self|
+|`ServiceBoard.with_web_push`|fn|pub|239-252|pub fn with_web_push(started_epoch: i64, web_push: Arc<We...|
+|`ServiceBoard.set_total_active_power`|fn|pub|257-261|pub fn set_total_active_power(&self, watts: Option<f64>)|
+|`ServiceBoard.total_active_power`|fn|pub|267-269|pub fn total_active_power(&self) -> Option<f64>|
+|`ServiceBoard.initial_states`|fn|priv|275-287|fn initial_states() -> Vec<ServiceStatus>|
+|`ServiceBoard.set_phase`|fn|pub|292-296|pub fn set_phase(&self, phase: ProcessPhase)|
+|`ServiceBoard.phase`|fn|pub|302-307|pub fn phase(&self) -> ProcessPhase|
+|`ServiceBoard.set_state`|fn|pub|315-322|pub fn set_state(&self, slot: SlotId, state: ServiceState...|
+|`ServiceBoard.record_request`|fn|pub|327-331|pub fn record_request(&self, slot: SlotId)|
+|`ServiceBoard.record_reload`|fn|pub|335-337|pub fn record_reload(&self)|
+|`ServiceBoard.record_soft_restart`|fn|pub|341-343|pub fn record_soft_restart(&self)|
+|`ServiceBoard.reloads`|fn|pub|348-350|pub fn reloads(&self) -> u64|
+|`ServiceBoard.soft_restarts`|fn|pub|355-357|pub fn soft_restarts(&self) -> u64|
+|`ServiceBoard.snapshot`|fn|pub|364-369|pub fn snapshot(&self) -> Vec<ServiceStatus>|
+|`StopToken`|struct|pub|376-379|pub struct StopToken|
+|`StopToken`|impl|priv|381-400|impl StopToken|
+|`StopToken.new`|fn|pub|384-386|pub fn new() -> Self|
+|`StopToken.stop`|fn|pub|390-392|pub fn stop(&self)|
+|`StopToken.is_stopped`|fn|pub|397-399|pub fn is_stopped(&self) -> bool|
+|`EffectiveConfig`|struct|pub|406-413|pub struct EffectiveConfig|
+|`ConfigHandle`|type|pub|416||
+|`ServiceError`|enum|pub|420-425|pub enum ServiceError|
+|`ServiceError`|impl|priv|427-436|impl fmt::Display for ServiceError|
+|`ServiceError.fmt`|fn|priv|431-435|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`ServiceContext`|struct|pub|444-459|pub struct ServiceContext|
+|`Service`|trait|pub|465-474|pub trait Service: Send + Sync|
+|`run`|fn|priv|473-480|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`StopOutcome`|struct|pub|480-485|pub struct StopOutcome|
+|`RunningService`|struct|priv|489-494|struct RunningService|
+|`Supervisor`|struct|pub|500-515|pub struct Supervisor|
+|`Supervisor`|impl|priv|517-675|impl Supervisor|
+|`Supervisor.new`|fn|pub|526-541|pub fn new(board: Arc<ServiceBoard>, logger: Arc<SyslogLo...|
+|`Supervisor.with_bus`|fn|pub|552-569|pub fn with_bus(board: Arc<ServiceBoard>, logger: Arc<Sys...|
+|`Supervisor.start_all`|fn|pub|577-581|pub fn start_all(&mut self)|
+|`Supervisor.start`|fn|priv|586-619|fn start(&mut self, slot: SlotId)|
+|`Supervisor.stop_all`|fn|pub|633-665|pub fn stop_all(&mut self, grace: Duration) -> StopOutcome|
+|`Supervisor.is_running`|fn|pub|672-674|pub fn is_running(&self, slot: SlotId) -> bool|
+|`supervise_runner`|fn|priv|687-715|fn supervise_runner(runner: Arc<dyn Service>, context: Se...|
+|`UnreportedExit`|struct|priv|720-729|struct UnreportedExit|
+|`UnreportedExit`|impl|priv|731-743|impl Drop for UnreportedExit|
+|`UnreportedExit.drop`|fn|priv|733-742|fn drop(&mut self)|
+|`JoinWaiter`|struct|priv|751-754|struct JoinWaiter|
+|`JoinWaiter`|impl|priv|756-786|impl JoinWaiter|
+|`JoinWaiter.start`|fn|priv|763-770|fn start(thread: JoinHandle<()>) -> Self|
+|`JoinWaiter.wait_until`|fn|priv|776-779|fn wait_until(&self, deadline: Instant) -> bool|
+|`JoinWaiter.join`|fn|priv|783-785|fn join(&self)|
+|`request_hard_restart`|fn|priv|793-799|fn request_hard_restart()|
+|`request_hard_restart`|fn|priv|805|fn request_hard_restart() {}|
 
 
 ---
@@ -3382,21 +3542,22 @@ use crate::eastronsdmmonitor::config;
 - @brief Unrecoverable condition of one component (REQ-065, REQ-066).
 - @brief Recoverable anomaly that does not change the lifecycle.
 
-### impl `impl LogLevel` `priv` (L47-74)
+### impl `impl LogLevel` `priv` (L47-59)
 - @brief Render the uppercase label used by the stderr echo.
 - @return Static label text.
-- const `pub const fn label(self) -> &'static str` (L51)
-- const `const fn priority(self) -> libc::c_int` `priv` (L64)
+- fn `pub const fn label(self) -> &'static str` (L51-58)
+
+### fn `const fn priority(self) -> libc::c_int` `priv` `#[cfg(unix)]` (L64-73)
 
 ### enum `pub enum DebugSection` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L80-99)
 - @brief Process startup, signal handling, reloads, and shutdown.
 - @brief Embedded web application HTTP requests.
 
-### impl `impl DebugSection` `priv` (L101-125)
+### impl `impl DebugSection` `priv` (L101-124)
 - @brief Single-bit mask identifying this section.
 - @return Power-of-two bit mask.
-- const `pub const fn bit(self) -> u32` (L105)
-- const `pub const fn label(self) -> &'static str` (L112)
+- fn `pub const fn bit(self) -> u32` (L105-107)
+- fn `pub const fn label(self) -> &'static str` (L112-123)
 
 - const `pub const DEBUG_MASK_ALL: u32 = (1_u32 << config::DEBUG_SECTION_TOKENS.len()) - 1;` (L128)
 - @brief Bitmask enabling every `DebugSection` variant.
@@ -3467,13 +3628,13 @@ Complexity: O(message length).
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
 |`LogLevel`|enum|pub|34-45|pub enum LogLevel|
-|`LogLevel`|impl|priv|47-74|impl LogLevel|
-|`LogLevel.fn`|const|pub|51||
-|`LogLevel.fn`|const|priv|64||
+|`LogLevel`|impl|priv|47-59|impl LogLevel|
+|`LogLevel.label`|fn|pub|51-58|pub const fn label(self) -> &'static str|
+|`priority`|fn|priv|64-73|const fn priority(self) -> libc::c_int|
 |`DebugSection`|enum|pub|80-99|pub enum DebugSection|
-|`DebugSection`|impl|priv|101-125|impl DebugSection|
-|`DebugSection.fn`|const|pub|105||
-|`DebugSection.fn`|const|pub|112||
+|`DebugSection`|impl|priv|101-124|impl DebugSection|
+|`DebugSection.bit`|fn|pub|105-107|pub const fn bit(self) -> u32|
+|`DebugSection.label`|fn|pub|112-123|pub const fn label(self) -> &'static str|
 |`DEBUG_MASK_ALL`|const|pub|128||
 |`SyslogLogger`|struct|pub|135-143|pub struct SyslogLogger|
 |`SyslogLogger`|impl|priv|145-288|impl SyslogLogger|
@@ -3620,181 +3781,771 @@ size).
 
 ---
 
-# app.js | JavaScript | 343L | 18 symbols | 0 imports | 17 comments
+# app.js | JavaScript | 2170L | 77 symbols | 0 imports | 66 comments
 > Path: `src/eastronsdmmonitor/service/web/app.js`
+- @brief Reverse-proxy-ready, multi-device PWA status application for Eastron SDM Monitor.
+- @details Uses strictly relative same-origin endpoints (`./api/*`, `./sw.js`) with
+`credentials: "same-origin"` so nginx can terminate TLS and authentication at root
+or any subpath (REQ-069, REQ-077, REQ-120). Detects desktop, tablet (including
+iPadOS), and mobile/iPhone runtimes (REQ-121), renders a 270-degree pressure-gauge
+analog power dial with green/yellow/red arcs and peak-hold (REQ-124), renders an
+interactive stacked historical consumption bar chart with variable window, scale
+switching, legend filtering, and brush/wheel/button zoom (REQ-125 to REQ-127), and
+manages Service Worker registration and RFC 8291/8292 Web Push subscriptions
+(REQ-110, REQ-122, REQ-123). Complexity: O(buckets x devices) per chart render.
+- @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127
 
 ## Definitions
 
-- const `const REST_PORT = "__REST_PORT__";` (L9)
-- const `const STATUS_URL = `http://${window.location.hostname}:${REST_PORT}/api/status`;` (L10)
-- const `const POLL_INTERVAL_MS = 2000;` (L11)
-- const `const CLOCK_INTERVAL_MS = 1000;` (L12)
-### fn `function setConnection(text, online)` (L34-37)
+- const `const STATUS_URL = "./api/status";` (L18)
+- const `const HISTORY_URL = "./api/history";` (L19)
+- const `const PUSH_VAPID_URL = "./api/push/vapid-public-key";` (L20)
+- const `const PUSH_SUBSCRIBE_URL = "./api/push/subscribe";` (L21)
+- const `const PUSH_UNSUBSCRIBE_URL = "./api/push/unsubscribe";` (L22)
+- const `const PUSH_TEST_URL = "./api/push/test";` (L23)
+- const `const SW_URL = "./sw.js";` (L24)
+- const `const POLL_INTERVAL_MS = 2000;` (L26)
+- const `const CLOCK_INTERVAL_MS = 1000;` (L27)
+- const `const HISTORY_REFRESH_MS = 30000;` (L28)
+- const `const MIN_ZOOM_SPAN_SECONDS = 60;` (L29)
+- const `const MAX_ZOOM_SPAN_SECONDS = 366 * 86400;` (L30)
+- const `const DEFAULT_THRESHOLD_WATTS = 4200;` (L31)
+- const `const WARNING_MARGIN_RATIO = 0.8;` (L32)
+- const `const GAUGE_START_DEG = -135;` (L33)
+- const `const GAUGE_END_DEG = 135;` (L34)
+- const `const GAUGE_SPAN_DEG = GAUGE_END_DEG - GAUGE_START_DEG;` (L35)
+- const `const SVG_NS = "http://www.w3.org/2000/svg";` (L36)
+- const `const IOS_DISMISS_STORAGE_KEY = "eastronsdm_ios_install_dismissed";` (L37)
+- const `const SERIES_PALETTE = [` (L39)
+### fn `function detectDeviceProfile(env)` (L137-205)
+- @brief Classify client device type, OS (including iPadOS), PWA standalone mode, orientation, and input mode (REQ-121).
+- @param {object} [env] Optional environment override for deterministic unit testing.
+- @return {object} Device profile `{ deviceType, os, standalone, orientation, inputMode, label }`.
+- @satisfies REQ-121
+
+### fn `function applyDeviceProfile(profile)` (L212-232)
+- @brief Apply the detected device profile to `document.documentElement`, header badge, and iOS install banner (REQ-121, REQ-122).
+- @param {object} profile Output of `detectDeviceProfile`.
+- @satisfies REQ-121 REQ-122
+
+### fn `function computeGaugeMaxScale(thresholdWatts)` (L239-253)
+- @brief Round a power ceiling up to a clean pressure-gauge full-scale step (`>= 1.35 * threshold`) (REQ-124).
+- @param {number} thresholdWatts Alert threshold in Watts.
+- @return {number} Clean positive dial maximum in Watts.
+
+### fn `function computeGaugeModel(watts, thresholdWatts, options)` (L263-338)
+- @brief Compute the complete geometric and semantic model of the 270-degree analog pressure gauge (REQ-124).
+- @param {number|null|undefined} watts Current combined active power in Watts.
+- @param {number|null|undefined} thresholdWatts Alert threshold in Watts.
+- @param {object} [options] Optional `{ peakWatts, warningRatio, alertState }`.
+- @return {object} Pure gauge model used by SVG rendering and deterministic unit tests.
+- @satisfies REQ-124
+
+### fn `const valueToAngle = (value) =>` (L275-278)
+
+### fn `function polarToCartesian(cx, cy, radius, angleDeg)` (L348-354)
+- @brief Convert polar coordinates (0 deg = 12 o'clock, clockwise positive) to SVG Cartesian coordinates.
+- @param {number} cx Center X.
+- @param {number} cy Center Y.
+- @param {number} radius Circle radius.
+- @param {number} angleDeg Angle in degrees.
+- @return {{x: number, y: number}} Point coordinates.
+
+### fn `function describeArc(cx, cy, radius, startDeg, endDeg)` (L365-370)
+- @brief Build an SVG arc path string between two angles in degrees.
+- @param {number} cx Center X.
+- @param {number} cy Center Y.
+- @param {number} radius Arc radius.
+- @param {number} startDeg Start angle in degrees.
+- @param {number} endDeg End angle in degrees.
+- @return {string} SVG path `d` attribute.
+
+### fn `function createSvgEl(tag, attrs, text)` (L379-393)
+- @brief Create an SVG element safely with attributes in both real browsers and DOM stubs.
+- @param {string} tag SVG element tag name.
+- @param {object} [attrs] Map of attributes to apply.
+- @param {string} [text] Optional text content.
+- @return {object} Created SVG element.
+
+### fn `function formatPower(watts)` (L400-409)
+- @brief Format power in Watts or Kilowatts cleanly.
+- @param {number|null|undefined} watts Power in Watts.
+- @return {string} Formatted text or em-dash.
+
+### fn `function formatEnergy(wh)` (L416-425)
+- @brief Format energy in Watt-hours or Kilowatt-hours cleanly.
+- @param {number|null|undefined} wh Energy in Wh.
+- @return {string} Formatted text or em-dash.
+
+### fn `function renderPowerGauge(watts, thresholdWatts, alerting)` (L434-675)
+- @brief Render the precision SVG 270-degree analog pressure-gauge power dial (REQ-124).
+- @param {number|null} watts Combined active power in Watts.
+- @param {number} thresholdWatts Alert threshold in Watts.
+- @param {object|null} alerting Current alerting snapshot.
+- @satisfies REQ-124
+
+### fn `function computeZoomWindow(from, to, factor, anchorRatio, minSpan)` (L687-697)
+- @brief Compute a zoomed `[from, to]` epoch window anchored at `anchorRatio` (REQ-127).
+- @param {number} from Current start epoch seconds.
+- @param {number} to Current end epoch seconds.
+- @param {number} factor Zoom scale (`< 1` zooms in, `> 1` zooms out).
+- @param {number} [anchorRatio] Anchor position in `[0, 1]` (default `0.5`).
+- @param {number} [minSpan] Minimum allowed window width in seconds (default `60`).
+- @return {{from: number, to: number}} Clamped zoomed bounds.
+- @satisfies REQ-127
+
+### fn `function formatAxisTime(epoch, spanSeconds)` (L705-715)
+- @brief Format an epoch timestamp for X-axis labels adapted to the window span.
+- @param {number} epoch UTC epoch seconds.
+- @param {number} spanSeconds Total chart span in seconds.
+- @return {string} Compact label.
+
+### fn `const pad = (v) => String(v).padStart(2, "0")` (L707-710)
+
+### fn `function computeChartModel(historyData, options)` (L724-894)
+- @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-125, REQ-126).
+- @param {object|null} historyData JSON payload returned by `GET /api/history`.
+- @param {object} options `{ metric, scale, hiddenDevices, thresholdWatts }`.
+- @return {object} Pure chart layout model for SVG rendering and unit testing.
+- @satisfies REQ-125 REQ-126
+
+### fn `const mapValueToHeight = (val) =>` (L795-803)
+
+### fn `function formatBucketDuration(seconds)` (L901-912)
+- @brief Format a bucket duration in seconds into a concise label.
+- @param {number} seconds Duration in seconds.
+- @return {string} Label such as `1m`, `15m`, `1h`, or `1d`.
+
+### fn `function epochToLocalInput(epoch)` (L919-923)
+- @brief Format an epoch timestamp into an HTML `datetime-local` input string (`YYYY-MM-DDTHH:MM`).
+- @param {number} epoch UTC epoch seconds.
+- @return {string} Local datetime input string.
+
+### fn `const pad = (v) => String(v).padStart(2, "0")` (L921-930)
+
+### fn `function renderHistoryDetail(bar, model)` (L930-963)
+- @brief Render the detail inspector line for a selected or hovered chart bucket (REQ-127).
+- @param {object} bar Rendered bar object from `computeChartModel`.
+- @param {object} model Chart model.
+
+### fn `function renderHistoryLegend(model)` (L969-1005)
+- @brief Render the interactive clickable per-meter legend below the chart (REQ-126).
+- @param {object} model Chart model produced by `computeChartModel`.
+
+### fn `function renderHistoryChart()` (L1012-1249)
+- @brief Render the stacked vertical bar chart SVG with brush drag zoom, wheel zoom, and bar inspection (REQ-125, REQ-126, REQ-127).
+- @return {object|null} Computed chart model.
+- @satisfies REQ-125 REQ-126 REQ-127
+
+### fn `const clientToSvgX = (clientX) =>` (L1158-1167)
+
+### fn `const clampPlotX = (svgX) => Math.max(model.padLeft, Math.min(model.padLeft + model.plotW, svgX))` (L1168-1175)
+
+### fn `const beginDrag = (clientX) =>` (L1170-1175)
+
+### fn `const moveDrag = (clientX) =>` (L1176-1185)
+
+### fn `const endDrag = (clientX) =>` (L1186-1203)
+
+### fn `function syncHistoryControls()` (L1254-1279)
+- @brief Sync history control inputs and active button states with `appState.history`.
+
+### fn `function setHistoryWindow(from, to, live)` (L1287-1297)
+- @brief Update the active history window and fetch higher-resolution buckets from `./api/history` (REQ-125, REQ-127).
+- @param {number} from Start epoch seconds.
+- @param {number} to End epoch seconds.
+- @param {boolean} live Whether window tracks live time.
+
+### fn `async function fetchHistory()` (L1303-1344)
+- @brief Fetch bucketed historical consumption from `./api/history` with same-origin credentials (REQ-115, REQ-125).
+- @return {Promise<object|null>} Parsed history document or `null` on failure.
+
+### fn `function showAuthBanner(statusCode)` (L1351-1359)
+- @brief Display the reverse-proxy re-authentication prompt on HTTP 401/403 (REQ-120).
+- @param {number} statusCode HTTP status code (`401` or `403`).
+- @satisfies REQ-120
+
+### fn `function hideAuthBanner()` (L1364-1368)
+- @brief Hide the reverse-proxy re-authentication banner once authenticated polls succeed.
+
+### fn `function urlBase64ToUint8Array(base64Url)` (L1375-1384)
+- @brief Convert a base64url VAPID public key string into a `Uint8Array` for `pushManager.subscribe`.
+- @param {string} base64Url Base64url-encoded public key.
+- @return {Uint8Array} Raw 65-byte key buffer.
+
+### fn `function updatePushUi(feedback, isError)` (L1391-1426)
+- @brief Update the Web Push control buttons and status summary text (REQ-110, REQ-122, REQ-123).
+- @param {string} [feedback] Optional transient status message.
+- @param {boolean} [isError] When `true`, styles feedback as an error.
+
+### fn `async function initServiceWorkerAndPush()` (L1433-1448)
+- @brief Register the relative-scope Service Worker and inspect existing push subscription (REQ-123).
+- @return {Promise<void>} Resolves once SW state is inspected.
+- @satisfies REQ-123
+
+### fn `async function toggleWebPushSubscription()` (L1454-1517)
+- @brief Subscribe or unsubscribe this browser/iOS PWA from background Web Push alerts (REQ-117, REQ-123).
+- @return {Promise<void>} Resolves when subscription state is synchronized with the server.
+
+### fn `async function sendTestWebPush()` (L1523-1552)
+- @brief Trigger a live server-side Web Push test notification via `POST ./api/push/test` (REQ-117).
+- @return {Promise<void>} Resolves once server dispatch report returns.
+
+### fn `function maybeNotifyForeground(alerting)` (L1558-1579)
+- @brief Emit a deduplicated foreground browser notification on alert edge transitions when no push subscription is active.
+- @param {object|null} alerting Current alerting snapshot.
+
+### fn `function setConnection(text, online)` (L1586-1592)
 - @brief Update the top-level connection status badge.
 - @param {string} text Status description.
 - @param {boolean} online True when the latest poll succeeded.
 
-### fn `function formatBytes(bytes)` (L44-53)
+### fn `function formatBytes(bytes)` (L1599-1608)
 - @brief Format a byte count into binary units.
 - @param {number} bytes Byte count to format.
 - @return {string} Human-readable size text.
 
-### fn `function formatUptime(seconds)` (L60-67)
+### fn `function formatUptime(seconds)` (L1615-1622)
 - @brief Format an elapsed second count as H:MM:SS.
 - @param {number} seconds Duration in seconds.
 - @return {string} Formatted duration string.
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L65-66)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L1620-1628)
 
-### fn `function renderApplication(application)` (L73-94)
+### fn `function renderApplication(application)` (L1628-1652)
 - @brief Render the application metadata and redacted effective configuration.
-- @param {object} application Application record from `/api/status`.
+- @param {object} application Application record from `./api/status`.
 
-### fn `function renderMeters(view)` (L100-129)
-- @brief Render only cached measurements; null is unavailable and zero is a reading.
+### fn `function renderMeters(view)` (L1659-1691)
+- @brief Render only cached measurements; null is unavailable and zero is a reading (REQ-096, REQ-097).
 - @param {object|null} view REST snapshot containing devices, totals and unit labels.
+- @satisfies REQ-096 REQ-097
 
-### fn `function alertStateLabel(state)` (L136-147)
+### fn `function alertStateLabel(state)` (L1698-1709)
 - @brief Map one alerting FSM state token to a human-readable badge label.
 - @param {string} state Canonical state (`normal`, `arming`, `armed`, `disarming`).
 - @return {string} Display label.
 
-### fn `function renderAlerting(alerting)` (L153-234)
-- @brief Render configured alerting settings, live state, intermediate hysteresis progress, Pushover status, and RS-485 physical alarm state (REQ-110).
+### fn `function renderAlerting(alerting)` (L1716-1818)
+- @brief Render configured alerting settings, live state, hysteresis progress, Pushover, RS-485 physical alarm, and redacted Web Push status (REQ-110).
 - @param {object|null|undefined} alerting REST snapshot from `application.alerting`.
+- @satisfies REQ-110
 
-### fn `function renderThreads(threads)` (L240-265)
+### fn `function renderThreads(threads)` (L1824-1852)
 - @brief Render the service thread registry table.
-- @param {Array<object>} threads Slot status records from `/api/status`.
+- @param {Array<object>} threads Slot status records from `./api/status`.
 
-### fn `function renderSystem(system)` (L271-287)
+### fn `function renderSystem(system)` (L1858-1877)
 - @brief Render CPU, load average, and memory utilization gauges.
-- @param {object|null} system System metrics snapshot from `/api/status`.
+- @param {object|null} system System metrics snapshot from `./api/status`.
 
-### fn `function renderClock(epoch)` (L293-303)
+### fn `function renderClock(epoch)` (L1883-1896)
 - @brief Render the local and UTC clock header.
 - @param {number} epoch Epoch seconds from REST or 0 for local wall clock.
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L295-296)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L1888-1903)
 
-### fn `async function fetchStatus()` (L311-320)
-- @brief Fetch the cached status JSON document from the REST endpoint.
-- @return {Promise<object>} Parsed `/api/status` document.
+### fn `async function fetchStatus()` (L1903-1918)
+- @brief Fetch the cached status JSON document from `./api/status` with same-origin credentials (REQ-069, REQ-077, REQ-120).
+- @return {Promise<object>} Parsed status document.
+- @satisfies REQ-069 REQ-077 REQ-120
 
-### fn `async function poll()` (L325-339)
-- @brief Execute one status poll cycle and refresh all dashboard panels.
+### fn `function resolveLivePowerWatts(application)` (L1925-1939)
+- @brief Extract live combined active power in Watts from status payload.
+- @param {object} application Application object from `/api/status`.
+- @return {number|null} Active power in Watts or `null`.
+
+### fn `async function poll()` (L1945-1980)
+- @brief Execute one status poll cycle and refresh all dashboard panels (REQ-077).
+- @satisfies REQ-077
+
+### fn `function setActiveTab(tab)` (L1986-1997)
+- @brief Switch active mobile bottom tab (`dashboard`, `history`, `meters`, `system`).
+- @param {string} tab Target tab identifier.
+
+### fn `function bindControls()` (L2002-2142)
+- @brief Wire all interactive UI event listeners cleanly (idempotent on startup).
+
+### fn `const on = (el, eventName, handler) =>` (L2003-2007)
+
+### fn `const refreshProfile = () =>` (L2136-2139)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`REST_PORT`|const||9||
-|`STATUS_URL`|const||10||
-|`POLL_INTERVAL_MS`|const||11||
-|`CLOCK_INTERVAL_MS`|const||12||
-|`setConnection`|fn||34-37|function setConnection(text, online)|
-|`formatBytes`|fn||44-53|function formatBytes(bytes)|
-|`formatUptime`|fn||60-67|function formatUptime(seconds)|
-|`pad`|fn||65-66|const pad = (value) => String(value).padStart(2, "0")|
-|`renderApplication`|fn||73-94|function renderApplication(application)|
-|`renderMeters`|fn||100-129|function renderMeters(view)|
-|`alertStateLabel`|fn||136-147|function alertStateLabel(state)|
-|`renderAlerting`|fn||153-234|function renderAlerting(alerting)|
-|`renderThreads`|fn||240-265|function renderThreads(threads)|
-|`renderSystem`|fn||271-287|function renderSystem(system)|
-|`renderClock`|fn||293-303|function renderClock(epoch)|
-|`pad`|fn||295-296|const pad = (value) => String(value).padStart(2, "0")|
-|`fetchStatus`|fn||311-320|async function fetchStatus()|
-|`poll`|fn||325-339|async function poll()|
+|`STATUS_URL`|const||18||
+|`HISTORY_URL`|const||19||
+|`PUSH_VAPID_URL`|const||20||
+|`PUSH_SUBSCRIBE_URL`|const||21||
+|`PUSH_UNSUBSCRIBE_URL`|const||22||
+|`PUSH_TEST_URL`|const||23||
+|`SW_URL`|const||24||
+|`POLL_INTERVAL_MS`|const||26||
+|`CLOCK_INTERVAL_MS`|const||27||
+|`HISTORY_REFRESH_MS`|const||28||
+|`MIN_ZOOM_SPAN_SECONDS`|const||29||
+|`MAX_ZOOM_SPAN_SECONDS`|const||30||
+|`DEFAULT_THRESHOLD_WATTS`|const||31||
+|`WARNING_MARGIN_RATIO`|const||32||
+|`GAUGE_START_DEG`|const||33||
+|`GAUGE_END_DEG`|const||34||
+|`GAUGE_SPAN_DEG`|const||35||
+|`SVG_NS`|const||36||
+|`IOS_DISMISS_STORAGE_KEY`|const||37||
+|`SERIES_PALETTE`|const||39||
+|`detectDeviceProfile`|fn||137-205|function detectDeviceProfile(env)|
+|`applyDeviceProfile`|fn||212-232|function applyDeviceProfile(profile)|
+|`computeGaugeMaxScale`|fn||239-253|function computeGaugeMaxScale(thresholdWatts)|
+|`computeGaugeModel`|fn||263-338|function computeGaugeModel(watts, thresholdWatts, options)|
+|`valueToAngle`|fn||275-278|const valueToAngle = (value) =>|
+|`polarToCartesian`|fn||348-354|function polarToCartesian(cx, cy, radius, angleDeg)|
+|`describeArc`|fn||365-370|function describeArc(cx, cy, radius, startDeg, endDeg)|
+|`createSvgEl`|fn||379-393|function createSvgEl(tag, attrs, text)|
+|`formatPower`|fn||400-409|function formatPower(watts)|
+|`formatEnergy`|fn||416-425|function formatEnergy(wh)|
+|`renderPowerGauge`|fn||434-675|function renderPowerGauge(watts, thresholdWatts, alerting)|
+|`computeZoomWindow`|fn||687-697|function computeZoomWindow(from, to, factor, anchorRatio,...|
+|`formatAxisTime`|fn||705-715|function formatAxisTime(epoch, spanSeconds)|
+|`pad`|fn||707-710|const pad = (v) => String(v).padStart(2, "0")|
+|`computeChartModel`|fn||724-894|function computeChartModel(historyData, options)|
+|`mapValueToHeight`|fn||795-803|const mapValueToHeight = (val) =>|
+|`formatBucketDuration`|fn||901-912|function formatBucketDuration(seconds)|
+|`epochToLocalInput`|fn||919-923|function epochToLocalInput(epoch)|
+|`pad`|fn||921-930|const pad = (v) => String(v).padStart(2, "0")|
+|`renderHistoryDetail`|fn||930-963|function renderHistoryDetail(bar, model)|
+|`renderHistoryLegend`|fn||969-1005|function renderHistoryLegend(model)|
+|`renderHistoryChart`|fn||1012-1249|function renderHistoryChart()|
+|`clientToSvgX`|fn||1158-1167|const clientToSvgX = (clientX) =>|
+|`clampPlotX`|fn||1168-1175|const clampPlotX = (svgX) => Math.max(model.padLeft, Math...|
+|`beginDrag`|fn||1170-1175|const beginDrag = (clientX) =>|
+|`moveDrag`|fn||1176-1185|const moveDrag = (clientX) =>|
+|`endDrag`|fn||1186-1203|const endDrag = (clientX) =>|
+|`syncHistoryControls`|fn||1254-1279|function syncHistoryControls()|
+|`setHistoryWindow`|fn||1287-1297|function setHistoryWindow(from, to, live)|
+|`fetchHistory`|fn||1303-1344|async function fetchHistory()|
+|`showAuthBanner`|fn||1351-1359|function showAuthBanner(statusCode)|
+|`hideAuthBanner`|fn||1364-1368|function hideAuthBanner()|
+|`urlBase64ToUint8Array`|fn||1375-1384|function urlBase64ToUint8Array(base64Url)|
+|`updatePushUi`|fn||1391-1426|function updatePushUi(feedback, isError)|
+|`initServiceWorkerAndPush`|fn||1433-1448|async function initServiceWorkerAndPush()|
+|`toggleWebPushSubscription`|fn||1454-1517|async function toggleWebPushSubscription()|
+|`sendTestWebPush`|fn||1523-1552|async function sendTestWebPush()|
+|`maybeNotifyForeground`|fn||1558-1579|function maybeNotifyForeground(alerting)|
+|`setConnection`|fn||1586-1592|function setConnection(text, online)|
+|`formatBytes`|fn||1599-1608|function formatBytes(bytes)|
+|`formatUptime`|fn||1615-1622|function formatUptime(seconds)|
+|`pad`|fn||1620-1628|const pad = (value) => String(value).padStart(2, "0")|
+|`renderApplication`|fn||1628-1652|function renderApplication(application)|
+|`renderMeters`|fn||1659-1691|function renderMeters(view)|
+|`alertStateLabel`|fn||1698-1709|function alertStateLabel(state)|
+|`renderAlerting`|fn||1716-1818|function renderAlerting(alerting)|
+|`renderThreads`|fn||1824-1852|function renderThreads(threads)|
+|`renderSystem`|fn||1858-1877|function renderSystem(system)|
+|`renderClock`|fn||1883-1896|function renderClock(epoch)|
+|`pad`|fn||1888-1903|const pad = (value) => String(value).padStart(2, "0")|
+|`fetchStatus`|fn||1903-1918|async function fetchStatus()|
+|`resolveLivePowerWatts`|fn||1925-1939|function resolveLivePowerWatts(application)|
+|`poll`|fn||1945-1980|async function poll()|
+|`setActiveTab`|fn||1986-1997|function setActiveTab(tab)|
+|`bindControls`|fn||2002-2142|function bindControls()|
+|`on`|fn||2003-2007|const on = (el, eventName, handler) =>|
+|`refreshProfile`|fn||2136-2139|const refreshProfile = () =>|
 
 
 ---
 
-# web_app.rs | Rust | 121L | 15 symbols | 5 imports | 44 comments
-> Path: `src/eastronsdmmonitor/service/web_app.rs`
-
-## Imports
-```
-use std::net::TcpListener;
-use std::sync::Arc;
-use crate::eastronsdmmonitor::service::http::{self, Request, Response, ServeError, ServeHooks};
-use crate::eastronsdmmonitor::service::rest_api;
-use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
-```
+# sw.js | JavaScript | 237L | 3 symbols | 0 imports | 10 comments
+> Path: `src/eastronsdmmonitor/service/web/sw.js`
+- @brief Progressive Web App Service Worker for Eastron SDM Monitor (REQ-123).
+- @details Precaches relative app-shell assets for reliable reverse-proxy subpath
+deployment, always bypasses cache for `/api/*` endpoints, renders OS
+Web Push notifications with app badges for iOS/desktop/Android,
+focuses or opens the PWA window on click, and re-subscribes on
+browser push subscription rotation. Complexity: O(assets) on install,
+O(1) per fetch or push event.
+- @satisfies DES-119 REQ-069 REQ-123
 
 ## Definitions
 
-- const `pub const HTTP_LISTEN_ENDPOINT: &str = "127.0.0.1:18080";` (L28)
-- @brief Loopback listen endpoint of the HTTP server (CTN-015).
-- const `pub const WEB_PORT_PLACEHOLDER: &str = "__REST_PORT__";` (L31)
-- @brief Placeholder replaced by the REST listen port inside `app.js` (REQ-069).
-- const `pub const TEXT_HTML: &str = "text/html; charset=utf-8";` (L34)
-- @brief Content type of the served HTML document.
-- const `pub const TEXT_JAVASCRIPT: &str = "application/javascript; charset=utf-8";` (L37)
-- @brief Content type of the served JavaScript module.
-- const `const INDEX_HTML: &str = include_str!("web/index.html");` `priv` (L40)
-- @brief Embedded HTML document of the status application (DES-119).
-- const `const APP_JS: &str = include_str!("web/app.js");` `priv` (L43)
-- @brief Embedded JavaScript module of the status application (DES-119).
-- const `const TICK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);` `priv` (L46)
-- @brief Minimum delay between two idle ticks of the HTTP server loop.
-### struct `pub struct WebApp` `#[derive(Debug, Clone, Copy, Default)]` (L51-60)
-- @brief Build the runner.
-- fn `pub fn new() -> Self` (L57-59)
-  - @brief Build the runner.
-  - @details Complexity: O(1).
-  - @return Runner instance.
-
-### impl `impl WebApp` `priv` (L53-60)
-- @brief Build the runner.
-- @details Complexity: O(1).
-- @return Runner instance.
-
-### impl `impl Service for WebApp` `priv` (L62-92)
-- @brief Bind the HTTP endpoint and serve until the stop token is set.
-- @details A bind failure is `ServiceError::Fatal` (REQ-067); the
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L71-91)
-  - @brief Bind the HTTP endpoint and serve until the stop token is set.
-  - @details A bind failure is `ServiceError::Fatal` (REQ-067); the
-shared `http::serve` loop handles connections and observes
-the stop token within one poll. Complexity: O(connections).
-  - @param context Execution context of the current run.
-  - @return `Ok(())` after a requested stop.
-  - @exception ServiceError::Fatal When `HTTP_LISTEN_ENDPOINT` cannot be bound.
-  - @exception ServiceError::Failure When the accept loop cannot continue.
-
-### struct `struct WebHandler` `priv` `#[derive(Debug)]` (L96-101)
-- @brief JavaScript module with the REST port already substituted.
-- @brief Shared syslog logger for `DebugSection::Http` tracing.
-
-### impl `impl http::Handler for WebHandler` `priv` (L103-121)
-- @brief Map the request path to an embedded asset.
-- @details `/` and `/index.html` -> HTML document; `/app.js` ->
-- fn `fn handle(&self, request: &Request) -> Response` `priv` (L110-120)
-  - @brief Map the request path to an embedded asset.
-  - @details `/` and `/index.html` -> HTML document; `/app.js` ->
-JavaScript module; every other path -> `404 Not Found`
-(REQ-068 to REQ-070). Complexity: O(asset size).
-  - @param request Parsed request.
-  - @return Response of the matched asset.
+- const `const CACHE_NAME = "eastronsdmmonitor-shell-v1";` (L15)
+- const `const SHELL_ASSETS = [` (L16)
+### fn `async function syncAppBadge(badgeCount)` (L107-120)
+- @brief Update the OS home-screen app badge when supported (iOS 16.4+ PWA, Chromium).
+- @param {number|null|undefined} badgeCount Badge count (`0` clears the badge).
+- @return {Promise<void>} Resolves once badge update completes or is ignored.
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`HTTP_LISTEN_ENDPOINT`|const|pub|28||
-|`WEB_PORT_PLACEHOLDER`|const|pub|31||
-|`TEXT_HTML`|const|pub|34||
-|`TEXT_JAVASCRIPT`|const|pub|37||
-|`INDEX_HTML`|const|priv|40||
-|`APP_JS`|const|priv|43||
-|`TICK_INTERVAL`|const|priv|46||
-|`WebApp`|struct|pub|51-60|pub struct WebApp|
-|`WebApp`|impl|priv|53-60|impl WebApp|
-|`WebApp.new`|fn|pub|57-59|pub fn new() -> Self|
-|`WebApp`|impl|priv|62-92|impl Service for WebApp|
-|`WebApp.run`|fn|priv|71-91|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
-|`WebHandler`|struct|priv|96-101|struct WebHandler|
-|`http`|impl|priv|103-121|impl http::Handler for WebHandler|
-|`http.handle`|fn|priv|110-120|fn handle(&self, request: &Request) -> Response|
+|`CACHE_NAME`|const||15||
+|`SHELL_ASSETS`|const||16||
+|`syncAppBadge`|fn||107-120|async function syncAppBadge(badgeCount)|
+
+
+---
+
+# web_app.rs | Rust | 237L | 0 symbols | 0 imports | 3 comments
+> Path: `src/eastronsdmmonitor/service/web_app.rs`
+
+
+---
+
+# web_push.rs | Rust | 1198L | 58 symbols | 21 imports | 246 comments
+> Path: `src/eastronsdmmonitor/service/web_push.rs`
+
+## Imports
+```
+use std::fmt;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::net::IpAddr;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::Engine;
+use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use ring::agreement::{self, EphemeralPrivateKey, UnparsedPublicKey};
+use ring::hkdf;
+use ring::rand::{SecureRandom, SystemRandom};
+use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+use serde_json::{json, Value};
+use crate::eastronsdmmonitor::core::VERSION;
+use crate::eastronsdmmonitor::management::PROGRAM_NAME;
+use crate::eastronsdmmonitor::service::alerting::AlertTransition;
+use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
+use crate::eastronsdmmonitor::version_check;
+```
+
+## Definitions
+
+- const `pub const WEBPUSH_FILE_NAME: &str = "webpush.json";` (L43)
+- @brief File name of the persisted Web Push VAPID key and subscription store (DES-132).
+- const `pub const WEBPUSH_TIMEOUT: Duration = Duration::from_secs(6);` (L46)
+- @brief Global HTTP timeout bounding every Web Push delivery request.
+- const `pub const DEFAULT_VAPID_SUBJECT: &str = "mailto:alerts@eastronsdmmonitor.app";` (L49)
+- @brief Default VAPID `sub` claim used when no reverse-proxy host has been observed.
+- const `pub const WEBPUSH_TTL_SECONDS: u32 = 86_400;` (L52)
+- @brief Default push message TTL in seconds (`24` hours).
+- const `const VAPID_EXPIRY_SECONDS: i64 = 43_200;` `priv` (L55)
+- @brief VAPID JWT validity window in seconds (`12` hours, within RFC 8292 24h cap).
+- const `const MAX_ENDPOINT_LEN: usize = 2048;` `priv` (L58)
+- @brief Maximum accepted subscription endpoint URL length in bytes.
+- const `const MAX_SUBSCRIPTIONS: usize = 64;` `priv` (L61)
+- @brief Maximum stored subscriptions retained simultaneously.
+- const `const P256_UNCOMPRESSED_LEN: usize = 65;` `priv` (L64)
+- @brief Expected length in bytes of an uncompressed NIST P-256 public key (`0x04 || X || Y`).
+- const `const AUTH_SECRET_LEN: usize = 16;` `priv` (L67)
+- @brief Expected length in bytes of an RFC 8291 client authentication secret.
+- const `const AES128GCM_MIN_RECORD_SIZE: u32 = 4096;` `priv` (L70)
+- @brief Default `aes128gcm` record size parameter (`rs`) written into the RFC 8188 header.
+### struct `struct FixedHkdfLen(usize)` `priv` (L73-80)
+- @brief HKDF output-length adapter implementing `ring::hkdf::KeyType`.
+- @brief Requested output length in bytes.
+- fn `fn len(&self) -> usize` `priv` (L77-79)
+  - @brief Requested output length in bytes.
+
+### impl `impl hkdf::KeyType for FixedHkdfLen` `priv` (L75-80)
+- @brief Requested output length in bytes.
+
+### struct `pub struct PushSubscription` `#[derive(Debug, Clone, PartialEq, Eq)]` (L84-95)
+- @brief Push service HTTPS endpoint URL.
+- @brief Base64url-encoded 65-byte uncompressed P-256 client public key.
+
+### struct `pub struct WebPushPayload` `#[derive(Debug, Clone, PartialEq, Eq)]` (L99-112)
+- @brief Notification title displayed by the OS.
+- @brief Notification body text.
+
+### impl `impl WebPushPayload` `priv` (L114-130)
+- @brief Serialize the payload into compact UTF-8 JSON bytes for RFC 8291 encryption.
+- @return Compact JSON string.
+- fn `pub fn to_json_string(&self) -> String` (L118-129)
+
+### struct `pub struct WebPushHttpRequest` `#[derive(Debug, Clone, PartialEq, Eq)]` (L134-145)
+- @brief Destination push service endpoint URL.
+- @brief `Authorization` header value (`vapid t=<jwt>, k=<pub>`).
+
+### enum `pub enum WebPushSendOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L149-156)
+- @brief Push service accepted the message (`HTTP 2xx`).
+- @brief Subscription expired or unknown (`HTTP 404` or `HTTP 410`) and MUST be pruned (REQ-118).
+
+### trait `pub trait WebPushSender: Send + Sync` (L161-166)
+- @brief Deliver one encrypted Web Push request.
+- @param request Encrypted request and VAPID headers.
+- @return Delivery outcome classifying acceptance, `404`/`410` expiry, or error.
+
+### fn `fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome` `priv` (L165-170)
+- @brief Deliver one encrypted Web Push request.
+- @brief Blocking HTTPS Web Push sender backed by `ureq`.
+- @param request Encrypted request and VAPID headers.
+- @return Delivery outcome classifying acceptance, `404`/`410` expiry, or error.
+
+### struct `pub struct HttpWebPushSender` `#[derive(Debug, Clone)]` (L170-175)
+- @brief Global request timeout.
+- @brief `User-Agent` header value.
+
+### impl `impl HttpWebPushSender` `priv` (L177-187)
+- @brief Build the production Web Push HTTPS sender with `WEBPUSH_TIMEOUT`.
+- @return Configured sender.
+- fn `pub fn new() -> Self` (L181-186)
+
+### impl `impl Default for HttpWebPushSender` `priv` (L189-194)
+- @brief Build the default production Web Push sender.
+- fn `fn default() -> Self` `priv` (L191-193)
+  - @brief Build the default production Web Push sender.
+
+### impl `impl WebPushSender for HttpWebPushSender` `priv` (L196-235)
+- @brief Submit one RFC 8291 `aes128gcm` message with RFC 8292 VAPID authorization.
+- @details Never embeds secrets or endpoints into returned error strings.
+- fn `fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome` `priv` (L203-234)
+  - @brief Submit one RFC 8291 `aes128gcm` message with RFC 8292 VAPID authorization.
+  - @details Never embeds secrets or endpoints into returned error strings.
+Complexity: O(body length).
+  - @param request Encrypted request payload and headers.
+  - @return `Accepted`, `Gone(404|410)`, or `Failed(reason)`.
+  - @satisfies DES-131 REQ-118 REQ-119
+
+### struct `pub struct WebPushDispatchReport` `#[derive(Debug, Clone, PartialEq, Eq)]` (L239-250)
+- @brief Number of subscriptions that accepted the push.
+- @brief Number of expired (`404`/`410`) subscriptions pruned.
+
+### struct `struct WebPushState` `priv` (L253-272)
+- @brief Persisted and runtime state guarded inside `WebPushManager`.
+- @brief Path of `webpush.json` (or `None` for ephemeral in-memory fallback).
+- @brief Whether non-HTTPS / loopback endpoints are permitted (test-only hook).
+
+### struct `pub struct WebPushManager` (L275-280)
+- @brief Thread-safe Web Push key, subscription, and delivery coordinator (DES-131, DES-132).
+- @brief Synchronized VAPID keypair, subscription list, and redacted telemetry.
+- @brief Injectable HTTP delivery backend.
+
+### impl `impl fmt::Debug for WebPushManager` `priv` (L282-293)
+- @brief Format a redacted debug representation without exposing VAPID private keys or subscriptions (REQ-119).
+
+### fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L284-296)
+- @brief Format a redacted debug representation without exposing VAPID private keys or subscriptions (REQ-119).
+
+### impl `impl WebPushManager` `priv` (L296-690)
+- @brief Resolve the canonical Web Push persistence path under a home directory (DES-132).
+- @param home User home directory.
+- @return `<home>/.config/eastronsdmmonitor/webpush.json`.
+- fn `pub fn default_store_path(home: &Path) -> PathBuf` (L301-305)
+- fn `pub fn default_for_home() -> Self` (L314-321)
+- fn `pub fn new(store_path: Option<PathBuf>, sender: Arc<dyn WebPushSender>, allow_insecure_test_endpoints: bool,) -> Self` (L333-367)
+- fn `pub fn public_key_b64(&self) -> String` (L372-377)
+- fn `pub fn subscription_count(&self) -> usize` (L382-387)
+- fn `pub fn subscribe(&self, raw_endpoint: &str, raw_p256dh: &str, raw_auth: &str, device: &str, forwarded_host: Option<&str>,) -> Result<usize, String>` (L401-435)
+  - @brief Validate and persist one browser Web Push subscription (REQ-117, DES-132).
+  - @details Deduplicates by `endpoint`, bounds total count to `MAX_SUBSCRIPTIONS`,
+derives the VAPID `sub` claim from `forwarded_host` when valid, and
+persists `webpush.json` atomically (`0600`). Complexity: O(subscriptions).
+  - @param raw_endpoint Subscription endpoint URL.
+  - @param raw_p256dh Client P-256 public key (base64url or base64).
+  - @param raw_auth Client 16-byte authentication secret (base64url or base64).
+  - @param device Optional device descriptor label.
+  - @param forwarded_host Optional `X-Forwarded-Host` / `Host` header for VAPID `sub`.
+  - @return Updated active subscription count on success.
+  - @exception String On invalid endpoint, key length, or persistence failure.
+  - @satisfies DES-132 REQ-117
+- fn `pub fn unsubscribe(&self, endpoint: &str) -> Result<(bool, usize), String>` (L444-464)
+  - @brief Remove an existing push subscription matching `endpoint` (REQ-117).
+  - @details Persists the updated store atomically when a removal occurs.
+Complexity: O(subscriptions).
+  - @param endpoint Subscription endpoint URL to remove.
+  - @return `(removed, remaining_count)`.
+  - @exception String On empty endpoint or persistence failure.
+  - @satisfies DES-132 REQ-117
+- fn `pub fn send_alert(&self, transition: AlertTransition, threshold_watts: u16, logger: &SyslogLogger,) -> Option<WebPushDispatchReport>` (L474-504)
+  - @brief Dispatch a Web Push notification for a confirmed alert transition (REQ-118).
+  - @details Fires independently of Pushover configuration; no-op for `AlertTransition::None`.
+Complexity: O(subscriptions).
+  - @param transition Confirmed `Armed` or `Disarmed` transition.
+  - @param threshold_watts Configured power threshold in Watts.
+  - @param logger Logger receiving notices/warnings (never logging endpoints or keys, REQ-119).
+  - @return Dispatch report, or `None` when `transition` is `AlertTransition::None`.
+  - @satisfies REQ-118 REQ-119
+- fn `pub fn send_test(&self, target_endpoint: Option<&str>, forwarded_host: Option<&str>,) -> WebPushDispatchReport` (L511-539)
+  - @brief Dispatch a test Web Push notification to one or all active subscribers (REQ-117).
+  - @param target_endpoint Optional specific endpoint; `None` broadcasts to every subscriber.
+  - @param forwarded_host Optional proxy host refreshing the VAPID `sub` claim.
+  - @return Dispatch summary report.
+  - @satisfies REQ-117 REQ-118
+- fn `pub fn dispatch_payload(&self, payload: &WebPushPayload, target_endpoint: Option<&str>, urgency: &'static str,) -> WebPushDispatchReport` (L550-663)
+  - @brief Encrypt and dispatch `payload` to matching subscriptions, pruning `404`/`410` entries (REQ-118).
+  - @details Releases the state mutex before performing any blocking HTTP I/O so
+`/api/status` and concurrent subscriptions never stall behind network calls.
+Complexity: O(subscriptions x payload size).
+  - @param payload Notification payload to encrypt and transmit.
+  - @param target_endpoint Optional endpoint filter.
+  - @param urgency Push urgency header value (`high` or `normal`).
+  - @return Summary of sent, pruned, failed, and remaining subscriptions.
+  - @satisfies DES-131 REQ-118 REQ-119
+- fn `pub fn status_json(&self) -> Value` (L672-689)
+
+### fn `pub fn format_alert_payload(transition: AlertTransition, threshold_watts: u16,) -> Option<WebPushPayload>` `#[must_use]` (L697-732)
+
+### fn `pub fn generate_vapid_keypair() -> Result<(String, String), String>` (L738-752)
+- @brief Generate a fresh NIST P-256 VAPID keypair in safe Rust (DES-131).
+- @return `(pkcs8_der_b64url, uncompressed_public_key_65b_b64url)`.
+- @exception String On CSPRNG or keypair failure.
+- @satisfies DES-131
+
+### fn `pub fn sign_vapid_jwt(audience: &str, subject: &str, now_epoch: i64, pkcs8_b64: &str,) -> Result<String, String>` (L764-788)
+- @brief Sign an RFC 8292 VAPID ES256 JWT token for one push endpoint audience (DES-131).
+- @details Uses `ECDSA_P256_SHA256_FIXED_SIGNING` producing the exact 64-byte
+IEEE P1363 `(r || s)` signature mandated by JWS ES256. Complexity: O(1).
+- @param audience Origin of the push endpoint (`scheme://host[:port]`).
+- @param subject VAPID contact URI (`https://...` or `mailto:...`).
+- @param now_epoch Current UTC epoch seconds.
+- @param pkcs8_b64 Base64url-encoded PKCS#8 VAPID private key.
+- @return Compact JWS `<header>.<claims>.<signature>`.
+- @exception String On key decoding or signing failure.
+- @satisfies DES-131
+
+### fn `pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u8], auth_secret: &[u8],) -> Result<Vec<u8>, String>` (L804-878)
+- @brief Encrypt a UTF-8 Web Push payload according to RFC 8291 (`aes128gcm`) and RFC 8188 (DES-131).
+- @details Performs ephemeral P-256 ECDH with the client's `p256dh` public key,
+derives `IKM` via HKDF-SHA256 with `auth_secret` and
+`"WebPush: info\0" || ua_public || as_public`, derives the 16-byte
+AES-128-GCM CEK and 12-byte nonce with a 16-byte random salt, pads
+the plaintext with the RFC 8188 final-record delimiter `0x02`, seals
+with AES-128-GCM, and prepends the 86-byte `aes128gcm` header
+(`salt || rs || 65 || as_public`). Complexity: O(plaintext length).
+- @param plaintext Unencrypted payload bytes.
+- @param ua_public 65-byte uncompressed client P-256 public key (`0x04 || X || Y`).
+- @param auth_secret 16-byte client authentication secret.
+- @return Complete `aes128gcm` HTTP entity body.
+- @exception String On invalid key lengths, ECDH failure, or AEAD failure.
+- @satisfies DES-131
+
+### fn `fn build_http_request(subscription: &PushSubscription, plaintext: &[u8], pkcs8_b64: &str, public_b64: &str, subject: &str, now_epoch: i64, urgency: &'static str,) -> Result<WebPushHttpRequest, String>` `priv` (L890-913)
+- @brief Build a ready-to-send encrypted `WebPushHttpRequest` for one subscription.
+- @param subscription Validated client subscription.
+- @param plaintext UTF-8 JSON payload bytes.
+- @param pkcs8_b64 Base64url PKCS#8 VAPID private key.
+- @param public_b64 Base64url 65-byte VAPID public key.
+- @param subject VAPID `sub` contact URI.
+- @param now_epoch Current UTC epoch seconds.
+- @param urgency Push urgency header value.
+- @return Complete encrypted HTTP request.
+- @exception String On origin parsing, key decoding, signing, or encryption failure.
+
+### fn `pub fn validate_subscription(raw_endpoint: &str, raw_p256dh: &str, raw_auth: &str, device: &str, allow_insecure_test_endpoints: bool,) -> Result<PushSubscription, String>` (L924-979)
+- @brief Validate and normalize a client subscription submission (REQ-117).
+- @param raw_endpoint Push service URL.
+- @param raw_p256dh Client P-256 public key string.
+- @param raw_auth Client auth secret string.
+- @param device Optional device label.
+- @param allow_insecure_test_endpoints Whether loopback/HTTP endpoints are allowed for tests.
+- @return Normalized `PushSubscription`.
+- @exception String On any validation failure.
+- @satisfies REQ-117
+
+### fn `pub fn extract_origin(endpoint: &str) -> Result<String, String>` (L985-994)
+- @brief Extract the `scheme://authority` origin of a push endpoint for the VAPID `aud` claim.
+- @param endpoint Validated push URL.
+- @return Origin string without path or query.
+- @exception String When the URL lacks a scheme or host.
+
+### fn `pub fn derive_vapid_subject(raw_host: Option<&str>) -> Option<String>` `#[must_use]` (L1000-1010)
+
+### fn `fn extract_host_from_authority(authority: &str) -> Result<&str, String>` `priv` (L1016-1031)
+- @brief Extract the bare host (without optional `:port` or IPv6 brackets) from an authority string.
+- @param authority Authority slice `host[:port]` or `[ipv6][:port]`.
+- @return Lowercase host slice.
+- @exception String On malformed brackets or empty host.
+
+### fn `fn is_private_or_loopback_host(host: &str) -> bool` `priv` (L1036-1066)
+- @brief Report whether `host` targets loopback, link-local, or private network space.
+- @param host Bare hostname or IP literal.
+- @return `true` when `host` must be rejected for production Web Push endpoints.
+
+### fn `fn decode_base64_any(input: &str) -> Result<Vec<u8>, base64::DecodeError>` `priv` (L1072-1077)
+- @brief Decode base64url (padded or unpadded) or standard base64 bytes.
+- @param input Encoded string.
+- @return Decoded raw bytes.
+- @exception base64::DecodeError When none of the base64 alphabets match.
+
+### fn `fn load_store(path: &Path, allow_insecure_test_endpoints: bool) -> Result<WebPushState, String>` `priv` (L1084-1145)
+- @brief Load persisted VAPID keys and subscriptions from `path`.
+- @param path Path to `webpush.json`.
+- @param allow_insecure_test_endpoints Validation flag for test mode.
+- @return Loaded `WebPushState`.
+- @exception String On read, parse, or key validation failure.
+
+### fn `fn save_store(path: &Path, state: &WebPushState) -> Result<(), String>` `priv` (L1156-1198)
+- @brief Atomically persist VAPID keys and subscriptions with `0600` permissions (DES-132).
+- @details Creates parent directories if needed, writes a sibling temporary file
+with mode `0600`, fsyncs it, and renames it atomically over `path`.
+Complexity: O(store size).
+- @param path Target `webpush.json` path.
+- @param state State to serialize.
+- @return `Ok(())` once atomically committed.
+- @exception String On filesystem failure.
+- @satisfies DES-132
+
+## Symbol Index
+|Symbol|Kind|Vis|Lines|Sig|
+|---|---|---|---|---|
+|`WEBPUSH_FILE_NAME`|const|pub|43||
+|`WEBPUSH_TIMEOUT`|const|pub|46||
+|`DEFAULT_VAPID_SUBJECT`|const|pub|49||
+|`WEBPUSH_TTL_SECONDS`|const|pub|52||
+|`VAPID_EXPIRY_SECONDS`|const|priv|55||
+|`MAX_ENDPOINT_LEN`|const|priv|58||
+|`MAX_SUBSCRIPTIONS`|const|priv|61||
+|`P256_UNCOMPRESSED_LEN`|const|priv|64||
+|`AUTH_SECRET_LEN`|const|priv|67||
+|`AES128GCM_MIN_RECORD_SIZE`|const|priv|70||
+|`FixedHkdfLen`|struct|priv|73-80|struct FixedHkdfLen(usize)|
+|`FixedHkdfLen`|impl|priv|75-80|impl hkdf::KeyType for FixedHkdfLen|
+|`FixedHkdfLen.len`|fn|priv|77-79|fn len(&self) -> usize|
+|`PushSubscription`|struct|pub|84-95|pub struct PushSubscription|
+|`WebPushPayload`|struct|pub|99-112|pub struct WebPushPayload|
+|`WebPushPayload`|impl|priv|114-130|impl WebPushPayload|
+|`WebPushPayload.to_json_string`|fn|pub|118-129|pub fn to_json_string(&self) -> String|
+|`WebPushHttpRequest`|struct|pub|134-145|pub struct WebPushHttpRequest|
+|`WebPushSendOutcome`|enum|pub|149-156|pub enum WebPushSendOutcome|
+|`WebPushSender`|trait|pub|161-166|pub trait WebPushSender: Send + Sync|
+|`send`|fn|priv|165-170|fn send(&self, request: &WebPushHttpRequest) -> WebPushSe...|
+|`HttpWebPushSender`|struct|pub|170-175|pub struct HttpWebPushSender|
+|`HttpWebPushSender`|impl|priv|177-187|impl HttpWebPushSender|
+|`HttpWebPushSender.new`|fn|pub|181-186|pub fn new() -> Self|
+|`HttpWebPushSender`|impl|priv|189-194|impl Default for HttpWebPushSender|
+|`HttpWebPushSender.default`|fn|priv|191-193|fn default() -> Self|
+|`HttpWebPushSender`|impl|priv|196-235|impl WebPushSender for HttpWebPushSender|
+|`HttpWebPushSender.send`|fn|priv|203-234|fn send(&self, request: &WebPushHttpRequest) -> WebPushSe...|
+|`WebPushDispatchReport`|struct|pub|239-250|pub struct WebPushDispatchReport|
+|`WebPushState`|struct|priv|253-272|struct WebPushState|
+|`WebPushManager`|struct|pub|275-280|pub struct WebPushManager|
+|`WebPushManager`|impl|priv|282-293|impl fmt::Debug for WebPushManager|
+|`fmt`|fn|priv|284-296|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`WebPushManager`|impl|priv|296-690|impl WebPushManager|
+|`WebPushManager.default_store_path`|fn|pub|301-305|pub fn default_store_path(home: &Path) -> PathBuf|
+|`WebPushManager.default_for_home`|fn|pub|314-321|pub fn default_for_home() -> Self|
+|`WebPushManager.new`|fn|pub|333-367|pub fn new(store_path: Option<PathBuf>, sender: Arc<dyn W...|
+|`WebPushManager.public_key_b64`|fn|pub|372-377|pub fn public_key_b64(&self) -> String|
+|`WebPushManager.subscription_count`|fn|pub|382-387|pub fn subscription_count(&self) -> usize|
+|`WebPushManager.subscribe`|fn|pub|401-435|pub fn subscribe(&self, raw_endpoint: &str, raw_p256dh: &...|
+|`WebPushManager.unsubscribe`|fn|pub|444-464|pub fn unsubscribe(&self, endpoint: &str) -> Result<(bool...|
+|`WebPushManager.send_alert`|fn|pub|474-504|pub fn send_alert(&self, transition: AlertTransition, thr...|
+|`WebPushManager.send_test`|fn|pub|511-539|pub fn send_test(&self, target_endpoint: Option<&str>, fo...|
+|`WebPushManager.dispatch_payload`|fn|pub|550-663|pub fn dispatch_payload(&self, payload: &WebPushPayload, ...|
+|`WebPushManager.status_json`|fn|pub|672-689|pub fn status_json(&self) -> Value|
+|`format_alert_payload`|fn|pub|697-732|pub fn format_alert_payload(transition: AlertTransition, ...|
+|`generate_vapid_keypair`|fn|pub|738-752|pub fn generate_vapid_keypair() -> Result<(String, String...|
+|`sign_vapid_jwt`|fn|pub|764-788|pub fn sign_vapid_jwt(audience: &str, subject: &str, now_...|
+|`encrypt_aes128gcm`|fn|pub|804-878|pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u...|
+|`build_http_request`|fn|priv|890-913|fn build_http_request(subscription: &PushSubscription, pl...|
+|`validate_subscription`|fn|pub|924-979|pub fn validate_subscription(raw_endpoint: &str, raw_p256...|
+|`extract_origin`|fn|pub|985-994|pub fn extract_origin(endpoint: &str) -> Result<String, S...|
+|`derive_vapid_subject`|fn|pub|1000-1010|pub fn derive_vapid_subject(raw_host: Option<&str>) -> Op...|
+|`extract_host_from_authority`|fn|priv|1016-1031|fn extract_host_from_authority(authority: &str) -> Result...|
+|`is_private_or_loopback_host`|fn|priv|1036-1066|fn is_private_or_loopback_host(host: &str) -> bool|
+|`decode_base64_any`|fn|priv|1072-1077|fn decode_base64_any(input: &str) -> Result<Vec<u8>, base...|
+|`load_store`|fn|priv|1084-1145|fn load_store(path: &Path, allow_insecure_test_endpoints:...|
+|`save_store`|fn|priv|1156-1198|fn save_store(path: &Path, state: &WebPushState) -> Resul...|
 
 
 ---
@@ -3846,33 +4597,35 @@ use super::management::PROGRAM_NAME;
 - @brief crates.io JSON API of the crate (REQ-009, REQ-028).
 - @brief GitHub releases API of the development repository (REQ-029).
 
-### impl `impl FetchTarget` `priv` (L101-132)
+### impl `impl FetchTarget` `priv` (L101-111)
 - @brief Hardcoded HTTPS endpoint of the version source.
 - @param self Version source.
 - @return Endpoint URL string.
-- const `pub const fn endpoint(self) -> &'static str` (L106)
+- fn `pub const fn endpoint(self) -> &'static str` (L106-110)
   - @brief Hardcoded HTTPS endpoint of the version source.
   - @param self Version source.
   - @return Endpoint URL string.
   - @satisfies REQ-009 REQ-029
-- const `pub const fn accept(self) -> &'static str` (L116)
-  - @brief `Accept` header value sent to the version source.
-  - @param self Version source.
-  - @return Media type string (`application/json` or `application/vnd.github+json`).
-- const `pub const fn source_name(self) -> &'static str` (L126)
-  - @brief Human-readable source name used in failure notes (REQ-030).
-  - @param self Version source.
-  - @return Source name string (`crates.io` or `GitHub`).
+
+### fn `pub const fn accept(self) -> &'static str` (L116-120)
+- @brief `Accept` header value sent to the version source.
+- @param self Version source.
+- @return Media type string (`application/json` or `application/vnd.github+json`).
+
+### fn `pub const fn source_name(self) -> &'static str` (L126-130)
+- @brief Human-readable source name used in failure notes (REQ-030).
+- @param self Version source.
+- @return Source name string (`crates.io` or `GitHub`).
 
 ### enum `pub enum FetchError` `#[derive(Debug, Clone, PartialEq, Eq)]` (L138-159)
 - @brief Non-success HTTP status response (for example HTTP 429 or 503) (REQ-014).
 - @brief HTTP status code of the response.
 
-### impl `impl fmt::Display for FetchError` `priv` (L161-179)
+### impl `impl fmt::Display for FetchError` `priv` (L161-178)
 - @brief Render the error as the `<reason>` text of REQ-030.
 - @param f Output formatter.
 - @return `fmt::Result` of the formatter.
-- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L165-178)
+- fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L165-177)
   - @brief Render the error as the `<reason>` text of REQ-030.
   - @param f Output formatter.
   - @return `fmt::Result` of the formatter.
@@ -3928,11 +4681,12 @@ protocol failure.
 - @param error Error returned by the `ureq` client.
 - @return Classification carrying the error detail text.
 
-### struct `pub struct CheckEnv<'a>` (L295-302)
+### struct `pub struct CheckEnv<'a>` (L295-312)
 - @brief HTTPS transport returning a response body or a `FetchError`.
 - @brief Absolute cache file path under `$HOME` (DES-007).
 
-### impl `impl CheckEnv<'_>` `priv` (L304-319)
+### impl `impl CheckEnv<'_>` `priv` (L304-318)
+- @brief Epoch seconds of the check attempt.
 - @brief Query one version source and extract its version string.
 - @details Fetches the body through the injected transport, then
 - fn `fn fetch_latest(&mut self, target: FetchTarget) -> Result<String, FetchError>` `priv` (L312-318)
@@ -4095,7 +4849,7 @@ reason degrades to the bare `unknown` placeholder.
 - @exception io::Error When the writer fails.
 - @satisfies DES-008 REQ-026
 
-### fn `fn report_failure(` `priv` (L623-639)
+### fn `fn report_failure(environment: &CheckEnv<'_>, error: &FetchError, out: &mut dyn Write,) -> io::Result<()>` `priv` (L623-639)
 - @brief Emit the failure note and write the 86400-second cache (REQ-014, REQ-015, A-05).
 - @details The note renders with the hardcoded error color (REQ-026);
 the cache write is best effort (REQ-046). Complexity: O(1).
@@ -4106,7 +4860,7 @@ the cache write is best effort (REQ-046). Complexity: O(1).
 - @exception io::Error When the writer fails.
 - @satisfies REQ-014 REQ-015 REQ-026 REQ-046 A-05
 
-### fn `pub fn run_version_check(` (L660-690)
+### fn `pub fn run_version_check(environment: &mut CheckEnv<'_>, installed_version: &str, force: bool, out: &mut dyn Write,) -> io::Result<()>` (L660-690)
 - @brief Execute the gated (or forced) online version check on crates.io (PRJ-004).
 - @details Flow: cache read, gate evaluation (skipped when `force`),
 crates.io fetch, version compare, notify, cache write.
@@ -4127,7 +4881,7 @@ enabled (REQ-043).
 - @exception io::Error When the writer fails.
 - @satisfies REQ-007 REQ-008 REQ-009 REQ-010 REQ-011 REQ-012 REQ-013 REQ-014 REQ-015 REQ-026 REQ-046 REQ-047
 
-### fn `pub fn run_version_report(` (L710-740)
+### fn `pub fn run_version_report(environment: &mut CheckEnv<'_>, installed_version: &str, out: &mut dyn Write,) -> io::Result<()>` (L710-740)
 - @brief Execute the forced dual-source version report (`--ver`, REQ-002).
 - @details Flow: fetch crates.io, fetch GitHub, emit the three aligned
 rows. Each failed fetch emits one bright red note naming the
@@ -4151,7 +4905,7 @@ always returns normally (A-06).
 - @brief `true` when the source returned a version; `false` on any fetch or payload failure.
 - @brief Row value: the version string, or `unknown (<reason>)` after a failure.
 
-### fn `fn fetch_report_source(` `priv` (L764-787)
+### fn `fn fetch_report_source(environment: &mut CheckEnv<'_>, target: FetchTarget, error_color: &str, out: &mut dyn Write,) -> io::Result<ReportSource>` `priv` (L764-787)
 - @brief Query one report source, emitting its failure note on error.
 - @details On success the row value is the version; on failure the note
 `Version check failed @ <source>: <error>` prints with the
@@ -4185,14 +4939,14 @@ becomes `unknown (<reason>)` (REQ-030). Complexity: O(body length).
 |`REPORT_LABEL_WIDTH`|const|pub|84||
 |`REPORT_UNKNOWN`|const|pub|88||
 |`FetchTarget`|enum|pub|94-99|pub enum FetchTarget|
-|`FetchTarget`|impl|priv|101-132|impl FetchTarget|
-|`FetchTarget.fn`|const|pub|106||
-|`FetchTarget.fn`|const|pub|116||
-|`FetchTarget.fn`|const|pub|126||
+|`FetchTarget`|impl|priv|101-111|impl FetchTarget|
+|`FetchTarget.endpoint`|fn|pub|106-110|pub const fn endpoint(self) -> &'static str|
+|`accept`|fn|pub|116-120|pub const fn accept(self) -> &'static str|
+|`source_name`|fn|pub|126-130|pub const fn source_name(self) -> &'static str|
 |`FetchError`|enum|pub|138-159|pub enum FetchError|
-|`fmt`|impl|priv|161-179|impl fmt::Display for FetchError|
-|`fmt.fmt`|fn|priv|165-178|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
-|`std`|impl|priv|181|impl std::error::Error for FetchError {}|
+|`FetchError`|impl|priv|161-178|impl fmt::Display for FetchError|
+|`FetchError.fmt`|fn|priv|165-177|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`FetchError`|impl|priv|181|impl std::error::Error for FetchError {}|
 |`Transport`|trait|pub|187-194|pub trait Transport|
 |`fetch`|fn|priv|193-203|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
 |`HttpTransport`|struct|pub|203-208|pub struct HttpTransport|
@@ -4202,8 +4956,8 @@ becomes `unknown (<reason>)` (REQ-030). Complexity: O(body length).
 |`HttpTransport`|impl|priv|229-259|impl Transport for HttpTransport|
 |`HttpTransport.fetch`|fn|priv|242-258|fn fetch(&mut self, target: FetchTarget) -> Result<String...|
 |`classify_error`|fn|priv|267-287|fn classify_error(error: &ureq::Error) -> FetchError|
-|`CheckEnv`|struct|pub|295-302|pub struct CheckEnv<'a>|
-|`CheckEnv`|impl|priv|304-319|impl CheckEnv<'_>|
+|`CheckEnv`|struct|pub|295-312|pub struct CheckEnv<'a>|
+|`CheckEnv`|impl|priv|304-318|impl CheckEnv<'_>|
 |`CheckEnv.fetch_latest`|fn|priv|312-318|fn fetch_latest(&mut self, target: FetchTarget) -> Result...|
 |`now_epoch`|fn|pub|325-330|pub fn now_epoch() -> i64|
 |`cache_path`|fn|pub|339-343|pub fn cache_path(home: &Path) -> PathBuf|
@@ -4220,11 +4974,11 @@ becomes `unknown (<reason>)` (REQ-030). Complexity: O(body length).
 |`format_report_row`|fn|pub|584-587|pub fn format_report_row(label: &str, value: &str) -> String|
 |`unknown_value`|fn|pub|596-601|pub fn unknown_value(reason: &str) -> String|
 |`print_colored`|fn|pub|610-612|pub fn print_colored(out: &mut dyn Write, color: &str, me...|
-|`report_failure`|fn|priv|623-639|fn report_failure(|
-|`run_version_check`|fn|pub|660-690|pub fn run_version_check(|
-|`run_version_report`|fn|pub|710-740|pub fn run_version_report(|
+|`report_failure`|fn|priv|623-639|fn report_failure(environment: &CheckEnv<'_>, error: &Fet...|
+|`run_version_check`|fn|pub|660-690|pub fn run_version_check(environment: &mut CheckEnv<'_>, ...|
+|`run_version_report`|fn|pub|710-740|pub fn run_version_report(environment: &mut CheckEnv<'_>,...|
 |`ReportSource`|struct|priv|745-750|struct ReportSource|
-|`fetch_report_source`|fn|priv|764-787|fn fetch_report_source(|
+|`fetch_report_source`|fn|priv|764-787|fn fetch_report_source(environment: &mut CheckEnv<'_>, ta...|
 
 
 ---
@@ -4236,19 +4990,17 @@ becomes `unknown (<reason>)` (REQ-030). Complexity: O(body length).
 
 ### mod `pub mod eastronsdmmonitor` (L16-21)
 - @brief Library crate root of `eastronsdmmonitor`: module tree and public re-exports.
-!
 - @details Declares the distributed application module tree under
-! `src/eastronsdmmonitor/` (DES-004) and the renamed skeleton
-! copy under `src/sdm/` (CTN-004, A-12). The skeleton
-! copy is compiled as a library module through an explicit
-! `#[path]` attribute because its root file is named `main.rs`;
-! it declares no Cargo target, so exactly the two binary targets
-! `eastronsdmmonitor` and `sdm` exist (DES-003). The
-! re-exports expose `VERSION` (single version source derived
-! from `CARGO_PKG_VERSION`) and the CLI entry `core::run` to both
-! binaries `src/main.rs` and `src/bin/sdm.rs`, which
-! invoke the identical dispatch (REQ-048).
-!
+`src/eastronsdmmonitor/` (DES-004) and the renamed skeleton
+copy under `src/sdm/` (CTN-004, A-12). The skeleton
+copy is compiled as a library module through an explicit
+`#[path]` attribute because its root file is named `main.rs`;
+it declares no Cargo target, so exactly the two binary targets
+`eastronsdmmonitor` and `sdm` exist (DES-003). The
+re-exports expose `VERSION` (single version source derived
+from `CARGO_PKG_VERSION`) and the CLI entry `core::run` to both
+binaries `src/main.rs` and `src/bin/sdm.rs`, which
+invoke the identical dispatch (REQ-048).
 - @satisfies DES-003 DES-004 REQ-048
 
 ### mod `pub mod sdm` `#[path = "sdm/main.rs"]` (L19-21)
@@ -4318,3 +5070,146 @@ skeleton module stays a valid, testable library unit.
 |---|---|---|---|---|
 |`core`|mod|pub|16||
 
+
+---
+
+## Traceability Index (SRS -> Symbols)
+
+| Requirement ID | Symbols |
+|---|---|
+| **CTN-006** | `src/eastronsdmmonitor/core.rs:new (L91)`, `src/eastronsdmmonitor/version_check.rs:new (L215)`, `src/eastronsdmmonitor/version_check.rs:fetch (L242)` |
+| **CTN-008** | `src/eastronsdmmonitor/config.rs:config_path (L524)`, `src/eastronsdmmonitor/version_check.rs:cache_path (L339)` |
+| **CTN-009** | `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)`, `src/eastronsdmmonitor/management.rs:cmd_uninstall (L286)`, `src/eastronsdmmonitor/management.rs:run_management_command (L309)` |
+| **DES-003** | `src/bin/sdm.rs:main (L16)`, `src/lib.rs:eastronsdmmonitor (L16)`, `src/main.rs:main (L19)` |
+| **DES-004** | `src/eastronsdmmonitor/mod.rs:colors (L21)`, `src/lib.rs:eastronsdmmonitor (L16)` |
+| **DES-005** | `src/eastronsdmmonitor/mod.rs:colors (L21)` |
+| **DES-006** | `src/eastronsdmmonitor/mod.rs:colors (L21)` |
+| **DES-007** | `src/eastronsdmmonitor/version_check.rs:cache_path (L339)`, `src/eastronsdmmonitor/version_check.rs:write_cache (L475)` |
+| **DES-008** | `src/eastronsdmmonitor/version_check.rs:print_colored (L610)` |
+| **DES-010** | `src/eastronsdmmonitor/config.rs:section (L481)`, `src/eastronsdmmonitor/config.rs:validate_config (L717)`, `src/eastronsdmmonitor/config.rs:load_display (L998)`, `src/eastronsdmmonitor/config_render.rs:color_meaning (L301)` |
+| **DES-011** | `src/eastronsdmmonitor/config.rs:config_path (L524)`, `src/eastronsdmmonitor/mod.rs:colors (L21)` |
+| **DES-012** | `src/eastronsdmmonitor/config_render.rs:render_tree (L212)` |
+| **DES-013** | `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
+| **DES-014** | `src/eastronsdmmonitor/config.rs:atomic_write_json (L877)`, `src/eastronsdmmonitor/config.rs:handle_set (L1482)`, `src/eastronsdmmonitor/config.rs:handle_unset (L1518)` |
+| **DES-053** | `src/eastronsdmmonitor/config_render.rs:TABLE_GLYPHS (L57)`, `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
+| **DES-054** | `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
+| **DES-055** | `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
+| **DES-056** | `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
+| **DES-058** | `src/eastronsdmmonitor/config.rs:section (L481)`, `src/eastronsdmmonitor/config_render.rs:build_print_root (L501)`, `src/eastronsdmmonitor/config_render.rs:build_info_root (L533)` |
+| **DES-101** | `src/eastronsdmmonitor/config.rs:prune_default_values (L576)`, `src/eastronsdmmonitor/config.rs:set_value (L1252)`, `src/eastronsdmmonitor/config.rs:unset_value (L1298)`, `src/eastronsdmmonitor/config.rs:handle_set (L1482)`, `src/eastronsdmmonitor/config.rs:handle_unset (L1518)` |
+| **DES-102** | `src/eastronsdmmonitor/config_render.rs:TABLE_GLYPHS (L57)`, `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
+| **DES-111** | `src/eastronsdmmonitor/mod.rs:colors (L21)` |
+| **DES-113** | `src/eastronsdmmonitor/service/alerting.rs:run (L798)` |
+| **DES-114** | `src/eastronsdmmonitor/service/alerting.rs:run (L798)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L232)`, `src/eastronsdmmonitor/service/capture.rs:run (L285)`, `src/eastronsdmmonitor/service/history.rs:save (L241)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L564)` |
+| **DES-117** | `src/eastronsdmmonitor/service/syslog.rs:open (L156)` |
+| **DES-119** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
+| **DES-126** | `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L150)`, `src/eastronsdmmonitor/service/capture.rs:run (L285)` |
+| **DES-127** | `src/eastronsdmmonitor/service/alerting.rs:run (L798)` |
+| **DES-128** | `src/eastronsdmmonitor/service/syslog.rs:debug (L232)` |
+| **DES-129** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L433)`, `src/eastronsdmmonitor/service/http.rs:read_request_head (L484)` |
+| **DES-131** | `src/eastronsdmmonitor/service/supervisor.rs:with_web_push (L239)`, `src/eastronsdmmonitor/service/web_push.rs:send (L203)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L550)`, `src/eastronsdmmonitor/service/web_push.rs:generate_vapid_keypair (L738)`, `src/eastronsdmmonitor/service/web_push.rs:sign_vapid_jwt (L764)`, `src/eastronsdmmonitor/service/web_push.rs:encrypt_aes128gcm (L804)` |
+| **DES-132** | `src/eastronsdmmonitor/service/web_push.rs:subscribe (L401)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L444)`, `src/eastronsdmmonitor/service/web_push.rs:save_store (L1156)` |
+| **DES-133** | `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L232)`, `src/eastronsdmmonitor/service/capture.rs:run (L285)`, `src/eastronsdmmonitor/service/history.rs:mark_snapshots_clean (L300)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L564)`, `src/eastronsdmmonitor/service/rest_api.rs:handle_history (L303)`, `src/eastronsdmmonitor/service/supervisor.rs:with_web_push (L239)` |
+| **PRJ-003** | `src/eastronsdmmonitor/core.rs:run (L324)` |
+| **PRJ-005** | `src/eastronsdmmonitor/management.rs:print_help (L225)` |
+| **PRJ-006** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)` |
+| **PRJ-010** | `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-001** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/management.rs:help_entry (L109)`, `src/eastronsdmmonitor/management.rs:build_help_text (L126)`, `src/eastronsdmmonitor/management.rs:print_help (L225)` |
+| **REQ-002** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)` |
+| **REQ-003** | `src/eastronsdmmonitor/management.rs:upgrade_command (L210)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
+| **REQ-004** | `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)`, `src/eastronsdmmonitor/management.rs:run_management_command (L309)` |
+| **REQ-005** | `src/eastronsdmmonitor/management.rs:cmd_uninstall (L286)` |
+| **REQ-006** | `src/eastronsdmmonitor/management.rs:cmd_uninstall (L286)`, `src/eastronsdmmonitor/management.rs:run_management_command (L309)` |
+| **REQ-007** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-008** | `src/eastronsdmmonitor/version_check.rs:read_cache (L352)`, `src/eastronsdmmonitor/version_check.rs:gate_allows_request (L370)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-009** | `src/eastronsdmmonitor/version_check.rs:endpoint (L106)`, `src/eastronsdmmonitor/version_check.rs:fetch (L242)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-010** | `src/eastronsdmmonitor/version_check.rs:cache_payload (L439)`, `src/eastronsdmmonitor/version_check.rs:write_cache (L475)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-011** | `src/eastronsdmmonitor/version_check.rs:cache_payload (L439)`, `src/eastronsdmmonitor/version_check.rs:write_cache (L475)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-012** | `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-013** | `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-014** | `src/eastronsdmmonitor/version_check.rs:fetch (L242)`, `src/eastronsdmmonitor/version_check.rs:report_failure (L623)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-015** | `src/eastronsdmmonitor/version_check.rs:report_failure (L623)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-016** | `src/eastronsdmmonitor/config.rs:json_document (L614)`, `src/eastronsdmmonitor/config.rs:effective_config (L1033)`, `src/eastronsdmmonitor/config.rs:handle_get (L1447)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-017** | `src/eastronsdmmonitor/config.rs:validate_config (L717)`, `src/eastronsdmmonitor/config.rs:atomic_write_json (L877)`, `src/eastronsdmmonitor/config.rs:parse_value (L1208)`, `src/eastronsdmmonitor/config.rs:set_value (L1252)`, `src/eastronsdmmonitor/config.rs:handle_set (L1482)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-018** | `src/eastronsdmmonitor/config.rs:validate_config (L717)`, `src/eastronsdmmonitor/config.rs:atomic_write_json (L877)`, `src/eastronsdmmonitor/config.rs:unset_value (L1298)`, `src/eastronsdmmonitor/config.rs:handle_unset (L1518)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-019** | `src/eastronsdmmonitor/config.rs:load_display (L998)`, `src/eastronsdmmonitor/config_render.rs:render_tree (L212)`, `src/eastronsdmmonitor/config_render.rs:build_print_section (L341)`, `src/eastronsdmmonitor/config_render.rs:build_print_parameter (L368)`, `src/eastronsdmmonitor/config_render.rs:build_print_root (L501)`, `src/eastronsdmmonitor/config_render.rs:handle_print (L591)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-020** | `src/eastronsdmmonitor/config_render.rs:build_info_section (L399)`, `src/eastronsdmmonitor/config_render.rs:build_info_parameter (L433)`, `src/eastronsdmmonitor/config_render.rs:build_info_root (L533)`, `src/eastronsdmmonitor/config_render.rs:handle_info (L620)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-021** | `src/eastronsdmmonitor/config.rs:json_document (L614)`, `src/eastronsdmmonitor/config.rs:handle_print_raw (L1550)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-022** | `src/eastronsdmmonitor/config.rs:validate_config (L717)`, `src/eastronsdmmonitor/config.rs:resolve_path (L1140)`, `src/eastronsdmmonitor/config.rs:parse_value (L1208)`, `src/eastronsdmmonitor/config.rs:handle_get (L1447)`, `src/eastronsdmmonitor/config.rs:handle_set (L1482)`, `src/eastronsdmmonitor/config.rs:handle_unset (L1518)`, `src/eastronsdmmonitor/config_render.rs:build_print_root (L501)`, `src/eastronsdmmonitor/config_render.rs:build_info_root (L533)` |
+| **REQ-023** | `src/eastronsdmmonitor/config.rs:load_display (L998)`, `src/eastronsdmmonitor/config.rs:resolve_path (L1140)`, `src/eastronsdmmonitor/config.rs:set_value (L1252)`, `src/eastronsdmmonitor/config.rs:unset_value (L1298)`, `src/eastronsdmmonitor/config.rs:handle_get (L1447)`, `src/eastronsdmmonitor/config.rs:handle_set (L1482)`, `src/eastronsdmmonitor/config.rs:handle_unset (L1518)`, `src/eastronsdmmonitor/config.rs:handle_print_raw (L1550)`, `src/eastronsdmmonitor/config_render.rs:handle_print (L591)`, `src/eastronsdmmonitor/config_render.rs:handle_info (L620)` |
+| **REQ-026** | `src/eastronsdmmonitor/colors.rs:notification_colors (L73)`, `src/eastronsdmmonitor/version_check.rs:print_colored (L610)`, `src/eastronsdmmonitor/version_check.rs:report_failure (L623)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)`, `src/eastronsdmmonitor/version_check.rs:fetch_report_source (L764)` |
+| **REQ-027** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/version_check.rs:format_report_row (L584)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)` |
+| **REQ-028** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/version_check.rs:extract_crates_version (L533)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)` |
+| **REQ-029** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/version_check.rs:endpoint (L106)`, `src/eastronsdmmonitor/version_check.rs:extract_github_version (L562)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)` |
+| **REQ-030** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/version_check.rs:unknown_value (L596)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)`, `src/eastronsdmmonitor/version_check.rs:fetch_report_source (L764)` |
+| **REQ-031** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)` |
+| **REQ-032** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/management.rs:upgrade_command (L210)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
+| **REQ-033** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
+| **REQ-034** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/management.rs:upgrade_command (L210)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
+| **REQ-035** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/management.rs:upgrade_command (L210)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
+| **REQ-036** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/management.rs:upgrade_command (L210)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
+| **REQ-037** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/management.rs:upgrade_command (L210)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
+| **REQ-038** | `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-039** | `src/eastronsdmmonitor/management.rs:help_entry (L109)`, `src/eastronsdmmonitor/management.rs:build_help_text (L126)` |
+| **REQ-040** | `src/eastronsdmmonitor/colors.rs:notification_colors (L73)`, `src/eastronsdmmonitor/config_render.rs:color_meaning (L301)` |
+| **REQ-041** | `src/eastronsdmmonitor/colors.rs:notification_colors (L73)` |
+| **REQ-042** | `src/eastronsdmmonitor/config.rs:validate_config (L717)`, `src/eastronsdmmonitor/config.rs:version_check_disabled (L1070)`, `src/eastronsdmmonitor/config_render.rs:color_meaning (L301)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-043** | `src/eastronsdmmonitor/config.rs:version_check_disabled (L1070)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-044** | `src/eastronsdmmonitor/config.rs:version_check_disabled (L1070)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-045** | `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-046** | `src/eastronsdmmonitor/version_check.rs:persist_cache (L492)`, `src/eastronsdmmonitor/version_check.rs:report_failure (L623)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)` |
+| **REQ-047** | `src/eastronsdmmonitor/version_check.rs:parse_version (L508)`, `src/eastronsdmmonitor/version_check.rs:run_version_check (L660)` |
+| **REQ-048** | `src/bin/sdm.rs:main (L16)`, `src/lib.rs:eastronsdmmonitor (L16)`, `src/main.rs:main (L19)` |
+| **REQ-049** | `src/eastronsdmmonitor/config.rs:prune_default_values (L576)`, `src/eastronsdmmonitor/config.rs:validate_config (L717)`, `src/eastronsdmmonitor/config.rs:ensure_bootstrapped (L926)`, `src/eastronsdmmonitor/config.rs:load_strict (L975)`, `src/eastronsdmmonitor/config.rs:effective_config (L1033)`, `src/eastronsdmmonitor/config.rs:set_value (L1252)`, `src/eastronsdmmonitor/config.rs:unset_value (L1298)`, `src/eastronsdmmonitor/config.rs:handle_get (L1447)`, `src/eastronsdmmonitor/config.rs:handle_set (L1482)`, `src/eastronsdmmonitor/config.rs:handle_unset (L1518)` |
+| **REQ-050** | `src/eastronsdmmonitor/config.rs:prune_default_values (L576)`, `src/eastronsdmmonitor/config.rs:set_value (L1252)`, `src/eastronsdmmonitor/config.rs:handle_set (L1482)` |
+| **REQ-051** | `src/eastronsdmmonitor/config.rs:prune_default_values (L576)`, `src/eastronsdmmonitor/config.rs:ensure_bootstrapped (L926)`, `src/eastronsdmmonitor/config.rs:set_value (L1252)`, `src/eastronsdmmonitor/config.rs:unset_value (L1298)`, `src/eastronsdmmonitor/config.rs:handle_set (L1482)`, `src/eastronsdmmonitor/config.rs:handle_unset (L1518)` |
+| **REQ-052** | `src/eastronsdmmonitor/config.rs:ensure_bootstrapped (L926)` |
+| **REQ-053** | `src/eastronsdmmonitor/config.rs:validate_config (L717)`, `src/eastronsdmmonitor/config.rs:load_strict (L975)`, `src/eastronsdmmonitor/config.rs:effective_config (L1033)`, `src/eastronsdmmonitor/config.rs:handle_get (L1447)` |
+| **REQ-054** | `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **REQ-056** | `src/eastronsdmmonitor/core.rs:run (L324)` |
+| **REQ-067** | `src/eastronsdmmonitor/core.rs:run (L324)` |
+| **REQ-069** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L1903)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
+| **REQ-070** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L433)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L533)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L585)` |
+| **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L1903)`, `src/eastronsdmmonitor/service/web/app.js:poll (L1945)` |
+| **REQ-087** | `src/eastronsdmmonitor/config.rs:CAPTURE (L329)`, `src/eastronsdmmonitor/service/capture.rs:load (L82)` |
+| **REQ-088** | `src/eastronsdmmonitor/config.rs:CAPTURE (L329)`, `src/eastronsdmmonitor/service/capture.rs:load (L82)`, `src/eastronsdmmonitor/service/capture.rs:run (L285)` |
+| **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L150)`, `src/eastronsdmmonitor/service/capture.rs:run (L285)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-090** | `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)` |
+| **REQ-091** | `src/eastronsdmmonitor/service/capture.rs:acquire (L150)` |
+| **REQ-092** | `src/eastronsdmmonitor/config.rs:CAPTURE (L329)`, `src/eastronsdmmonitor/service/capture.rs:load (L82)`, `src/eastronsdmmonitor/service/capture.rs:run (L285)` |
+| **REQ-093** | `src/eastronsdmmonitor/config.rs:CAPTURE (L329)`, `src/eastronsdmmonitor/service/capture.rs:load (L82)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L232)`, `src/eastronsdmmonitor/service/capture.rs:run (L285)`, `src/eastronsdmmonitor/service/history.rs:save (L241)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L564)` |
+| **REQ-094** | `src/eastronsdmmonitor/service/capture.rs:run (L285)` |
+| **REQ-095** | `src/eastronsdmmonitor/service/capture.rs:publish (L183)` |
+| **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L1659)` |
+| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs:publish (L183)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L1659)` |
+| **REQ-098** | `src/eastronsdmmonitor/config.rs:validate_data_dir (L235)`, `src/eastronsdmmonitor/config.rs:resolve_data_dir (L249)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L329)`, `src/eastronsdmmonitor/service/capture.rs:load (L82)`, `src/eastronsdmmonitor/service/capture.rs:run (L285)` |
+| **REQ-099** | `src/eastronsdmmonitor/config.rs:ALERTING (L373)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)`, `src/eastronsdmmonitor/service/capture.rs:publish (L183)` |
+| **REQ-100** | `src/eastronsdmmonitor/config.rs:ALERTING (L373)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)` |
+| **REQ-101** | `src/eastronsdmmonitor/config.rs:ALERTING (L373)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)` |
+| **REQ-102** | `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)` |
+| **REQ-103** | `src/eastronsdmmonitor/config.rs:validate_optional_token (L265)`, `src/eastronsdmmonitor/config.rs:ALERTING (L373)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)` |
+| **REQ-104** | `src/eastronsdmmonitor/service/alerting.rs:run (L798)`, `src/eastronsdmmonitor/service/pushover.rs:send (L143)` |
+| **REQ-105** | `src/eastronsdmmonitor/service/alerting.rs:run (L798)`, `src/eastronsdmmonitor/service/pushover.rs:send (L143)` |
+| **REQ-106** | `src/eastronsdmmonitor/config.rs:parse_device (L214)`, `src/eastronsdmmonitor/config.rs:ALERTING (L373)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)` |
+| **REQ-107** | `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-108** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-109** | `src/eastronsdmmonitor/config.rs:redact_sensitive_config (L309)`, `src/eastronsdmmonitor/service/alerting.rs:publish (L570)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)` |
+| **REQ-110** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderAlerting (L1716)` |
+| **REQ-111** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L278)`, `src/eastronsdmmonitor/config.rs:LOGGING (L438)` |
+| **REQ-112** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L278)`, `src/eastronsdmmonitor/config.rs:LOGGING (L438)`, `src/eastronsdmmonitor/service/alerting.rs:run (L798)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/syslog.rs:debug (L232)` |
+| **REQ-113** | `src/eastronsdmmonitor/service/syslog.rs:open (L156)` |
+| **REQ-114** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L433)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L533)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L585)` |
+| **REQ-115** | `src/eastronsdmmonitor/service/rest_api.rs:handle_history (L303)` |
+| **REQ-116** | `src/eastronsdmmonitor/service/rest_api.rs:handle_history (L303)` |
+| **REQ-117** | `src/eastronsdmmonitor/service/rest_api.rs:handle_push_subscribe (L347)`, `src/eastronsdmmonitor/service/rest_api.rs:handle_push_unsubscribe (L390)`, `src/eastronsdmmonitor/service/rest_api.rs:handle_push_test (L419)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L401)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L444)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L511)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L924)` |
+| **REQ-118** | `src/eastronsdmmonitor/service/rest_api.rs:handle_push_test (L419)`, `src/eastronsdmmonitor/service/web_push.rs:send (L203)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L474)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L511)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L550)` |
+| **REQ-119** | `src/eastronsdmmonitor/service/web_push.rs:send (L203)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L474)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L550)` |
+| **REQ-120** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:showAuthBanner (L1351)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L1903)` |
+| **REQ-121** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectDeviceProfile (L137)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L212)` |
+| **REQ-122** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L212)` |
+| **REQ-123** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L1433)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
+| **REQ-124** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeGaugeModel (L263)`, `src/eastronsdmmonitor/service/web/app.js:renderPowerGauge (L434)` |
+| **REQ-125** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L724)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1012)` |
+| **REQ-126** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L724)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1012)` |
+| **REQ-127** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeZoomWindow (L687)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1012)` |
+| **TST-008** | `src/eastronsdmmonitor/config.rs:load_display (L998)` |

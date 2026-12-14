@@ -32,8 +32,10 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::eastronsdmmonitor::service::bus::ModbusBus;
+use crate::eastronsdmmonitor::service::history::History;
 use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
+use crate::eastronsdmmonitor::service::web_push::WebPushManager;
 use crate::eastronsdmmonitor::version_check;
 
 /// @brief Identity of one registry slot (DES-112).
@@ -201,6 +203,10 @@ pub struct ServiceBoard {
     pub(crate) meters: Mutex<Value>,
     /// @brief Read-only REST projection of the live alerting state and hysteresis progress (REQ-109).
     pub(crate) alerting: Mutex<Value>,
+    /// @brief Shared in-memory reading history queried by `/api/history` without holding write locks across I/O (DES-133).
+    pub history: Arc<RwLock<History>>,
+    /// @brief Shared Web Push VAPID keypair, subscription store, and dispatcher (DES-131, DES-132).
+    pub web_push: Arc<WebPushManager>,
     /// @brief Latest combined active power in Watts published by capture for alerting (REQ-099).
     total_active_power: Mutex<Option<f64>>,
     /// @brief Current process phase.
@@ -221,9 +227,21 @@ impl ServiceBoard {
     /// @param started_epoch Epoch seconds of the process start.
     /// @return Board with the initial records.
     pub fn new(started_epoch: i64) -> Self {
+        Self::with_web_push(started_epoch, Arc::new(WebPushManager::default_for_home()))
+    }
+
+    /// @brief Build the board with an injected `WebPushManager` (for isolated tests).
+    /// @details Complexity: O(number of slots).
+    /// @param started_epoch Epoch seconds of the process start.
+    /// @param web_push Shared Web Push manager.
+    /// @return Board with the initial records.
+    /// @satisfies DES-131 DES-133
+    pub fn with_web_push(started_epoch: i64, web_push: Arc<WebPushManager>) -> Self {
         Self {
             meters: Mutex::new(Value::Null),
             alerting: Mutex::new(Value::Null),
+            history: Arc::new(RwLock::new(History::default())),
+            web_push,
             total_active_power: Mutex::new(None),
             phase: Mutex::new(ProcessPhase::Starting),
             states: Mutex::new(Self::initial_states()),

@@ -1,22 +1,21 @@
 //! @file rest_api.rs
-//! @brief `rest-api` slot of the service mode: `RestApi`, `RestHandler`, `REST_LISTEN_ENDPOINT`, and `rest_port`.
-//! @details Serves `GET /api/status` (REQ-071) on the hardcoded loopback
-//!          endpoint (CTN-015) with one JSON document built through
-//!          `serde_json` in the member order `application`, `threads`,
-//!          `time`, `system` (DES-124): `application` holds the name,
-//!          version, process identifier, phase, start timestamp, uptime,
-//!          reload and soft-restart counters, and the effective
-//!          configuration (REQ-073); `threads` holds one entry per registry
-//!          slot (REQ-072); `system` holds the CPU, load, and memory metrics
-//!          (REQ-074). Every response carries
-//!          `Access-Control-Allow-Origin: *` because the status application
-//!          originates from the HTTP server port (REQ-076); every other path
-//!          returns `404` and every other method `405` (REQ-070). The loop
-//!          refreshes the system sampler once per second (REQ-075). The
-//!          runner binds the listener (a bind failure is fatal, REQ-067).
-//!          Complexity: O(number of slots) per request plus O(file size)
-//!          per tick.
-//! @satisfies DES-113 DES-124 REQ-055 REQ-067 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-075 REQ-076 CTN-015
+//! @brief `rest-api` slot of the service mode: `RestApi`, `RestHandler`, `REST_LISTEN_ENDPOINT`, and API route constants.
+//! @details Serves `GET /api/status` (REQ-071), `GET /api/history` (REQ-115,
+//!          REQ-116), `GET /api/push/vapid-public-key`,
+//!          `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and
+//!          `POST /api/push/test` (REQ-117) on the hardcoded loopback
+//!          endpoint (CTN-015) and is also shared by `WebHandler` for
+//!          same-origin reverse-proxy delegation (DES-130). `GET /api/status`
+//!          renders one JSON document via `serde_json` preserving member order
+//!          `application`, `threads`, `time`, `system` (DES-124) with redacted
+//!          Web Push telemetry (REQ-109, REQ-119). Unknown paths yield `404`
+//!          and unsupported methods yield `405` with an accurate per-route
+//!          `Allow` header (REQ-070). The standalone REST server adds
+//!          `Access-Control-Allow-Origin: *` to every response (REQ-076) and
+//!          refreshes the system sampler once per second (REQ-075).
+//!          Complexity: O(slots) for status, O(samples in window) for history,
+//!          O(subscriptions) for push test.
+//! @satisfies DES-113 DES-124 DES-130 DES-133 REQ-055 REQ-067 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-075 REQ-076 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 CTN-015
 
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -27,7 +26,10 @@ use serde_json::{json, Value};
 use crate::eastronsdmmonitor::config;
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
-use crate::eastronsdmmonitor::service::http::{self, Request, Response, ServeHooks};
+use crate::eastronsdmmonitor::service::history::Device;
+use crate::eastronsdmmonitor::service::http::{
+    self, Request, Response, ServeHooks, ALLOWED_METHODS, ALLOWED_POST_METHODS,
+};
 use crate::eastronsdmmonitor::service::supervisor::{
     ConfigHandle, Service, ServiceBoard, ServiceContext, ServiceError, SlotId,
 };
@@ -41,8 +43,26 @@ pub const REST_LISTEN_ENDPOINT: &str = "127.0.0.1:18081";
 /// @brief Path of the status document (REQ-071).
 pub const STATUS_PATH: &str = "/api/status";
 
+/// @brief Path of the historical consumption query endpoint (REQ-115).
+pub const HISTORY_PATH: &str = "/api/history";
+
+/// @brief Path exposing the base64url VAPID public key (REQ-117).
+pub const PUSH_VAPID_PATH: &str = "/api/push/vapid-public-key";
+
+/// @brief Path registering a browser Web Push subscription (REQ-117).
+pub const PUSH_SUBSCRIBE_PATH: &str = "/api/push/subscribe";
+
+/// @brief Path removing a browser Web Push subscription (REQ-117).
+pub const PUSH_UNSUBSCRIBE_PATH: &str = "/api/push/unsubscribe";
+
+/// @brief Path triggering a test Web Push alert notification (REQ-117).
+pub const PUSH_TEST_PATH: &str = "/api/push/test";
+
 /// @brief Delay between two system metrics refreshes (REQ-075).
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// @brief Default history query span in seconds (`24` hours) when `from` is omitted.
+const DEFAULT_HISTORY_SPAN_SECONDS: i64 = 86_400;
 
 /// @brief Resolve the TCP port of the REST listen endpoint.
 /// @details Returns the text after the last colon. Complexity: O(1).
@@ -83,13 +103,13 @@ impl Service for RestApi {
         let listener = TcpListener::bind(REST_LISTEN_ENDPOINT).map_err(|error| {
             ServiceError::Fatal(format!("cannot bind {REST_LISTEN_ENDPOINT}: {error}"))
         })?;
-        let handler = Arc::new(RestHandler {
-            board: Arc::clone(&context.board),
-            configuration: Arc::clone(&context.configuration),
-            metrics: Arc::clone(&context.metrics),
-            logger: Arc::clone(&context.logger),
-            pid: std::process::id(),
-        });
+        let handler = Arc::new(RestHandler::new(
+            Arc::clone(&context.board),
+            Arc::clone(&context.configuration),
+            Arc::clone(&context.metrics),
+            Arc::clone(&context.logger),
+            std::process::id(),
+        ));
         let on_request = || context.board.record_request(SlotId::RestApi);
         let on_tick = || {
             if let Ok(mut sampler) = context.metrics.lock() {
@@ -112,10 +132,10 @@ impl Service for RestApi {
     }
 }
 
-/// @brief Request handler of the status document.
+/// @brief Shared REST request handler used by both `RestApi` and `WebHandler` (DES-130).
 #[derive(Debug)]
-struct RestHandler {
-    /// @brief Shared status board.
+pub struct RestHandler {
+    /// @brief Shared status board holding meters, alerting, history, and Web Push manager.
     board: Arc<ServiceBoard>,
     /// @brief Shared effective configuration.
     configuration: ConfigHandle,
@@ -123,11 +143,35 @@ struct RestHandler {
     metrics: Arc<Mutex<SystemSampler>>,
     /// @brief Shared syslog logger for `DebugSection::Rest` tracing.
     logger: Arc<SyslogLogger>,
-    /// @brief Process identifier published in the document.
+    /// @brief Process identifier published in the status document.
     pid: u32,
 }
 
 impl RestHandler {
+    /// @brief Construct a REST handler bound to the shared service state.
+    /// @param board Shared status board.
+    /// @param configuration Shared effective configuration.
+    /// @param metrics Shared system metrics sampler.
+    /// @param logger Shared syslog logger.
+    /// @param pid Process identifier published in `/api/status`.
+    /// @return Initialized `RestHandler`.
+    #[must_use]
+    pub fn new(
+        board: Arc<ServiceBoard>,
+        configuration: ConfigHandle,
+        metrics: Arc<Mutex<SystemSampler>>,
+        logger: Arc<SyslogLogger>,
+        pid: u32,
+    ) -> Self {
+        Self {
+            board,
+            configuration,
+            metrics,
+            logger,
+            pid,
+        }
+    }
+
     /// @brief Build the status document (DES-124).
     /// @details Member order: `application`, `threads`, `time`, `system`.
     ///          Complexity: O(number of slots).
@@ -142,7 +186,7 @@ impl RestHandler {
         })
     }
 
-    /// @brief Build the `application` member (REQ-073).
+    /// @brief Build the `application` member (REQ-073, REQ-109, REQ-119).
     /// @details Complexity: O(configuration size).
     /// @return JSON value of the application record.
     fn application_document(&self) -> Value {
@@ -152,6 +196,14 @@ impl RestHandler {
             .read()
             .map(|effective| config::redact_sensitive_config(&effective.schema))
             .unwrap_or(Value::Null);
+        let alerting = match self.board.alerting.lock().ok().map(|view| view.clone()) {
+            Some(Value::Object(mut map)) => {
+                map.insert("web_push".to_owned(), self.board.web_push.status_json());
+                Value::Object(map)
+            }
+            Some(other) => other,
+            None => Value::Null,
+        };
         json!({
             "name": PROGRAM_NAME,
             "version": VERSION,
@@ -163,7 +215,7 @@ impl RestHandler {
             "soft_restarts": self.board.soft_restarts(),
             "configuration": configuration,
             "meters": self.board.meters.lock().ok().map(|view| view.clone()),
-            "alerting": self.board.alerting.lock().ok().map(|view| view.clone()),
+            "alerting": alerting,
         })
     }
 
@@ -229,25 +281,235 @@ impl RestHandler {
             None => Value::Null,
         }
     }
+
+    /// @brief Resolve configured meter devices from the effective configuration.
+    /// @return Configured `Device` list (empty if unconfigured or unreadable).
+    fn configured_devices(&self) -> Vec<Device> {
+        self.configuration
+            .read()
+            .ok()
+            .and_then(|effective| {
+                effective.schema["capture"]["devices"]
+                    .as_str()
+                    .and_then(config::parse_meters)
+            })
+            .unwrap_or_default()
+    }
+
+    /// @brief Answer `GET /api/history` with bucketed per-meter consumption (REQ-115, REQ-116).
+    /// @param request Incoming request holding optional `from`, `to`, and `bucket` query parameters.
+    /// @return JSON history document or `400 Bad Request` on invalid parameters.
+    /// @satisfies DES-133 REQ-115 REQ-116
+    fn handle_history(&self, request: &Request) -> Response {
+        let now = version_check::now_epoch();
+        let to_epoch = match request.query_param("to") {
+            Some(raw) => match raw.parse::<i64>() {
+                Ok(v) => v,
+                Err(_) => return Response::bad_request_with("invalid 'to' epoch parameter"),
+            },
+            None => now,
+        };
+        let from_epoch = match request.query_param("from") {
+            Some(raw) => match raw.parse::<i64>() {
+                Ok(v) => v,
+                Err(_) => return Response::bad_request_with("invalid 'from' epoch parameter"),
+            },
+            None => to_epoch.saturating_sub(DEFAULT_HISTORY_SPAN_SECONDS),
+        };
+        if from_epoch >= to_epoch {
+            return Response::bad_request_with("'from' must be strictly less than 'to'");
+        }
+        let requested_bucket = match request.query_param("bucket") {
+            Some(raw) if !raw.is_empty() && raw != "auto" => match raw.parse::<i64>() {
+                Ok(v) if v >= 10 => Some(v),
+                _ => return Response::bad_request_with("invalid 'bucket' parameter"),
+            },
+            _ => None,
+        };
+        let devices = self.configured_devices();
+        let payload = match self.board.history.read() {
+            Ok(guard) => guard.query_consumption(from_epoch, to_epoch, requested_bucket, &devices),
+            Err(_) => {
+                return Response::json_with_status(
+                    500,
+                    "Internal Server Error",
+                    &json!({ "error": "history lock poisoned" }),
+                );
+            }
+        };
+        Response::json(&payload)
+    }
+
+    /// @brief Answer `POST /api/push/subscribe` by validating and storing one Web Push subscription (REQ-117).
+    /// @param request Incoming POST request containing the browser `PushSubscription` JSON.
+    /// @return `200 OK` JSON confirmation or `400 Bad Request` on validation failure.
+    /// @satisfies REQ-117
+    fn handle_push_subscribe(&self, request: &Request) -> Response {
+        let body: Value = match serde_json::from_slice(&request.body) {
+            Ok(value) => value,
+            Err(_) => {
+                return Response::json_with_status(
+                    400,
+                    "Bad Request",
+                    &json!({ "error": "invalid JSON subscription body" }),
+                );
+            }
+        };
+        let endpoint = body["endpoint"].as_str().unwrap_or("");
+        let p256dh = body["keys"]["p256dh"]
+            .as_str()
+            .or_else(|| body["p256dh"].as_str())
+            .unwrap_or("");
+        let auth = body["keys"]["auth"]
+            .as_str()
+            .or_else(|| body["auth"].as_str())
+            .unwrap_or("");
+        let device = body["device"].as_str().unwrap_or("");
+        let proxy_host = request.forwarded_host().or_else(|| request.host());
+        match self
+            .board
+            .web_push
+            .subscribe(endpoint, p256dh, auth, device, proxy_host)
+        {
+            Ok(count) => Response::json(&json!({
+                "subscribed": true,
+                "subscription_count": count,
+            })),
+            Err(error) => Response::json_with_status(
+                400,
+                "Bad Request",
+                &json!({ "error": error }),
+            ),
+        }
+    }
+
+    /// @brief Answer `POST /api/push/unsubscribe` by removing a subscription endpoint (REQ-117).
+    /// @param request Incoming POST request containing `{"endpoint": "..."}`.
+    /// @return `200 OK` JSON result or `400 Bad Request` on invalid JSON.
+    /// @satisfies REQ-117
+    fn handle_push_unsubscribe(&self, request: &Request) -> Response {
+        let body: Value = match serde_json::from_slice(&request.body) {
+            Ok(value) => value,
+            Err(_) => {
+                return Response::json_with_status(
+                    400,
+                    "Bad Request",
+                    &json!({ "error": "invalid JSON unsubscribe body" }),
+                );
+            }
+        };
+        let endpoint = body["endpoint"].as_str().unwrap_or("");
+        match self.board.web_push.unsubscribe(endpoint) {
+            Ok((removed, count)) => Response::json(&json!({
+                "unsubscribed": removed,
+                "subscription_count": count,
+            })),
+            Err(error) => Response::json_with_status(
+                400,
+                "Bad Request",
+                &json!({ "error": error }),
+            ),
+        }
+    }
+
+    /// @brief Answer `POST /api/push/test` by sending a live test Web Push notification (REQ-117).
+    /// @param request Incoming POST request with optional `{"endpoint": "..."}` filter.
+    /// @return `200 OK` JSON dispatch report.
+    /// @satisfies REQ-117 REQ-118
+    fn handle_push_test(&self, request: &Request) -> Response {
+        let target_endpoint = if request.body.is_empty() {
+            None
+        } else {
+            match serde_json::from_slice::<Value>(&request.body) {
+                Ok(value) => value["endpoint"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+                Err(_) => {
+                    return Response::json_with_status(
+                        400,
+                        "Bad Request",
+                        &json!({ "error": "invalid JSON body" }),
+                    );
+                }
+            }
+        };
+        let proxy_host = request.forwarded_host().or_else(|| request.host());
+        let report = self
+            .board
+            .web_push
+            .send_test(target_endpoint.as_deref(), proxy_host);
+        Response::json(&json!({
+            "sent": report.sent,
+            "pruned": report.pruned,
+            "failed": report.failed,
+            "subscription_count": report.subscription_count,
+            "error": report.last_error,
+        }))
+    }
 }
 
 impl http::Handler for RestHandler {
-    /// @brief Answer `GET /api/status` with the status document.
-    /// @details Every other path returns `404` (REQ-070); the cross-origin
-    ///          flag marks every produced response (REQ-076). Complexity:
-    ///          O(number of slots).
-    /// @param request Parsed request.
-    /// @return JSON response or `404`.
+    /// @brief Dispatch `/api/*` requests with strict per-route method enforcement (REQ-070, REQ-071, REQ-115, REQ-117).
+    /// @details Complexity: O(slots) for status, O(window samples) for history, O(subscriptions) for push.
+    /// @param request Parsed HTTP request.
+    /// @return JSON response, `404`, `405` with accurate `Allow`, or `400`.
+    /// @satisfies REQ-070 REQ-071 REQ-115 REQ-117
     fn handle(&self, request: &Request) -> Response {
-        let mut response = if request.path() == STATUS_PATH {
-            Response::json(&self.status_document())
-        } else {
-            Response::not_found()
+        let is_read = matches!(request.method.as_str(), "GET" | "HEAD");
+        let is_post = request.method == "POST";
+        let response = match request.path() {
+            STATUS_PATH => {
+                if is_read {
+                    Response::json(&self.status_document())
+                } else {
+                    Response::method_not_allowed_with(ALLOWED_METHODS)
+                }
+            }
+            HISTORY_PATH => {
+                if is_read {
+                    self.handle_history(request)
+                } else {
+                    Response::method_not_allowed_with(ALLOWED_METHODS)
+                }
+            }
+            PUSH_VAPID_PATH => {
+                if is_read {
+                    Response::json(&json!({
+                        "public_key": self.board.web_push.public_key_b64(),
+                        "enabled": true,
+                        "subscription_count": self.board.web_push.subscription_count(),
+                    }))
+                } else {
+                    Response::method_not_allowed_with(ALLOWED_METHODS)
+                }
+            }
+            PUSH_SUBSCRIBE_PATH => {
+                if is_post {
+                    self.handle_push_subscribe(request)
+                } else {
+                    Response::method_not_allowed_with(ALLOWED_POST_METHODS)
+                }
+            }
+            PUSH_UNSUBSCRIBE_PATH => {
+                if is_post {
+                    self.handle_push_unsubscribe(request)
+                } else {
+                    Response::method_not_allowed_with(ALLOWED_POST_METHODS)
+                }
+            }
+            PUSH_TEST_PATH => {
+                if is_post {
+                    self.handle_push_test(request)
+                } else {
+                    Response::method_not_allowed_with(ALLOWED_POST_METHODS)
+                }
+            }
+            _ => Response::not_found(),
         };
         self.logger.debug(DebugSection::Rest, || {
             format!("{} {} -> {}", request.method, request.target, response.status)
         });
-        response.cross_origin = true;
         response
     }
 }

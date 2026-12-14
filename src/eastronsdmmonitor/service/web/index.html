@@ -1,76 +1,271 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-device="desktop" data-os="other" data-standalone="false" data-orientation="landscape">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>eastronsdmmonitor status</title>
-<style>
-:root { color-scheme: light dark; --ok: #1f9d55; --warn: #b7791f; --bad: #c53030; --muted: #718096; }
-* { box-sizing: border-box; }
-body { margin: 0; padding: 1rem 1.25rem 2rem; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; border-bottom: 1px solid var(--muted); padding-bottom: .5rem; margin-bottom: 1rem; }
-header h1 { font-size: 1.35rem; margin: 0; }
-.badge { padding: .15rem .55rem; border-radius: 999px; font-weight: 600; font-size: .85rem; border: 1px solid currentColor; }
-.badge.online { color: var(--ok); }
-.badge.offline { color: var(--bad); }
-.badge.alert-normal { color: var(--ok); }
-.badge.alert-arming, .badge.alert-disarming { color: var(--warn); }
-.badge.alert-armed { color: var(--bad); }
-main { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
-section { border: 1px solid var(--muted); border-radius: 6px; padding: .75rem 1rem; }
-section h2 { margin: 0 0 .5rem; font-size: 1rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-dl { display: grid; grid-template-columns: max-content 1fr; gap: .15rem .75rem; margin: 0; }
-dt { color: var(--muted); }
-dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: .2rem .4rem; border-bottom: 1px solid var(--muted); font-variant-numeric: tabular-nums; }
-th { color: var(--muted); font-weight: 600; }
-.state { font-weight: 600; }
-.state.running { color: var(--ok); }
-.state.failed, .state.stopping { color: var(--bad); }
-.state.reserved, .state.stopped, .state.starting { color: var(--warn); }
-.clock { font-size: 2rem; font-variant-numeric: tabular-nums; margin-bottom: .5rem; }
-.clock small { font-size: .9rem; color: var(--muted); margin-left: .5rem; }
-.gauge { display: grid; grid-template-columns: 6rem 1fr max-content; gap: .5rem; align-items: center; margin: .25rem 0; }
-.alert-header { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .6rem; }
-.hysteresis { margin: .4rem 0 .6rem; }
-.hysteresis-label { font-size: .85rem; color: var(--warn); margin-bottom: .2rem; font-weight: 600; }
-progress { width: 100%; height: .8rem; }
-.error { color: var(--bad); font-size: .85rem; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b1120">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SDM Monitor">
+  <meta name="description" content="Eastron SDM Monitor — live power pressure gauge, historical consumption analytics, and Web Push alerts.">
+  <title>Eastron SDM Monitor</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./favicon.ico" sizes="any">
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="./icons/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="./icons/favicon-16.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon-180.png">
+  <link rel="apple-touch-icon" sizes="167x167" href="./icons/apple-touch-icon-167.png">
+  <link rel="apple-touch-icon" sizes="152x152" href="./icons/apple-touch-icon-152.png">
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-<header>
-  <h1>eastronsdmmonitor</h1>
-  <span id="connection" class="badge offline">connecting</span>
-  <span id="subtitle" class="muted">meter monitoring</span>
-</header>
-<main>
-  <section id="application">
-    <h2>Application</h2>
-    <dl id="application-fields"></dl>
-  </section>
-  <section><h2>Meter readings</h2><div id="meters">Waiting for the first sample…</div></section>
-  <section id="alerting">
-    <h2>Alerting</h2>
-    <div id="alerting-panel">Waiting for alerting status…</div>
-  </section>
-  <section id="threads">
-    <h2>Threads</h2>
-    <table>
-      <thead><tr><th>Service</th><th>State</th><th>Since (UTC)</th><th>Requests</th><th>Detail</th></tr></thead>
-      <tbody id="thread-rows"></tbody>
-    </table>
-  </section>
-  <section id="system">
-    <h2>System</h2>
-    <div id="clock" class="clock">--:--:--</div>
-    <div class="gauge"><span>CPU <span id="cpu-count">-</span> cores</span><progress id="cpu-bar" max="100" value="0"></progress><span id="cpu-text">-</span></div>
-    <div class="gauge"><span>Load average</span><span id="load-average">-</span><span></span></div>
-    <div class="gauge"><span>Memory</span><progress id="memory-bar" max="100" value="0"></progress><span id="memory-text">-</span></div>
-    <div id="system-error" class="error"></div>
-  </section>
-</main>
-<script src="/app.js"></script>
+  <header class="app-header">
+    <div class="brand">
+      <img src="./icons/icon.svg" alt="" class="brand-icon" width="34" height="34">
+      <div class="brand-text">
+        <h1>Eastron SDM Monitor</h1>
+        <span id="subtitle" class="subtitle">Electrical Telemetry &amp; Overload Protection</span>
+      </div>
+    </div>
+    <div class="header-badges">
+      <span id="header-alert-badge" class="badge alert-normal">Normal</span>
+      <span id="device-badge" class="badge device-badge" title="Detected client profile">Desktop</span>
+      <span id="connection" class="badge offline">connecting</span>
+    </div>
+  </header>
+
+  <div id="auth-banner" class="banner banner-auth" hidden role="alert">
+    <div class="banner-body">
+      <strong>Authentication required</strong>
+      <span id="auth-banner-text">Your reverse-proxy session expired or requires sign-in.</span>
+    </div>
+    <button id="auth-reload-btn" type="button" class="btn btn-primary">Reload &amp; Sign In</button>
+  </div>
+
+  <div id="ios-install-banner" class="banner banner-ios" hidden>
+    <div class="banner-body">
+      <strong>Install on iPhone / iPad for Background Alerts</strong>
+      <span>Tap the Safari <strong>Share</strong> button, then choose <strong>Add to Home Screen</strong> to receive background Web Push notifications.</span>
+    </div>
+    <button id="ios-install-dismiss" type="button" class="btn btn-ghost">Dismiss</button>
+  </div>
+
+  <main id="dashboard" class="dashboard" data-active-tab="dashboard">
+    <!-- Pressure-Gauge Analog Power Dial -->
+    <section id="gauge-section" class="card card-gauge" data-view="dashboard">
+      <div class="card-head">
+        <div>
+          <h2>Active Power Gauge</h2>
+          <p class="card-sub">Pressure-gauge dial with 80% warning margin &amp; alert setpoint</p>
+        </div>
+        <button id="gauge-reset-peak" type="button" class="btn btn-ghost btn-sm" title="Reset peak-hold needle">Reset Peak</button>
+      </div>
+      <div id="power-gauge" class="gauge-stage" aria-live="polite"></div>
+      <div id="gauge-kpis" class="kpi-grid">
+        <div class="kpi"><span class="kpi-label">Live Load</span><strong id="kpi-power" class="kpi-value">—</strong></div>
+        <div class="kpi"><span class="kpi-label">Alert Setpoint</span><strong id="kpi-threshold" class="kpi-value">—</strong></div>
+        <div class="kpi"><span class="kpi-label">Warning Margin</span><strong id="kpi-margin" class="kpi-value">—</strong></div>
+        <div class="kpi"><span class="kpi-label">Peak Hold</span><strong id="kpi-peak" class="kpi-value">—</strong></div>
+      </div>
+    </section>
+
+    <!-- Alerting & Web Push Notifications -->
+    <section id="alerting" class="card card-alerting" data-view="dashboard">
+      <div class="card-head">
+        <div>
+          <h2>Alerting &amp; Background Push</h2>
+          <p class="card-sub">Hysteresis state machine, physical relay, Pushover &amp; iOS/PWA Web Push</p>
+        </div>
+        <span id="push-subscriber-count" class="pill">0 push devices</span>
+      </div>
+      <div id="alerting-panel" class="alerting-panel">Waiting for alerting status…</div>
+      <div id="push-controls" class="push-box">
+        <div class="push-head">
+          <div>
+            <strong>Background Push Notifications</strong>
+            <div id="push-status-text" class="muted-text">Checking browser push capability…</div>
+          </div>
+          <div class="push-actions">
+            <button id="push-toggle-btn" type="button" class="btn btn-primary">Enable Push</button>
+            <button id="push-test-btn" type="button" class="btn btn-secondary">Send Test Alert</button>
+          </div>
+        </div>
+        <div id="push-feedback" class="push-feedback" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- Historical Consumption Stacked Bar Chart -->
+    <section id="history-section" class="card card-history" data-view="history">
+      <div class="card-head history-head">
+        <div>
+          <h2>Historical Consumption</h2>
+          <p id="history-summary" class="card-sub">Stacked per-meter consumption · drag to zoom</p>
+        </div>
+        <div class="history-presets" id="history-presets" role="group" aria-label="Time window presets">
+          <button type="button" class="chip" data-window="900">15m</button>
+          <button type="button" class="chip" data-window="3600">1h</button>
+          <button type="button" class="chip" data-window="21600">6h</button>
+          <button type="button" class="chip active" data-window="86400">24h</button>
+          <button type="button" class="chip" data-window="604800">7d</button>
+          <button type="button" class="chip" data-window="2592000">30d</button>
+          <button type="button" class="chip" data-window="7776000">90d</button>
+          <button type="button" class="chip" data-window="31536000">1y</button>
+        </div>
+      </div>
+
+      <div class="history-toolbar">
+        <div class="toolbar-group" role="group" aria-label="Window navigation">
+          <button id="history-pan-prev" type="button" class="btn btn-ghost btn-sm" title="Pan backward">‹ Prev</button>
+          <button id="history-live-btn" type="button" class="btn btn-live active btn-sm" title="Snap window to current time">● Live</button>
+          <button id="history-pan-next" type="button" class="btn btn-ghost btn-sm" title="Pan forward">Next ›</button>
+        </div>
+
+        <div class="toolbar-group segmented" role="group" aria-label="Chart metric">
+          <button id="metric-energy" type="button" class="seg-btn active" data-metric="energy">Energy (Wh)</button>
+          <button id="metric-power" type="button" class="seg-btn" data-metric="power">Power (W)</button>
+        </div>
+
+        <div class="toolbar-group segmented" role="group" aria-label="Y-axis scale">
+          <button id="scale-linear" type="button" class="seg-btn active" data-scale="linear">Linear</button>
+          <button id="scale-log" type="button" class="seg-btn" data-scale="log">Log</button>
+        </div>
+
+        <div class="toolbar-group">
+          <label class="inline-label" for="history-bucket">Bucket</label>
+          <select id="history-bucket" class="select-sm">
+            <option value="auto" selected>Auto</option>
+            <option value="60">1 min</option>
+            <option value="300">5 min</option>
+            <option value="900">15 min</option>
+            <option value="3600">1 hour</option>
+            <option value="86400">1 day</option>
+          </select>
+        </div>
+
+        <div class="toolbar-group" role="group" aria-label="Zoom controls">
+          <button id="zoom-in" type="button" class="btn btn-ghost btn-sm" title="Zoom in">＋</button>
+          <button id="zoom-out" type="button" class="btn btn-ghost btn-sm" title="Zoom out">－</button>
+          <button id="zoom-reset" type="button" class="btn btn-ghost btn-sm" title="Reset zoom">Reset</button>
+        </div>
+      </div>
+
+      <div class="history-custom-range">
+        <label class="range-field">
+          <span>From</span>
+          <input id="history-from" type="datetime-local" class="input-sm">
+        </label>
+        <label class="range-field">
+          <span>To</span>
+          <input id="history-to" type="datetime-local" class="input-sm">
+        </label>
+        <button id="history-apply-range" type="button" class="btn btn-secondary btn-sm">Apply Range</button>
+      </div>
+
+      <div id="history-chart" class="chart-stage">
+        <div class="chart-empty">Loading consumption history…</div>
+      </div>
+      <div id="history-detail" class="chart-detail" aria-live="polite">
+        Select or hover a bar for per-meter breakdown, or drag across the plot to zoom into a detail window.
+      </div>
+      <div id="history-legend" class="chart-legend" role="group" aria-label="Meter visibility legend"></div>
+    </section>
+
+    <!-- Individual Meters -->
+    <section id="meters-section" class="card card-meters" data-view="meters">
+      <div class="card-head">
+        <div>
+          <h2>Meter Readings</h2>
+          <p class="card-sub">Latest cached Modbus RTU measurements and combined cross-meter totals</p>
+        </div>
+      </div>
+      <div id="meters" class="meters-grid">Waiting for the first sample…</div>
+    </section>
+
+    <!-- System Metrics -->
+    <section id="system" class="card card-system" data-view="system">
+      <div class="card-head">
+        <div>
+          <h2>Host System</h2>
+          <p class="card-sub">Linux `/proc` CPU, load average, and memory utilization</p>
+        </div>
+      </div>
+      <div id="clock" class="clock">--:--:--</div>
+      <div class="meter-row">
+        <span>CPU (<span id="cpu-count">-</span> cores)</span>
+        <progress id="cpu-bar" max="100" value="0"></progress>
+        <span id="cpu-text" class="num">-</span>
+      </div>
+      <div class="meter-row">
+        <span>Load average</span>
+        <span id="load-average" class="num">-</span>
+        <span></span>
+      </div>
+      <div class="meter-row">
+        <span>Memory</span>
+        <progress id="memory-bar" max="100" value="0"></progress>
+        <span id="memory-text" class="num">-</span>
+      </div>
+      <div id="system-error" class="error"></div>
+    </section>
+
+    <!-- Service Threads -->
+    <section id="threads" class="card card-threads" data-view="system">
+      <div class="card-head">
+        <div>
+          <h2>Service Threads</h2>
+          <p class="card-sub">Supervised runtime registry slots</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Service</th>
+              <th>State</th>
+              <th>Since (UTC)</th>
+              <th>Requests</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody id="thread-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Application Info -->
+    <section id="application" class="card card-app" data-view="system">
+      <div class="card-head">
+        <div>
+          <h2>Application</h2>
+          <p class="card-sub">Process metadata and redacted effective configuration</p>
+        </div>
+      </div>
+      <dl id="application-fields" class="kv-list"></dl>
+    </section>
+  </main>
+
+  <nav id="mobile-nav" class="mobile-nav" aria-label="Primary navigation">
+    <button type="button" class="nav-tab active" data-tab="dashboard">
+      <span class="nav-icon" aria-hidden="true">◎</span>
+      <span>Dashboard</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="history">
+      <span class="nav-icon" aria-hidden="true">▊</span>
+      <span>History</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="meters">
+      <span class="nav-icon" aria-hidden="true">⚡</span>
+      <span>Meters</span>
+    </button>
+    <button type="button" class="nav-tab" data-tab="system">
+      <span class="nav-icon" aria-hidden="true">⚙</span>
+      <span>System</span>
+    </button>
+  </nav>
+
+  <script src="./app.js"></script>
 </body>
 </html>

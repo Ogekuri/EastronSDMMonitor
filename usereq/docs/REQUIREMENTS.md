@@ -79,7 +79,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-010**: MUST provide a long-running service mode started by the subcommand word `service`, installable as the Linux user-level systemd unit `eastronsdmmonitor.service`.
 - **PRJ-011**: MUST provide `scripts/systemctl_install.sh`, an executable Bash script installing, enabling, and starting `eastronsdmmonitor.service` for the invoking user through `systemctl --user`.
 - **PRJ-012**: MUST provide `scripts/systemctl_uninstall.sh`, an executable Bash script stopping, disabling, and removing `eastronsdmmonitor.service` for the invoking user through `systemctl --user`.
-- **PRJ-013**: MUST provide an HTTP server service distributing a JavaScript status application and a REST service delivering the status data that the application loads.
+- **PRJ-013**: MUST provide a reverse-proxy-ready HTTP server distributing a multi-device PWA status application with Web Push alerts and historical charts, alongside a REST service serving status, history, and push endpoints.
 - **PRJ-014**: MUST provide a configurable power alerting service with hysteresis, Pushover notifications, RS-485 physical alarm control sharing meter TCP sessions, configurable database storage path, and section-filtered syslog debugging.
 
 ### 2.2 Project Constraints
@@ -160,9 +160,14 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 │   │       ├── syslog.rs
 │   │       ├── system_metrics.rs
 │   │       ├── web_app.rs
+│   │       ├── web_push.rs
 │   │       └── web/
 │   │           ├── app.js
-│   │           └── index.html
+│   │           ├── index.html
+│   │           ├── manifest.webmanifest
+│   │           ├── styles.css
+│   │           ├── sw.js
+│   │           └── icons/
 │   └── sdm/
 │       ├── main.rs
 │       └── core.rs
@@ -266,7 +271,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-103**: MUST invoke the static verification with the exact syntax `cli-usereq static-check --prj-base <project base> >/dev/null`, where the operand holds the resolved repository base path.
 - **DES-104**: MUST treat a `cli-usereq` program absent from `PATH` and a non-zero static-verification exit status as failed checks.
 - **DES-110**: MUST keep every tracked `dist/` artifact name derived per DES-076 to DES-078 from the current package version and program name, with no artifact of a superseded package name.
-- **DES-111**: MUST isolate the service mode in the module tree `src/eastronsdmmonitor/service/` with one leaf module per primary item: lifecycle, supervisor, signal hub, PID file, syslog logger, HTTP server, web application, REST API, system metrics, shared Modbus bus, meter capture, meter protocol, reading history, alerting, and Pushover client.
+- **DES-111**: MUST isolate the service mode under `src/eastronsdmmonitor/service/` with one leaf module per primary component, including lifecycle, supervisor, HTTP, web application, REST API, capture, history, alerting, Pushover, and Web Push.
 - **DES-112**: MUST declare exactly four registry slots in this order: `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting`.
 - **DES-113**: MUST implement runners for all four registry slots: `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting`.
 - **DES-114**: MUST implement every runner as a loop that polls its stop token at least once per second.
@@ -274,17 +279,22 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-116**: MUST deliver lifecycle signals to the main thread through a self-pipe written by async-signal-safe handlers, blocking the lifecycle signal set in every runner thread.
 - **DES-117**: MUST log through the C library `syslog(3)` interface with identity `eastronsdmmonitor`, option `LOG_PID`, and facility `LOG_DAEMON`.
 - **DES-118**: MUST hold the PID file descriptor open with an exclusive non-blocking `flock` for the whole process lifetime and MUST remove the file before exit.
-- **DES-119**: MUST embed `index.html` and `app.js` of the status application in the binary through `include_str!` from `src/eastronsdmmonitor/service/web/`.
+- **DES-119**: MUST embed `index.html`, `styles.css`, `app.js`, `sw.js`, `manifest.webmanifest`, and raster/vector icon assets in the binary through `include_str!` and `include_bytes!` from `src/eastronsdmmonitor/service/web/`.
 - **DES-120**: MUST derive the installed unit from the tracked template `scripts/eastronsdmmonitor.service` by substituting the canonical absolute binary path.
 - **DES-121**: MUST install the unit file at `$HOME/.config/systemd/user/eastronsdmmonitor.service`.
 - **DES-122**: MUST resolve the binary path from an optional script argument, else from `PATH`, else from `$HOME/.cargo/bin/eastronsdmmonitor`, canonicalized through `readlink -f`.
 - **DES-123**: MUST validate `systemctl` availability and the reachability of the user manager through `systemctl --user show-environment` before any unit action, terminating non-zero with a diagnostic naming `systemctl`.
 - **DES-124**: MUST build the `/api/status` document with `serde_json`, preserving the member order `application`, `threads`, `time`, `system`.
-- **DES-125**: MUST provide the self-contained ESLint flat config `eslint.config.js` at the repository root, applying the recommended rule set with browser globals to `src/` scripts and Node globals to `tests/` scripts.
+- **DES-125**: MUST provide the self-contained ESLint flat config `eslint.config.js` at the repository root, applying recommended rules with browser globals to `src/` scripts, service-worker globals to `sw.js`, and Node globals to `tests/` scripts.
 - **DES-126**: MUST isolate shared TCP-to-RS485 Modbus RTU session pooling and per-endpoint serialization in `src/eastronsdmmonitor/service/bus.rs`, consumed by both `data-capture-monitoring` and `alerting`.
 - **DES-127**: MUST isolate the alerting state machine and runner in `src/eastronsdmmonitor/service/alerting.rs` and the Pushover HTTPS client in `src/eastronsdmmonitor/service/pushover.rs`.
 - **DES-128**: MUST implement debug log filtering through a lock-free section bitmask inside `SyslogLogger` that performs zero message formatting when a target section is disabled.
 - **DES-129**: MUST bound per-line HTTP request-head reads to the remaining `MAX_REQUEST_HEAD_BYTES` budget and set accepted client sockets to blocking mode before reading.
+- **DES-130**: MUST delegate `/api/*` routes from the HTTP server to the shared REST handler so an nginx reverse proxy forwards one upstream at root or subpath.
+- **DES-131**: MUST implement RFC 8292 VAPID ES256 signing and RFC 8291 `aes128gcm` Web Push payload encryption in safe Rust under `src/eastronsdmmonitor/service/web_push.rs` using `ring` and `base64`.
+- **DES-132**: MUST persist auto-generated VAPID keys and push subscriptions atomically with `0600` permissions at `$HOME/.config/eastronsdmmonitor/webpush.json` without altering `config.json` schema.
+- **DES-133**: MUST share reading `History` across capture and REST threads through `Arc<RwLock<History>>` without holding write locks across Modbus or disk I/O.
+- **DES-134**: MUST provide vector icon sources and pre-rendered multi-format raster icons (`favicon.ico`, PNG favicons, opaque iOS `apple-touch-icon` files, PWA 192/512 any and maskable icons, and notification badge) under `web/icons/`.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -378,16 +388,16 @@ Options:
 - **REQ-065**: MUST log every lifecycle transition (start, reload, soft restart, hard restart, stop, runner failure) to syslog with severity `LOG_INFO` or higher.
 - **REQ-066**: MUST mark the slot `failed` with the error text and MUST keep the remaining slots running when a runner returns a non-fatal error or panics.
 - **REQ-067**: MUST request the REQ-061 hard restart when a runner reports a fatal error, such as a listen endpoint that cannot be bound.
-- **REQ-068**: MUST serve `GET /` and `GET /index.html` with the embedded `index.html` as `text/html; charset=utf-8`.
-- **REQ-069**: MUST serve `GET /app.js` with the embedded `app.js` as `application/javascript; charset=utf-8`, substituting the REST listen port.
-- **REQ-070**: MUST respond `404 Not Found` to every other path and `405 Method Not Allowed` to every method other than `GET`, `HEAD`, and `OPTIONS` on both servers.
+- **REQ-068**: MUST serve `/`, `/index.html`, `/styles.css`, `/app.js`, `/sw.js`, `/manifest.webmanifest`, `/favicon.ico`, `/apple-touch-icon.png`, and `/icons/*` assets from the HTTP server with accurate MIME types and cache headers.
+- **REQ-069**: MUST serve `/app.js` and `/sw.js` as `application/javascript; charset=utf-8` using strictly relative same-origin API and asset paths with zero hardcoded ports or hostnames for reverse-proxy deployment.
+- **REQ-070**: MUST respond `404 Not Found` to unknown paths, `405 Method Not Allowed` with an `Allow` header to unsupported methods per route, and `400` or `413` to malformed or oversized bodies.
 - **REQ-071**: MUST serve `GET /api/status` with one JSON document holding the members `application`, `threads`, `time`, and `system`.
 - **REQ-072**: MUST include in `threads` one entry per registry slot holding `id`, `name`, `state`, `requests`, and `detail` members.
 - **REQ-073**: MUST include in `application` the name, version, process identifier, state, start timestamp, uptime seconds, reload count, soft-restart count, and effective configuration.
 - **REQ-074**: MUST include in `system` the CPU usage percentage, CPU count, load averages, and memory total, used, and available bytes.
 - **REQ-075**: MUST refresh the system metrics from `/proc/stat`, `/proc/loadavg`, and `/proc/meminfo` at intervals not exceeding one second while the REST service runs.
-- **REQ-076**: MUST add `Access-Control-Allow-Origin: *` to every REST response and `Cache-Control: no-store` to every response of both servers.
-- **REQ-077**: The status application MUST poll `/api/status` every two seconds and render the application state, the thread states, the date/time, the CPU load, and the memory usage.
+- **REQ-076**: MUST add `Access-Control-Allow-Origin: *` to standalone REST responses, `Cache-Control: no-store` to API, HTML, and Service Worker responses, and immutable long-lived `Cache-Control` headers to static icon assets.
+- **REQ-077**: The status application MUST poll `./api/status` every two seconds with same-origin credentials and render device-adapted views of power telemetry, alerting, historical consumption, meters, threads, time, CPU, and memory.
 - **REQ-078**: MUST declare `ExecReload=/bin/kill -s HUP $MAINPID` so `systemctl --user reload eastronsdmmonitor.service` triggers REQ-058.
 - **REQ-079**: MUST declare `Restart=on-failure` and `RestartSec=2` so the REQ-061 exit status restarts the unit.
 - **REQ-080**: MUST declare `ExecStart=<absolute binary path> service`, `KillSignal=SIGTERM`, `TimeoutStopSec=20`, `PIDFile=%t/eastronsdmmonitor.pid`, and `WantedBy=default.target`.
@@ -420,11 +430,25 @@ Options:
 - **REQ-106**: MUST configure the RS-485 physical alarm via `alerting:alarm-device` (optional `IP:port/unit`, default empty) and `alerting:alarm-coil` (`0..65535`, default `0`).
 - **REQ-107**: MUST activate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0xFF00`) throughout the active alarm phase (`armed` and `disarming`) over the shared endpoint TCP connection.
 - **REQ-108**: MUST deactivate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0x0000`, with bounded retry) on alarm recovery, alarm-device removal, or graceful service shutdown while active.
-- **REQ-109**: MUST publish alerting configuration status, live state, hysteresis progress, active power, Pushover status, and physical alarm status under `application.alerting` in `/api/status`, redacting Pushover credentials in `application.configuration`.
-- **REQ-110**: MUST display configured alerting settings, live alerting state including intermediate `arming` and `disarming` hysteresis progress, Pushover status, and physical alarm state in the web status application.
+- **REQ-109**: MUST publish alerting settings, live state, hysteresis progress, active power, Pushover status, physical alarm status, and redacted Web Push telemetry under `application.alerting` in `/api/status`, redacting Pushover credentials.
+- **REQ-110**: MUST display alerting settings, live alerting state with `arming` and `disarming` hysteresis progress, Pushover status, physical alarm state, and Web Push notification controls in the web status application.
 - **REQ-111**: MUST provide configurable syslog debug logging via `logging:debug` (`no` or `yes`, default `no`) and `logging:debug-sections` (`all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config`, default `all`).
 - **REQ-112**: MUST emit `LOG_DEBUG` diagnostic records only for enabled sections when `logging:debug` equals `yes`, apply changes live on `SIGHUP`, and emit no debug logs when disabled.
 - **REQ-113**: MUST preserve the `openlog(3)` identity string in memory for the full lifetime of `SyslogLogger` until `closelog(3)` executes on drop.
+- **REQ-114**: MUST parse bounded HTTP POST request bodies up to 16384 bytes within connection timeout and inspect `Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto` headers for proxy compatibility.
+- **REQ-115**: MUST serve `GET /api/history` with optional `from`, `to`, and `bucket` query parameters returning time-bucketed per-meter stacked energy (`Wh`), average power (`W`), peak power (`W`), and available bounds.
+- **REQ-116**: MUST auto-select clean history bucket durations clamped to at most 360 buckets and fall back to active-power integration when coarse energy counters yield zero delta.
+- **REQ-117**: MUST expose `GET /api/push/vapid-public-key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and `POST /api/push/test` endpoints with strict HTTPS subscription validation and test notification dispatch.
+- **REQ-118**: MUST dispatch Web Push notifications on alert arming and disarming transitions independently of Pushover configuration, pruning `404` and `410` expired subscriptions without failing the alerting runner.
+- **REQ-119**: MUST never expose VAPID private keys, subscription endpoints, `p256dh` keys, or `auth` secrets in `/api/status` responses or debug logs.
+- **REQ-120**: MUST handle reverse-proxy `401` and `403` responses in the web application by displaying a clear re-authentication prompt without uncaught script errors.
+- **REQ-121**: MUST classify client runtime into `desktop`, `tablet`, or `mobile` device type, OS (including iPadOS), standalone PWA mode, and orientation, reflecting attributes on `documentElement` and adapting layout.
+- **REQ-122**: MUST provide iOS PWA metadata (`viewport-fit=cover`, `apple-mobile-web-app-capable`, `black-translucent` status bar, opaque `apple-touch-icon` assets), web manifest, safe-area padding, and an iOS Safari Home-Screen install guide.
+- **REQ-123**: MUST register a relative-scope Service Worker precaching app-shell assets while bypassing `/api/*` cache, rendering OS push notifications with app badges, focusing windows on click, and handling subscription renewal.
+- **REQ-124**: MUST render a 270-degree analog pressure-gauge SVG power dial with green normal arc, yellow warning margin arc (80% to 100% threshold), red alert zone, setpoint marker, needle, and peak-hold.
+- **REQ-125**: MUST render an interactive per-meter stacked vertical bar chart displaying historical consumption over a variable time window with presets, custom `from`/`to` pickers, pan controls, and live mode.
+- **REQ-126**: MUST support switching the historical chart between Energy (`Wh`/`kWh`) and Power (`W`/`kW`) metrics, Linear and Logarithmic Y-axis scales, bucket granularities, and clickable per-meter legend filters.
+- **REQ-127**: MUST support interactive detail zoom on the historical chart via zoom buttons, pointer/touch drag brush selection, mouse wheel zoom, and bucket tap inspection with high-resolution refetch.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -489,3 +513,10 @@ Options:
 - **TST-063**: MUST verify REQ-089 and REQ-106 to REQ-108 over a loopback mock RS-485 gateway proving meter FC04 reads and alarm FC05 coil ON/OFF commands share one persistent TCP session and deactivate cleanly on recovery and shutdown.
 - **TST-064**: MUST verify REQ-109 and REQ-110 through the REST status document: Pushover secret redaction in `application.configuration` and full alerting/hysteresis visibility in `application.alerting`.
 - **TST-065**: MUST verify REQ-098, REQ-111, REQ-112, and REQ-113 in isolation: `capture:data-dir` path resolution and hot-reload, debug section bitmask parsing and filtering, and safe syslog open/log/drop lifecycle.
+- **TST-066**: MUST verify REQ-114, REQ-068 to REQ-070, REQ-076, and DES-130 over loopback sockets: bounded POST parsing, oversize `413` rejection, MIME/cache headers, embedded icons, and same-origin `/api/*` delegation.
+- **TST-067**: MUST verify REQ-115, REQ-116, and DES-133 by querying bucketed consumption across multiple meters, verifying energy counter deltas, power-integration fallback, and 360-bucket clamping.
+- **TST-068**: MUST verify DES-131, DES-132, and REQ-117 to REQ-119 with mocked push transport: RFC 8292 JWT, RFC 8291 `aes128gcm` encryption, atomic `0600` persistence, `410` pruning, and status redaction.
+- **TST-069**: MUST verify REQ-120 to REQ-123 under Node with a stub DOM: relative proxy URLs, `401`/`403` prompt, desktop/tablet/iPadOS/iPhone detection, iOS install guide, and Web Push controls.
+- **TST-070**: MUST verify REQ-124 under Node by validating analog pressure-gauge geometry, green/yellow/red zone boundaries, needle angle clamping, over-range indicator, and peak-hold tracking.
+- **TST-071**: MUST verify REQ-125 to REQ-127 under Node by validating stacked bar chart window presets, linear/logarithmic scaling, energy/power switching, legend filtering, and brush/button zoom transitions.
+- **TST-072**: MUST verify DES-134 and end-to-end rendering across desktop, tablet, and iPhone viewports: valid icon dimensions, manifest schema, zero console errors, and working gauge/chart interactions.

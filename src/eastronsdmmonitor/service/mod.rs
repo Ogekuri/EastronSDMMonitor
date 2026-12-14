@@ -21,10 +21,11 @@
 //!          - `history`: retained readings, retention window, and shard checkpoints.
 //!          - `alerting`: `alerting` slot; four-state hysteresis FSM, Pushover, and RS-485 physical alarm.
 //!          - `pushover`: blocking Pushover HTTPS notification client.
-//!          - `web_app`: `http-server` slot serving the status application.
-//!          - `rest_api`: `rest-api` slot serving `/api/status`.
+//!          - `web_app`: `http-server` slot serving the status application and proxying `/api/*`.
+//!          - `web_push`: RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push manager.
+//!          - `rest_api`: `rest-api` slot serving `/api/status`, `/api/history`, and `/api/push/*`.
 //!          - `system_metrics`: `/proc` sampler of CPU, load, and memory.
-//! @satisfies DES-111 DES-126 DES-127 PRJ-010 PRJ-014
+//! @satisfies DES-111 DES-126 DES-127 DES-130 DES-131 PRJ-010 PRJ-013 PRJ-014
 
 pub mod alerting;
 pub mod bus;
@@ -42,6 +43,7 @@ pub mod supervisor;
 pub mod syslog;
 pub mod system_metrics;
 pub mod web_app;
+pub mod web_push;
 
 pub use lifecycle::{
     is_service_invocation, run_service, EXIT_ALREADY_RUNNING, EXIT_HARD_RESTART, EXIT_INIT_FAILURE,

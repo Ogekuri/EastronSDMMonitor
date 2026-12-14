@@ -21,7 +21,7 @@
 //! @satisfies DES-113 DES-126 REQ-087 REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-095 REQ-097 REQ-098 REQ-112
 
 use super::bus::ModbusBus;
-use super::history::{cutoff, Device, History, Values};
+use super::history::{cutoff, write_dirty_snapshots, Device, History, Values};
 use super::meter::METRICS;
 use super::supervisor::{Service, ServiceContext, ServiceError, SlotId, StopToken};
 use super::syslog::{DebugSection, SyslogLogger};
@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 /// @brief Connection budget of one endpoint session establishment (re-exported for compatibility).
@@ -218,21 +219,69 @@ fn publish(
     }
 }
 
+/// @brief Checkpoint dirty shards from the shared `RwLock<History>` without holding any lock across disk I/O (DES-133).
+/// @details Takes a brief read lock to clone dirty shards, writes/fsyncs them lock-free,
+///          then takes a brief write lock to mark committed snapshots clean.
+///          Complexity: O(records of dirty shards).
+/// @param shared Shared history lock.
+/// @param dir Target history directory.
+/// @param stop Cooperative stop token observed between shard files.
+/// @return `Ok(())` when all dirty shards committed cleanly.
+/// @exception io::Error `Interrupted` on cooperative stop, or I/O error.
+/// @satisfies DES-114 DES-133 REQ-093
+fn checkpoint_shared(
+    shared: &RwLock<History>,
+    dir: &Path,
+    stop: &StopToken,
+) -> io::Result<()> {
+    let snapshots = shared
+        .read()
+        .map_err(|_| io::Error::other("history lock poisoned"))?
+        .snapshot_dirty_shards();
+    if snapshots.is_empty() {
+        return Ok(());
+    }
+    let (committed, error) = write_dirty_snapshots(dir, &snapshots, stop);
+    if !committed.is_empty() {
+        if let Ok(mut guard) = shared.write() {
+            guard.mark_snapshots_clean(&committed);
+        }
+    }
+    match error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// @brief Publish the REST projection from the shared `RwLock<History>` under a brief read lock (DES-133).
+/// @param context Execution context holding the board.
+/// @param devices Configured devices in order.
+/// @param errors Last acquisition error per device.
+fn publish_shared(
+    context: &ServiceContext,
+    devices: &[Device],
+    errors: &BTreeMap<Device, String>,
+) {
+    if let Ok(guard) = context.board.history.read() {
+        publish(context, devices, &guard, errors);
+    }
+}
+
 impl Service for Capture {
     /// @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
     /// @details Sequence: resolve `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`,
-    ///          REQ-098), load committed shards, expire and publish once before the loop; then
-    ///          every tick re-read settings (hot-reloading `data-dir` by committing dirty shards
-    ///          to the previous directory before loading the new one), sweep all devices on the
-    ///          shared `ModbusBus` when the poll period elapsed, publish, and checkpoint when the
-    ///          save period elapsed (always resetting `saved = Instant::now()` after a completed
-    ///          or failed checkpoint, REQ-093). On stop the remaining dirty shards are committed.
-    ///          Complexity: O(process lifetime).
+    ///          REQ-098), load committed shards into the shared `ServiceBoard::history`
+    ///          (DES-133), expire and publish once before the loop; then every tick re-read
+    ///          settings (hot-reloading `data-dir` by committing dirty shards lock-free before
+    ///          loading the new one), sweep all devices on the shared `ModbusBus` without
+    ///          holding any history lock, insert samples under a brief write lock, publish,
+    ///          and checkpoint lock-free when the save period elapsed (REQ-093). On stop the
+    ///          remaining dirty shards are committed. Complexity: O(process lifetime).
     /// @param context Execution context of the current run, consumed by the runner.
     /// @return `Ok(())` after a requested stop with a clean final checkpoint.
     /// @exception ServiceError::Failure On an unresolvable home directory, an unreadable or
     ///            malformed history directory, an invalid configuration, or a failed final commit.
-    /// @satisfies REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-098 DES-114 DES-126
+    /// @satisfies REQ-088 REQ-089 REQ-092 REQ-093 REQ-094 REQ-098 DES-114 DES-126 DES-133
     fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
         let home =
             resolve_home_dir().ok_or_else(|| ServiceError::Failure("home unavailable".into()))?;
@@ -241,16 +290,24 @@ impl Service for Capture {
         context.logger.debug(DebugSection::History, || {
             format!("loading history shards from {}", settings.data_dir.display())
         });
-        let mut history = match History::load(&settings.data_dir, &context.stop) {
+        let loaded = match History::load(&settings.data_dir, &context.stop) {
             Ok(history) => history,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
             Err(e) => return Err(failure(e)),
         };
+        {
+            let mut guard = context
+                .board
+                .history
+                .write()
+                .map_err(|_| ServiceError::Failure("history lock poisoned".into()))?;
+            *guard = loaded;
+            guard.expire(cutoff(version_check::now_epoch(), settings.months));
+        }
         let mut errors = BTreeMap::new();
         let mut next = Instant::now();
         let mut saved = next;
-        history.expire(cutoff(version_check::now_epoch(), settings.months));
-        publish(&context, &settings.devices, &history, &errors);
+        publish_shared(&context, &settings.devices, &errors);
         while !context.stop.is_stopped() {
             let effective = Settings::load(&context, &home)?;
             if effective != settings {
@@ -262,28 +319,39 @@ impl Service for Capture {
                             effective.data_dir.display()
                         )
                     });
-                    if let Err(e) = history.commit(&settings.data_dir) {
+                    if let Err(e) = checkpoint_shared(
+                        &context.board.history,
+                        &settings.data_dir,
+                        &StopToken::new(),
+                    ) {
                         context
                             .logger
                             .error(&format!("meter checkpoint before data-dir switch: {e}"));
                     }
-                    history = match History::load(&effective.data_dir, &context.stop) {
+                    let reloaded = match History::load(&effective.data_dir, &context.stop) {
                         Ok(loaded) => loaded,
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => return Ok(()),
                         Err(e) => return Err(failure(e)),
                     };
+                    if let Ok(mut guard) = context.board.history.write() {
+                        *guard = reloaded;
+                    }
                 }
                 settings = effective;
                 context.bus.retain_endpoints(&settings.active_endpoints());
                 errors.retain(|d, _| settings.devices.contains(d));
                 next = Instant::now();
                 saved = Instant::now();
-                history.expire(cutoff(version_check::now_epoch(), settings.months));
-                publish(&context, &settings.devices, &history, &errors);
+                if let Ok(mut guard) = context.board.history.write() {
+                    guard.expire(cutoff(version_check::now_epoch(), settings.months));
+                }
+                publish_shared(&context, &settings.devices, &errors);
             }
             if Instant::now() >= next {
                 next = Instant::now() + settings.poll;
-                history.expire(cutoff(version_check::now_epoch(), settings.months));
+                if let Ok(mut guard) = context.board.history.write() {
+                    guard.expire(cutoff(version_check::now_epoch(), settings.months));
+                }
                 if !settings.devices.is_empty() {
                     context.board.record_request(SlotId::DataCaptureMonitoring);
                 }
@@ -300,7 +368,9 @@ impl Service for Capture {
                                     device.0, device.1, values[0], values[1], values[2]
                                 )
                             });
-                            history.insert(device, (epoch, values));
+                            if let Ok(mut guard) = context.board.history.write() {
+                                guard.insert(device, (epoch, values));
+                            }
                             errors.remove(&device);
                         }
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => break,
@@ -312,10 +382,14 @@ impl Service for Capture {
                         }
                     }
                 }
-                publish(&context, &settings.devices, &history, &errors);
+                publish_shared(&context, &settings.devices, &errors);
             }
             if saved.elapsed() >= settings.save {
-                match history.save(&settings.data_dir, &context.stop) {
+                match checkpoint_shared(
+                    &context.board.history,
+                    &settings.data_dir,
+                    &context.stop,
+                ) {
                     Ok(()) => {
                         context.logger.debug(DebugSection::History, || {
                             format!(
@@ -340,6 +414,11 @@ impl Service for Capture {
                 settings.data_dir.display()
             )
         });
-        history.commit(&settings.data_dir).map_err(failure)
+        checkpoint_shared(
+            &context.board.history,
+            &settings.data_dir,
+            &StopToken::new(),
+        )
+        .map_err(failure)
     }
 }
