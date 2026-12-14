@@ -46,6 +46,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 - **Published on crates.io**: install with `cargo install eastronsdmmonitor`; the package ships two binaries, `eastronsdmmonitor` (long name) and `sdm` (short name), exposing the identical CLI.
 - **Meter acquisition and rolling history** (`sdm service`, `eastronsdmmonitor.service`): polls Eastron SDM meters over shared per-endpoint transparent Modbus RTU-over-TCP sessions, persists binary UTC-day history shards (default `~/.cache/eastronsdmmonitor`), and serves live cached telemetry plus bucketed consumption history.
 - **Reverse-proxy-ready multi-device PWA web interface**: serves all embedded PWA assets and same-origin `./api/*` routes from one upstream (`http://127.0.0.1:18080`) at root or any subpath, delegating TLS and authentication to nginx and adapting to desktop, tablet/iPadOS, and iPhone/mobile screens with Home-Screen install support.
+- **Automatic light/dark theme with conditional fallback**: follows browser/OS `prefers-color-scheme` with live updates across UI surfaces, PWA `theme-color`/`color-scheme` metadata, the SVG power gauge, and the stacked history chart; reveals a header **Dark theme** toggle (enabled by default, persisted in `localStorage`) only when automatic detection is unavailable.
 - **270-degree pressure-gauge analog power dial**: precision SVG dial showing combined active power with green normal, yellow 80% pre-alarm margin, and red alert zones, alert setpoint marker, over-range indicator, and resettable peak-hold needle.
 - **Interactive stacked historical consumption bar chart**: per-meter stacked vertical bars with time-window presets (`15m` to `1y`), custom date-time range, pan/live controls, **Energy (Wh)** / **Power (W)** and **Linear** / **Log** switching, clickable legend filtering, and drag-brush, mouse-wheel, button, and bucket drill-down zoom.
 - **Overload alerting and background Web Push**: symmetric four-state hysteresis (`normal`, `arming`, `armed`, `disarming`) driving Pushover notifications, an RS-485 physical alarm coil (`0x05`) sharing meter TCP sessions, and RFC 8291/8292 encrypted Web Push alerts (including iPhone/iPad PWA Home-Screen notifications) backed by `webpush.json`.
@@ -349,6 +350,13 @@ Apple iOS and iPadOS (`16.4+`) deliver background Web Push notifications only to
 3. Launch **SDM Monitor** from the Home Screen icon so it opens in standalone PWA mode.
 4. In the **Alerting & Background Push** card, tap **Enable Push**, allow OS notifications, and tap **Send Test Alert** to verify end-to-end delivery.
 
+### Automatic light/dark theme and fallback toggle
+
+The PWA automatically matches your browser or OS appearance and updates live without a page reload:
+
+- **Automatic detection**: follows `prefers-color-scheme` (`light` or `dark`) from first paint (via CSS `@media (prefers-color-scheme: light)` to avoid theme flash) and listens for live OS/browser theme changes, keeping CSS colors, the 270-degree SVG power gauge, the stacked historical chart, and PWA `<meta name="theme-color">` (`#0b1120` dark / `#f1f5f9` light) and `<meta name="color-scheme">` metadata in sync. When automatic detection is supported, no theme control is shown in the header.
+- **Conditional fallback toggle**: if the browser does not support automatic `prefers-color-scheme` detection, a **Dark theme** checkbox appears in the header, enabled by default. Switching it updates the full dashboard and SVG visualizations immediately and saves the preference in browser `localStorage` (`eastronsdm_fallback_dark_theme`) on a best-effort basis (defaulting safely to dark if storage is unavailable).
+
 ### Background Web Push alerts (RFC 8291 / RFC 8292) and `webpush.json`
 
 Background Web Push works independently of Pushover (both can run simultaneously or individually). On every confirmed overload alert transition, the alerting runner signs an RFC 8292 ES256 VAPID JWT and encrypts the notification payload with RFC 8291 `aes128gcm` before submitting it to each subscribed push endpoint:
@@ -453,7 +461,7 @@ eslint src tests
 ./scripts/pre-release-check.sh
 ```
 
-The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, meter list parsing, Modbus RTU transaction validation, reading history and bucketed consumption queries, the capture runner against a scripted two-unit gateway, overload alerting hysteresis, Pushover and RS-485 physical alarm control, RFC 8291/8292 Web Push signing/encryption/storage, reverse-proxy HTTP/REST endpoints, the multi-device PWA status application (analog gauge, stacked history chart, zoom, iOS install guide, and Web Push controls in `tests/status_application.test.js`, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
+The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, meter list parsing, Modbus RTU transaction validation, reading history and bucketed consumption queries, the capture runner against a scripted two-unit gateway, overload alerting hysteresis, Pushover and RS-485 physical alarm control, RFC 8291/8292 Web Push signing/encryption/storage, reverse-proxy HTTP/REST endpoints, the multi-device PWA status application (13 Node subtests in `tests/status_application.test.js` covering reverse-proxy auth, analog gauge, stacked history chart, zoom, iOS install guide, Web Push controls, and automatic light/dark theme with conditional fallback toggle, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
 
 # License
 
