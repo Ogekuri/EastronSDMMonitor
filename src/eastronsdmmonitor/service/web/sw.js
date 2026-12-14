@@ -12,13 +12,15 @@
  * @satisfies DES-119 REQ-069 REQ-123
  */
 
-const CACHE_NAME = "eastronsdmmonitor-shell-v3";
+const CACHE_NAME = "eastronsdmmonitor-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
   "./manifest.webmanifest",
+  "./apple-touch-icon.png",
+  "./icons/apple-touch-icon-180.png",
   "./icons/icon-192.png",
   "./icons/badge-96.png",
 ];

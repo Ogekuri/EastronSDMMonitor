@@ -1029,11 +1029,15 @@ function deviceDisplayName(dev) {
 }
 
 /**
- * @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-125, REQ-126, REQ-132, REQ-133).
+ * @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-115, REQ-125, REQ-126, REQ-132, REQ-133).
+ * @details Resolves each meter display name by preferring live `deviceLabels` from `/api/status`
+ *          when the meter ID is present (clearing stale `/api/history` labels if explicitly removed),
+ *          falling back to `/api/history` `dev.label` only for meters absent from `deviceLabels`,
+ *          and finally falling back to `dev.id`. Complexity: O(devices * buckets).
  * @param {object|null} historyData JSON payload returned by `GET /api/history`.
  * @param {object} options `{ metric, scale, hiddenDevices, thresholdWatts, live, liveDevicePower, deviceLabels }`.
  * @return {object} Pure chart layout model for SVG rendering and unit testing.
- * @satisfies REQ-125 REQ-126 REQ-132 REQ-133
+ * @satisfies REQ-115 REQ-125 REQ-126 REQ-132 REQ-133
  */
 function computeChartModel(historyData, options) {
   const opts = options || {};
@@ -1066,10 +1070,13 @@ function computeChartModel(historyData, options) {
 
   const seriesPalette = getThemePalette(opts.theme).series;
   const devices = rawDevices.map((dev, index) => {
-    const rawLabel = typeof dev.label === "string" && dev.label.trim()
-      ? dev.label.trim()
-      : (typeof deviceLabels[dev.id] === "string" && deviceLabels[dev.id].trim()
+    const hasLiveLabel = Object.prototype.hasOwnProperty.call(deviceLabels, dev.id);
+    const rawLabel = hasLiveLabel
+      ? (typeof deviceLabels[dev.id] === "string" && deviceLabels[dev.id].trim()
         ? deviceLabels[dev.id].trim()
+        : null)
+      : (typeof dev.label === "string" && dev.label.trim()
+        ? dev.label.trim()
         : null);
     let latestBucketEnergyWh = null;
     let latestBucketPowerW = null;
@@ -2133,12 +2140,15 @@ function renderApplication(application) {
 /**
  * @brief Render only cached measurements; null is unavailable and zero is a reading (REQ-096, REQ-097).
  * @details Displays configured meter label as card title with raw device ID as subtitle,
- *          falling back to device ID when unlabeled, and updates `appState.latestMeters`
- *          for live chart legend values.
+ *          falling back to device ID when unlabeled, updates `appState.latestMeters`
+ *          for live chart legend values, and reports whether any meter label changed since
+ *          the previous poll. Complexity: O(devices). Side effects: updates `appState.latestMeters` and DOM.
  * @param {object|null} view REST snapshot containing devices, totals and unit labels.
+ * @return {boolean} `true` when the device-to-label mapping changed compared to the previous poll.
  * @satisfies REQ-096 REQ-097 REQ-132
  */
 function renderMeters(view) {
+  const prevLatest = appState.latestMeters || {};
   const nextLatest = {};
   if (view && Array.isArray(view.devices)) {
     for (const dev of view.devices) {
@@ -2152,15 +2162,29 @@ function renderMeters(view) {
       nextLatest[dev.id] = { label, activePowerW };
     }
   }
+  const prevIds = Object.keys(prevLatest);
+  const nextIds = Object.keys(nextLatest);
+  let labelsChanged = prevIds.length !== nextIds.length;
+  if (!labelsChanged) {
+    for (const id of nextIds) {
+      if (
+        !Object.prototype.hasOwnProperty.call(prevLatest, id) ||
+        (prevLatest[id] ? prevLatest[id].label : null) !== nextLatest[id].label
+      ) {
+        labelsChanged = true;
+        break;
+      }
+    }
+  }
   appState.latestMeters = nextLatest;
 
   const panel = document.getElementById("meters");
   if (!panel) {
-    return;
+    return labelsChanged;
   }
   if (!view || !view.devices.length) {
     panel.textContent = view ? "No meters configured." : "Waiting for meter data…";
-    return;
+    return labelsChanged;
   }
   const groups = [...view.devices, { id: "Combined", values: view.totals }];
   panel.replaceChildren(...groups.map((group) => {
@@ -2195,6 +2219,7 @@ function renderMeters(view) {
     section.appendChild(list);
     return section;
   }));
+  return labelsChanged;
 }
 
 /**
@@ -2454,7 +2479,7 @@ async function poll() {
     const status = await fetchStatus();
     setConnection(`online (poll every ${POLL_INTERVAL_MS / 1000} s)`, true);
     renderApplication(status.application);
-    renderMeters(status.application.meters);
+    const labelsChanged = renderMeters(status.application.meters);
     renderAlerting(status.application.alerting);
     maybeNotifyForeground(status.application.alerting);
 
@@ -2479,8 +2504,14 @@ async function poll() {
       appState.history.live &&
       (!appState.history.lastFetchedAt || Date.now() - appState.history.lastFetchedAt >= HISTORY_REFRESH_MS)
     ) {
+      if (labelsChanged && appState.history.data) {
+        renderHistoryChart();
+      }
       fetchHistory();
-    } else if (appState.history.data && appState.history.live && appState.history.metric === "power") {
+    } else if (
+      appState.history.data &&
+      (labelsChanged || (appState.history.live && appState.history.metric === "power"))
+    ) {
       renderHistoryChart();
     }
   } catch (error) {

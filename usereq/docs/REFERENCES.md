@@ -4308,7 +4308,7 @@ size).
 
 ---
 
-# app.js | JavaScript | 2728L | 89 symbols | 0 imports | 81 comments
+# app.js | JavaScript | 2759L | 89 symbols | 0 imports | 81 comments
 > Path: `src/eastronsdmmonitor/service/web/app.js`
 - @brief Reverse-proxy-ready, multi-device PWA status application for Eastron SDM Monitor.
 - @details Uses strictly relative same-origin endpoints (`./api/*`, `./sw.js`) with
@@ -4501,85 +4501,89 @@ Complexity: O(1). Side effects: none.
 - @return {string} Human-readable device display name.
 - @satisfies REQ-096 REQ-132
 
-### fn `function computeChartModel(historyData, options)` (L1038-1256)
-- @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-125, REQ-126, REQ-132, REQ-133).
+### fn `function computeChartModel(historyData, options)` (L1042-1263)
+- @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-115, REQ-125, REQ-126, REQ-132, REQ-133).
+- @details Resolves each meter display name by preferring live `deviceLabels` from `/api/status`
+when the meter ID is present (clearing stale `/api/history` labels if explicitly removed),
+falling back to `/api/history` `dev.label` only for meters absent from `deviceLabels`,
+and finally falling back to `dev.id`. Complexity: O(devices * buckets).
 - @param {object|null} historyData JSON payload returned by `GET /api/history`.
 - @param {object} options `{ metric, scale, hiddenDevices, thresholdWatts, live, liveDevicePower, deviceLabels }`.
 - @return {object} Pure chart layout model for SVG rendering and unit testing.
-- @satisfies REQ-125 REQ-126 REQ-132 REQ-133
+- @satisfies REQ-115 REQ-125 REQ-126 REQ-132 REQ-133
 
-### fn `const mapValueToHeight = (val) =>` (L1156-1164)
+### fn `const mapValueToHeight = (val) =>` (L1163-1171)
 
-### fn `function formatBucketDuration(seconds)` (L1263-1274)
+### fn `function formatBucketDuration(seconds)` (L1270-1281)
 - @brief Format a bucket duration in seconds into a concise label.
 - @param {number} seconds Duration in seconds.
 - @return {string} Label such as `1m`, `15m`, `1h`, or `1d`.
 
-### fn `function epochToLocalInput(epoch)` (L1281-1285)
+### fn `function epochToLocalInput(epoch)` (L1288-1292)
 - @brief Format an epoch timestamp into an HTML `datetime-local` input string (`YYYY-MM-DDTHH:MM`).
 - @param {number} epoch UTC epoch seconds.
 - @return {string} Local datetime input string.
 
-### fn `const pad = (v) => String(v).padStart(2, "0")` (L1283-1292)
+### fn `const pad = (v) => String(v).padStart(2, "0")` (L1290-1299)
 
-### fn `function renderHistoryDetail(bar, model)` (L1292-1325)
+### fn `function renderHistoryDetail(bar, model)` (L1299-1332)
 - @brief Render the detail inspector line for a selected or hovered chart bucket (REQ-127).
 - @param {object} bar Rendered bar object from `computeChartModel`.
 - @param {object} model Chart model.
 
-### fn `function renderHistoryLegend(model)` (L1332-1371)
+### fn `function renderHistoryLegend(model)` (L1339-1378)
 - @brief Render the interactive clickable per-meter legend below the chart with latest readings (REQ-126, REQ-132).
 - @param {object} model Chart model produced by `computeChartModel`.
 - @satisfies REQ-126 REQ-132
 
-### fn `function renderHistoryChart()` (L1378-1639)
+### fn `function renderHistoryChart()` (L1385-1646)
 - @brief Render the stacked vertical bar chart SVG with brush drag zoom, wheel zoom, and bar inspection (REQ-125, REQ-126, REQ-127).
 - @return {object|null} Computed chart model.
 - @satisfies REQ-125 REQ-126 REQ-127
 
-### fn `const clientToSvgX = (clientX) =>` (L1548-1557)
+### fn `const clientToSvgX = (clientX) =>` (L1555-1564)
 
-### fn `const clampPlotX = (svgX) => Math.max(model.padLeft, Math.min(model.padLeft + model.plotW, svgX))` (L1558-1565)
+### fn `const clampPlotX = (svgX) => Math.max(model.padLeft, Math.min(model.padLeft + model.plotW, svgX))` (L1565-1572)
 
-### fn `const beginDrag = (clientX) =>` (L1560-1565)
+### fn `const beginDrag = (clientX) =>` (L1567-1572)
 
-### fn `const moveDrag = (clientX) =>` (L1566-1575)
+### fn `const moveDrag = (clientX) =>` (L1573-1582)
 
-### fn `const endDrag = (clientX) =>` (L1576-1593)
+### fn `const endDrag = (clientX) =>` (L1583-1600)
 
-### fn `function syncHistoryControls()` (L1644-1669)
+### fn `function syncHistoryControls()` (L1651-1676)
 - @brief Sync history control inputs and active button states with `appState.history`.
 
-### fn `function setHistoryWindow(from, to, live)` (L1677-1687)
+### fn `function setHistoryWindow(from, to, live)` (L1684-1694)
 - @brief Update the active history window and fetch higher-resolution buckets from `./api/history` (REQ-125, REQ-127).
 - @param {number} from Start epoch seconds.
 - @param {number} to End epoch seconds.
 - @param {boolean} live Whether window tracks live time.
 
-### fn `async function fetchHistory()` (L1693-1734)
+### fn `async function fetchHistory()` (L1700-1741)
 - @brief Fetch bucketed historical consumption from `./api/history` with same-origin credentials (REQ-115, REQ-125).
 - @return {Promise<object|null>} Parsed history document or `null` on failure.
 
-### fn `function showAuthBanner(statusCode)` (L1741-1749)
+### fn `function showAuthBanner(statusCode)` (L1748-1756)
 - @brief Display the reverse-proxy re-authentication prompt on HTTP 401/403 (REQ-120).
 - @param {number} statusCode HTTP status code (`401` or `403`).
 - @satisfies REQ-120
 
-### fn `function hideAuthBanner()` (L1754-1758)
+### fn `function hideAuthBanner()` (L1761-1765)
 - @brief Hide the reverse-proxy re-authentication banner once authenticated polls succeed.
 
-### fn `function urlBase64ToUint8Array(base64Url)` (L1765-1774)
+### fn `function urlBase64ToUint8Array(base64Url)` (L1772-1781)
 - @brief Convert a base64url VAPID public key string into a `Uint8Array` for `pushManager.subscribe`.
 - @param {string} base64Url Base64url-encoded public key.
 - @return {Uint8Array} Raw 65-byte key buffer.
 
-### fn `function updatePushUi(feedback, isError)` (L1782-1819)
+### fn `function updatePushUi(feedback, isError)` (L1789-1826)
 - @brief Update the Web Push control buttons, inline iOS install guidance, and status summary text (REQ-110, REQ-122, REQ-123).
 - @param {string} [feedback] Optional transient status message.
 - @param {boolean} [isError] When `true`, styles feedback as an error.
 - @satisfies REQ-110 REQ-122 REQ-123
 
-### fn `async function prefetchVapidPublicKey()` (L1831-1857)
+### fn `async function prefetchVapidPublicKey()` (L1838-1864)
 - @brief Prefetch and cache the server VAPID public key from `./api/push/vapid-public-key` (REQ-117, REQ-120, REQ-123).
 - @details Preloads the base64url VAPID public key into `appState.vapidPublicKey` during startup
 so `toggleWebPushSubscription()` can invoke `pushManager.subscribe()` immediately after
@@ -4589,7 +4593,7 @@ network or HTTP failures without disrupting startup. Complexity: O(1).
 - @return {Promise<string|null>} Cached base64url public key or `null` when unavailable.
 - @satisfies REQ-117 REQ-120 REQ-123
 
-### fn `async function initServiceWorkerAndPush()` (L1868-1895)
+### fn `async function initServiceWorkerAndPush()` (L1875-1902)
 - @brief Register the relative-scope Service Worker, await active readiness, inspect existing subscription, and prefetch the VAPID key (REQ-117, REQ-120, REQ-123).
 - @details Awaits `navigator.serviceWorker.ready` (with safe fallback when unavailable in stub or
 restricted environments) so `appState.swRegistration` holds an active registration, then
@@ -4598,7 +4602,7 @@ Complexity: O(1).
 - @return {Promise<void>} Resolves once SW state and VAPID prefetch complete.
 - @satisfies REQ-117 REQ-120 REQ-123
 
-### fn `async function toggleWebPushSubscription()` (L1906-1996)
+### fn `async function toggleWebPushSubscription()` (L1913-2003)
 - @brief Subscribe or unsubscribe this browser/iOS PWA from background Web Push alerts (REQ-117, REQ-120, REQ-123).
 - @details Preserves iOS Safari transient user activation by calling `Notification.requestPermission()`
 and immediately invoking `pushManager.subscribe()` with the prefetched `appState.vapidPublicKey`
@@ -4607,91 +4611,93 @@ before posting the resulting subscription to `./api/push/subscribe`. Complexity:
 - @return {Promise<void>} Resolves when subscription state is synchronized with the server.
 - @satisfies REQ-117 REQ-120 REQ-123
 
-### fn `async function sendTestWebPush()` (L2002-2031)
+### fn `async function sendTestWebPush()` (L2009-2038)
 - @brief Trigger a live server-side Web Push test notification via `POST ./api/push/test` (REQ-117).
 - @return {Promise<void>} Resolves once server dispatch report returns.
 
-### fn `function maybeNotifyForeground(alerting)` (L2037-2058)
+### fn `function maybeNotifyForeground(alerting)` (L2044-2065)
 - @brief Emit a deduplicated foreground browser notification on alert edge transitions when no push subscription is active.
 - @param {object|null} alerting Current alerting snapshot.
 
-### fn `function setConnection(text, online)` (L2065-2071)
+### fn `function setConnection(text, online)` (L2072-2078)
 - @brief Update the top-level connection status badge.
 - @param {string} text Status description.
 - @param {boolean} online True when the latest poll succeeded.
 
-### fn `function formatBytes(bytes)` (L2078-2087)
+### fn `function formatBytes(bytes)` (L2085-2094)
 - @brief Format a byte count into binary units.
 - @param {number} bytes Byte count to format.
 - @return {string} Human-readable size text.
 
-### fn `function formatUptime(seconds)` (L2094-2101)
+### fn `function formatUptime(seconds)` (L2101-2108)
 - @brief Format an elapsed second count as H:MM:SS.
 - @param {number} seconds Duration in seconds.
 - @return {string} Formatted duration string.
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L2099-2107)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L2106-2114)
 
-### fn `function renderApplication(application)` (L2107-2131)
+### fn `function renderApplication(application)` (L2114-2138)
 - @brief Render the application metadata and redacted effective configuration.
 - @param {object} application Application record from `./api/status`.
 
-### fn `function renderMeters(view)` (L2141-2198)
+### fn `function renderMeters(view)` (L2150-2223)
 - @brief Render only cached measurements; null is unavailable and zero is a reading (REQ-096, REQ-097).
 - @details Displays configured meter label as card title with raw device ID as subtitle,
-falling back to device ID when unlabeled, and updates `appState.latestMeters`
-for live chart legend values.
+falling back to device ID when unlabeled, updates `appState.latestMeters`
+for live chart legend values, and reports whether any meter label changed since
+the previous poll. Complexity: O(devices). Side effects: updates `appState.latestMeters` and DOM.
 - @param {object|null} view REST snapshot containing devices, totals and unit labels.
+- @return {boolean} `true` when the device-to-label mapping changed compared to the previous poll.
 - @satisfies REQ-096 REQ-097 REQ-132
 
-### fn `function alertStateLabel(state)` (L2205-2216)
+### fn `function alertStateLabel(state)` (L2230-2241)
 - @brief Map one alerting FSM state token to a human-readable badge label.
 - @param {string} state Canonical state (`normal`, `arming`, `armed`, `disarming`).
 - @return {string} Display label.
 
-### fn `function renderAlerting(alerting)` (L2223-2325)
+### fn `function renderAlerting(alerting)` (L2248-2350)
 - @brief Render configured alerting settings, live state, hysteresis progress, Pushover, RS-485 physical alarm, and redacted Web Push status (REQ-110).
 - @param {object|null|undefined} alerting REST snapshot from `application.alerting`.
 - @satisfies REQ-110
 
-### fn `function renderThreads(threads)` (L2331-2359)
+### fn `function renderThreads(threads)` (L2356-2384)
 - @brief Render the service thread registry table.
 - @param {Array<object>} threads Slot status records from `./api/status`.
 
-### fn `function renderSystem(system)` (L2365-2384)
+### fn `function renderSystem(system)` (L2390-2409)
 - @brief Render CPU, load average, and memory utilization gauges.
 - @param {object|null} system System metrics snapshot from `./api/status`.
 
-### fn `function renderClock(epoch)` (L2390-2403)
+### fn `function renderClock(epoch)` (L2415-2428)
 - @brief Render the local and UTC clock header.
 - @param {number} epoch Epoch seconds from REST or 0 for local wall clock.
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L2395-2410)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L2420-2435)
 
-### fn `async function fetchStatus()` (L2410-2425)
+### fn `async function fetchStatus()` (L2435-2450)
 - @brief Fetch the cached status JSON document from `./api/status` with same-origin credentials (REQ-069, REQ-077, REQ-120).
 - @return {Promise<object>} Parsed status document.
 - @satisfies REQ-069 REQ-077 REQ-120
 
-### fn `function resolveLivePowerWatts(application)` (L2432-2446)
+### fn `function resolveLivePowerWatts(application)` (L2457-2471)
 - @brief Extract live combined active power in Watts from status payload.
 - @param {object} application Application object from `/api/status`.
 - @return {number|null} Active power in Watts or `null`.
 
-### fn `async function poll()` (L2452-2489)
+### fn `async function poll()` (L2477-2520)
 - @brief Execute one status poll cycle and refresh all dashboard panels (REQ-077).
 - @satisfies REQ-077
 
-### fn `function setActiveTab(tab)` (L2495-2506)
+### fn `function setActiveTab(tab)` (L2526-2537)
 - @brief Switch active mobile bottom tab (`dashboard`, `history`, `meters`, `system`).
 - @param {string} tab Target tab identifier.
 
-### fn `function bindControls()` (L2511-2691)
+### fn `function bindControls()` (L2542-2722)
 - @brief Wire all interactive UI event listeners cleanly (idempotent on startup).
 
-### fn `const on = (el, eventName, handler) =>` (L2512-2516)
+### fn `const on = (el, eventName, handler) =>` (L2543-2547)
 
-### fn `const refreshProfile = () =>` (L2685-2688)
+### fn `const refreshProfile = () =>` (L2716-2719)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -4741,55 +4747,55 @@ for live chart legend values.
 |`formatAxisTime`|fn||1003-1013|function formatAxisTime(epoch, spanSeconds)|
 |`pad`|fn||1005-1008|const pad = (v) => String(v).padStart(2, "0")|
 |`deviceDisplayName`|fn||1023-1029|function deviceDisplayName(dev)|
-|`computeChartModel`|fn||1038-1256|function computeChartModel(historyData, options)|
-|`mapValueToHeight`|fn||1156-1164|const mapValueToHeight = (val) =>|
-|`formatBucketDuration`|fn||1263-1274|function formatBucketDuration(seconds)|
-|`epochToLocalInput`|fn||1281-1285|function epochToLocalInput(epoch)|
-|`pad`|fn||1283-1292|const pad = (v) => String(v).padStart(2, "0")|
-|`renderHistoryDetail`|fn||1292-1325|function renderHistoryDetail(bar, model)|
-|`renderHistoryLegend`|fn||1332-1371|function renderHistoryLegend(model)|
-|`renderHistoryChart`|fn||1378-1639|function renderHistoryChart()|
-|`clientToSvgX`|fn||1548-1557|const clientToSvgX = (clientX) =>|
-|`clampPlotX`|fn||1558-1565|const clampPlotX = (svgX) => Math.max(model.padLeft, Math...|
-|`beginDrag`|fn||1560-1565|const beginDrag = (clientX) =>|
-|`moveDrag`|fn||1566-1575|const moveDrag = (clientX) =>|
-|`endDrag`|fn||1576-1593|const endDrag = (clientX) =>|
-|`syncHistoryControls`|fn||1644-1669|function syncHistoryControls()|
-|`setHistoryWindow`|fn||1677-1687|function setHistoryWindow(from, to, live)|
-|`fetchHistory`|fn||1693-1734|async function fetchHistory()|
-|`showAuthBanner`|fn||1741-1749|function showAuthBanner(statusCode)|
-|`hideAuthBanner`|fn||1754-1758|function hideAuthBanner()|
-|`urlBase64ToUint8Array`|fn||1765-1774|function urlBase64ToUint8Array(base64Url)|
-|`updatePushUi`|fn||1782-1819|function updatePushUi(feedback, isError)|
-|`prefetchVapidPublicKey`|fn||1831-1857|async function prefetchVapidPublicKey()|
-|`initServiceWorkerAndPush`|fn||1868-1895|async function initServiceWorkerAndPush()|
-|`toggleWebPushSubscription`|fn||1906-1996|async function toggleWebPushSubscription()|
-|`sendTestWebPush`|fn||2002-2031|async function sendTestWebPush()|
-|`maybeNotifyForeground`|fn||2037-2058|function maybeNotifyForeground(alerting)|
-|`setConnection`|fn||2065-2071|function setConnection(text, online)|
-|`formatBytes`|fn||2078-2087|function formatBytes(bytes)|
-|`formatUptime`|fn||2094-2101|function formatUptime(seconds)|
-|`pad`|fn||2099-2107|const pad = (value) => String(value).padStart(2, "0")|
-|`renderApplication`|fn||2107-2131|function renderApplication(application)|
-|`renderMeters`|fn||2141-2198|function renderMeters(view)|
-|`alertStateLabel`|fn||2205-2216|function alertStateLabel(state)|
-|`renderAlerting`|fn||2223-2325|function renderAlerting(alerting)|
-|`renderThreads`|fn||2331-2359|function renderThreads(threads)|
-|`renderSystem`|fn||2365-2384|function renderSystem(system)|
-|`renderClock`|fn||2390-2403|function renderClock(epoch)|
-|`pad`|fn||2395-2410|const pad = (value) => String(value).padStart(2, "0")|
-|`fetchStatus`|fn||2410-2425|async function fetchStatus()|
-|`resolveLivePowerWatts`|fn||2432-2446|function resolveLivePowerWatts(application)|
-|`poll`|fn||2452-2489|async function poll()|
-|`setActiveTab`|fn||2495-2506|function setActiveTab(tab)|
-|`bindControls`|fn||2511-2691|function bindControls()|
-|`on`|fn||2512-2516|const on = (el, eventName, handler) =>|
-|`refreshProfile`|fn||2685-2688|const refreshProfile = () =>|
+|`computeChartModel`|fn||1042-1263|function computeChartModel(historyData, options)|
+|`mapValueToHeight`|fn||1163-1171|const mapValueToHeight = (val) =>|
+|`formatBucketDuration`|fn||1270-1281|function formatBucketDuration(seconds)|
+|`epochToLocalInput`|fn||1288-1292|function epochToLocalInput(epoch)|
+|`pad`|fn||1290-1299|const pad = (v) => String(v).padStart(2, "0")|
+|`renderHistoryDetail`|fn||1299-1332|function renderHistoryDetail(bar, model)|
+|`renderHistoryLegend`|fn||1339-1378|function renderHistoryLegend(model)|
+|`renderHistoryChart`|fn||1385-1646|function renderHistoryChart()|
+|`clientToSvgX`|fn||1555-1564|const clientToSvgX = (clientX) =>|
+|`clampPlotX`|fn||1565-1572|const clampPlotX = (svgX) => Math.max(model.padLeft, Math...|
+|`beginDrag`|fn||1567-1572|const beginDrag = (clientX) =>|
+|`moveDrag`|fn||1573-1582|const moveDrag = (clientX) =>|
+|`endDrag`|fn||1583-1600|const endDrag = (clientX) =>|
+|`syncHistoryControls`|fn||1651-1676|function syncHistoryControls()|
+|`setHistoryWindow`|fn||1684-1694|function setHistoryWindow(from, to, live)|
+|`fetchHistory`|fn||1700-1741|async function fetchHistory()|
+|`showAuthBanner`|fn||1748-1756|function showAuthBanner(statusCode)|
+|`hideAuthBanner`|fn||1761-1765|function hideAuthBanner()|
+|`urlBase64ToUint8Array`|fn||1772-1781|function urlBase64ToUint8Array(base64Url)|
+|`updatePushUi`|fn||1789-1826|function updatePushUi(feedback, isError)|
+|`prefetchVapidPublicKey`|fn||1838-1864|async function prefetchVapidPublicKey()|
+|`initServiceWorkerAndPush`|fn||1875-1902|async function initServiceWorkerAndPush()|
+|`toggleWebPushSubscription`|fn||1913-2003|async function toggleWebPushSubscription()|
+|`sendTestWebPush`|fn||2009-2038|async function sendTestWebPush()|
+|`maybeNotifyForeground`|fn||2044-2065|function maybeNotifyForeground(alerting)|
+|`setConnection`|fn||2072-2078|function setConnection(text, online)|
+|`formatBytes`|fn||2085-2094|function formatBytes(bytes)|
+|`formatUptime`|fn||2101-2108|function formatUptime(seconds)|
+|`pad`|fn||2106-2114|const pad = (value) => String(value).padStart(2, "0")|
+|`renderApplication`|fn||2114-2138|function renderApplication(application)|
+|`renderMeters`|fn||2150-2223|function renderMeters(view)|
+|`alertStateLabel`|fn||2230-2241|function alertStateLabel(state)|
+|`renderAlerting`|fn||2248-2350|function renderAlerting(alerting)|
+|`renderThreads`|fn||2356-2384|function renderThreads(threads)|
+|`renderSystem`|fn||2390-2409|function renderSystem(system)|
+|`renderClock`|fn||2415-2428|function renderClock(epoch)|
+|`pad`|fn||2420-2435|const pad = (value) => String(value).padStart(2, "0")|
+|`fetchStatus`|fn||2435-2450|async function fetchStatus()|
+|`resolveLivePowerWatts`|fn||2457-2471|function resolveLivePowerWatts(application)|
+|`poll`|fn||2477-2520|async function poll()|
+|`setActiveTab`|fn||2526-2537|function setActiveTab(tab)|
+|`bindControls`|fn||2542-2722|function bindControls()|
+|`on`|fn||2543-2547|const on = (el, eventName, handler) =>|
+|`refreshProfile`|fn||2716-2719|const refreshProfile = () =>|
 
 
 ---
 
-# sw.js | JavaScript | 237L | 3 symbols | 0 imports | 10 comments
+# sw.js | JavaScript | 239L | 3 symbols | 0 imports | 10 comments
 > Path: `src/eastronsdmmonitor/service/web/sw.js`
 - @brief Progressive Web App Service Worker for Eastron SDM Monitor (REQ-123).
 - @details Precaches relative app-shell assets for reliable reverse-proxy subpath
@@ -4802,9 +4808,9 @@ O(1) per fetch or push event.
 
 ## Definitions
 
-- const `const CACHE_NAME = "eastronsdmmonitor-shell-v3";` (L15)
+- const `const CACHE_NAME = "eastronsdmmonitor-shell-v4";` (L15)
 - const `const SHELL_ASSETS = [` (L16)
-### fn `async function syncAppBadge(badgeCount)` (L107-120)
+### fn `async function syncAppBadge(badgeCount)` (L109-122)
 - @brief Update the OS home-screen app badge when supported (iOS 16.4+ PWA, Chromium).
 - @param {number|null|undefined} badgeCount Badge count (`0` clears the badge).
 - @return {Promise<void>} Resolves once badge update completes or is ignored.
@@ -4814,7 +4820,7 @@ O(1) per fetch or push event.
 |---|---|---|---|---|
 |`CACHE_NAME`|const||15||
 |`SHELL_ASSETS`|const||16||
-|`syncAppBadge`|fn||107-120|async function syncAppBadge(badgeCount)|
+|`syncAppBadge`|fn||109-122|async function syncAppBadge(badgeCount)|
 
 
 ---
@@ -5808,12 +5814,12 @@ skeleton module stays a valid, testable library unit.
 | **REQ-055** | `src/eastronsdmmonitor/service/supervisor.rs:start_slots (L643)` |
 | **REQ-056** | `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/service/supervisor.rs:stop_slots (L710)` |
 | **REQ-067** | `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/service/rest_api.rs:run (L106)` |
-| **REQ-069** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2410)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
+| **REQ-069** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2435)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
 | **REQ-070** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L433)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L533)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L585)` |
 | **REQ-071** | `src/eastronsdmmonitor/service/rest_api.rs:run (L106)` |
 | **REQ-075** | `src/eastronsdmmonitor/service/rest_api.rs:run (L106)` |
 | **REQ-076** | `src/eastronsdmmonitor/service/rest_api.rs:run (L106)` |
-| **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2410)`, `src/eastronsdmmonitor/service/web/app.js:poll (L2452)` |
+| **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2435)`, `src/eastronsdmmonitor/service/web/app.js:poll (L2477)` |
 | **REQ-087** | `src/eastronsdmmonitor/config.rs:parse_meters (L469)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L596)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:publish (L187)`, `src/eastronsdmmonitor/service/rest_api.rs:handle_history (L319)` |
 | **REQ-088** | `src/eastronsdmmonitor/config.rs:CAPTURE (L596)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)` |
 | **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L153)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
@@ -5823,8 +5829,8 @@ skeleton module stays a valid, testable library unit.
 | **REQ-093** | `src/eastronsdmmonitor/config.rs:CAPTURE (L596)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)`, `src/eastronsdmmonitor/service/history.rs:save (L242)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L600)` |
 | **REQ-094** | `src/eastronsdmmonitor/service/capture.rs:run (L296)` |
 | **REQ-095** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
-| **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1023)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2141)` |
-| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2141)` |
+| **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1023)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2150)` |
+| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2150)` |
 | **REQ-098** | `src/eastronsdmmonitor/config.rs:validate_data_dir (L502)`, `src/eastronsdmmonitor/config.rs:resolve_data_dir (L516)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L596)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)` |
 | **REQ-099** | `src/eastronsdmmonitor/config.rs:ALERTING (L640)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
 | **REQ-100** | `src/eastronsdmmonitor/config.rs:ALERTING (L640)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
@@ -5837,30 +5843,30 @@ skeleton module stays a valid, testable library unit.
 | **REQ-107** | `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
 | **REQ-108** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
 | **REQ-109** | `src/eastronsdmmonitor/config.rs:redact_sensitive_config (L576)`, `src/eastronsdmmonitor/service/alerting.rs:publish (L570)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
-| **REQ-110** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L493)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1782)`, `src/eastronsdmmonitor/service/web/app.js:renderAlerting (L2223)` |
+| **REQ-110** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L493)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1789)`, `src/eastronsdmmonitor/service/web/app.js:renderAlerting (L2248)` |
 | **REQ-111** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L545)`, `src/eastronsdmmonitor/config.rs:LOGGING (L705)` |
 | **REQ-112** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L545)`, `src/eastronsdmmonitor/config.rs:LOGGING (L705)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
 | **REQ-113** | `src/eastronsdmmonitor/service/syslog.rs:open (L159)` |
 | **REQ-114** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L433)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L533)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L585)` |
-| **REQ-115** | `src/eastronsdmmonitor/service/rest_api.rs:handle_history (L319)` |
+| **REQ-115** | `src/eastronsdmmonitor/service/rest_api.rs:handle_history (L319)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1042)` |
 | **REQ-116** | `src/eastronsdmmonitor/service/rest_api.rs:handle_history (L319)` |
-| **REQ-117** | `src/eastronsdmmonitor/service/rest_api.rs:handle_push_subscribe (L365)`, `src/eastronsdmmonitor/service/rest_api.rs:handle_push_unsubscribe (L408)`, `src/eastronsdmmonitor/service/rest_api.rs:handle_push_test (L437)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L1831)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L1868)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L1906)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L401)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L444)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L511)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L924)` |
+| **REQ-117** | `src/eastronsdmmonitor/service/rest_api.rs:handle_push_subscribe (L365)`, `src/eastronsdmmonitor/service/rest_api.rs:handle_push_unsubscribe (L408)`, `src/eastronsdmmonitor/service/rest_api.rs:handle_push_test (L437)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L1838)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L1875)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L1913)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L401)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L444)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L511)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L924)` |
 | **REQ-118** | `src/eastronsdmmonitor/service/rest_api.rs:handle_push_test (L437)`, `src/eastronsdmmonitor/service/web_push.rs:send (L203)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L474)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L511)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L550)` |
 | **REQ-119** | `src/eastronsdmmonitor/service/web_push.rs:send (L203)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L474)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L550)` |
-| **REQ-120** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:showAuthBanner (L1741)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L1831)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L1868)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L1906)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2410)` |
+| **REQ-120** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:showAuthBanner (L1748)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L1838)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L1875)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L1913)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2435)` |
 | **REQ-121** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectDeviceProfile (L407)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L508)` |
-| **REQ-122** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L493)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L508)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1782)` |
-| **REQ-123** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1782)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L1831)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L1868)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L1906)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
+| **REQ-122** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L493)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L508)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1789)` |
+| **REQ-123** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1789)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L1838)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L1875)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L1913)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
 | **REQ-124** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeGaugeModel (L560)`, `src/eastronsdmmonitor/service/web/app.js:renderPowerGauge (L731)` |
-| **REQ-125** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1038)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1378)` |
-| **REQ-126** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1038)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1332)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1378)` |
-| **REQ-127** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeZoomWindow (L985)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1378)` |
+| **REQ-125** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1042)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1385)` |
+| **REQ-126** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1042)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1339)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1385)` |
+| **REQ-127** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeZoomWindow (L985)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1385)` |
 | **REQ-128** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:THEME_PALETTES (L48)`, `src/eastronsdmmonitor/service/web/app.js:getThemePalette (L248)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L264)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L325)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L369)` |
 | **REQ-129** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L264)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L325)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L369)` |
 | **REQ-130** | `src/eastronsdmmonitor/config.rs:HTTP (L349)`, `src/eastronsdmmonitor/config.rs:REST (L372)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L762)`, `src/eastronsdmmonitor/config.rs:validate_config (L1023)` |
 | **REQ-131** | `src/eastronsdmmonitor/service/rest_api.rs:run (L106)`, `src/eastronsdmmonitor/service/supervisor.rs:start_slots (L643)`, `src/eastronsdmmonitor/service/supervisor.rs:stop_slots (L710)` |
-| **REQ-132** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1023)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1038)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1332)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2141)` |
-| **REQ-133** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1038)` |
+| **REQ-132** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1023)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1042)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1339)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2150)` |
+| **REQ-133** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1042)` |
 | **REQ-134** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L728)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L762)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
 | **REQ-135** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L728)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
 | **REQ-136** | `src/eastronsdmmonitor/service/auto_update.rs:validate_https_url (L213)`, `src/eastronsdmmonitor/service/auto_update.rs:get_bytes (L262)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |

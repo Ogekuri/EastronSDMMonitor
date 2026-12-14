@@ -2547,6 +2547,99 @@ fn test_service_sighup_rebinds_listeners_and_swaps_ports_without_restarting_work
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
 }
 
+/// @brief TST-075 (REQ-087, REQ-115): verifies end-to-end over loopback HTTP that configured
+///        `capture:devices` labels (`IP:port/unit=Label`) appear in `GET /api/history` `devices[].label`
+///        (and `null` for unlabeled meters) and update live after `SIGHUP`.
+/// @satisfies REQ-087 REQ-115 TST-075
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_history_endpoint_returns_configured_meter_labels() {
+    let _guard = PortGuard::acquire();
+    let ports = reserve_free_ports(3);
+    let (http_port, rest_port, meter_port) = (ports[0], ports[1], ports[2]);
+    let http_ep = format!("127.0.0.1:{http_port}");
+    let rest_ep = format!("127.0.0.1:{rest_port}");
+    let id1 = format!("127.0.0.1:{meter_port}/1");
+    let id2 = format!("127.0.0.1:{meter_port}/3");
+    let id3 = format!("127.0.0.1:{meter_port}/5");
+
+    let sandbox = ServiceSandbox::new("history-labels");
+    write_config(
+        sandbox.home(),
+        &serde_json::json!({
+            "version_check": { "disable-version-check": "yes" },
+            "http": { "host": "127.0.0.1", "port": http_port.to_string() },
+            "rest": { "host": "127.0.0.1", "port": rest_port.to_string() },
+            "capture": {
+                "devices": format!("{id1}=UPS,{id2}=Main,{id3}"),
+                "poll-seconds": "60"
+            }
+        })
+        .to_string(),
+    );
+
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_status_on(&rest_ep, |status| {
+        status["threads"][0]["state"] == "running" && status["threads"][1]["state"] == "running"
+    });
+
+    for ep in [&http_ep, &rest_ep] {
+        let resp = http_request(
+            ep,
+            "GET",
+            "/api/history?from=1797152400&to=1797156000&bucket=300",
+        )
+        .unwrap_or_else(|e| panic!("GET /api/history on {ep}: {e}"));
+        assert_response_policy(&resp, 200, Some("application/json; charset=utf-8"));
+        let doc = resp.json();
+        let devices = doc["devices"].as_array().expect("devices array");
+        assert_eq!(devices.len(), 3);
+        assert_eq!(devices[0]["id"], id1);
+        assert_eq!(devices[0]["label"], "UPS");
+        assert_eq!(devices[1]["id"], id2);
+        assert_eq!(devices[1]["label"], "Main");
+        assert_eq!(devices[2]["id"], id3);
+        assert!(devices[2]["label"].is_null());
+    }
+
+    // Live SIGHUP rename/add/remove updates GET /api/history devices[].label immediately.
+    write_config(
+        sandbox.home(),
+        &serde_json::json!({
+            "version_check": { "disable-version-check": "yes" },
+            "http": { "host": "127.0.0.1", "port": http_port.to_string() },
+            "rest": { "host": "127.0.0.1", "port": rest_port.to_string() },
+            "capture": {
+                "devices": format!("{id1}=RackUPS,{id2},{id3}=Aux"),
+                "poll-seconds": "60"
+            }
+        })
+        .to_string(),
+    );
+    service.send_signal(SIGHUP);
+    service.wait_status_on(&rest_ep, |status| status["application"]["reloads"] == 1);
+
+    let after_sighup = http_request(
+        &http_ep,
+        "GET",
+        "/api/history?from=1797152400&to=1797156000&bucket=300",
+    )
+    .expect("GET /api/history after SIGHUP");
+    assert_response_policy(&after_sighup, 200, Some("application/json; charset=utf-8"));
+    let doc2 = after_sighup.json();
+    let devices2 = doc2["devices"].as_array().expect("devices array after SIGHUP");
+    assert_eq!(devices2.len(), 3);
+    assert_eq!(devices2[0]["id"], id1);
+    assert_eq!(devices2[0]["label"], "RackUPS");
+    assert_eq!(devices2[1]["id"], id2);
+    assert!(devices2[1]["label"].is_null());
+    assert_eq!(devices2[2]["id"], id3);
+    assert_eq!(devices2[2]["label"], "Aux");
+
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
 /// @brief REQ-067, REQ-131 (TST-074): a bind failure on a configured custom listen port
 ///        triggers `ServiceError::Fatal` and exits with status `3` (`EXIT_HARD_RESTART`).
 /// @satisfies REQ-067 REQ-131 TST-074

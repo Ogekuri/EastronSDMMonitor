@@ -860,6 +860,15 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
   assert.equal(manifest.display, "standalone");
   assert.equal(manifest.start_url, "./");
   assert.equal(manifest.scope, "./");
+  assert.ok(manifest.icons.length >= 4, "manifest includes all raster PWA icons");
+  assert.ok(
+    manifest.icons.every((icon) => icon.type === "image/png"),
+    "manifest icons are PNG-only so iOS Safari never picks an unrasterizable SVG",
+  );
+  assert.ok(
+    !manifest.icons.some((icon) => icon.type === "image/svg+xml"),
+    "manifest excludes image/svg+xml icon entry",
+  );
   assert.ok(manifest.icons.some((icon) => icon.sizes === "192x192" && icon.purpose === "any"));
   assert.ok(manifest.icons.some((icon) => icon.sizes === "512x512" && icon.purpose === "maskable"));
 
@@ -868,16 +877,48 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
   assert.match(HTML_SOURCE, /black-translucent/);
   assert.match(HTML_SOURCE, /<link\s+rel="manifest"\s+href="\.\/manifest\.webmanifest"\s+crossorigin="use-credentials">/);
   assert.match(HTML_SOURCE, /<link\s+rel="apple-touch-icon"\s+href="\.\/icons\/apple-touch-icon-180\.png">/);
+  assert.match(
+    HTML_SOURCE,
+    /<link\s+rel="apple-touch-icon-precomposed"\s+sizes="180x180"\s+href="\.\/icons\/apple-touch-icon-180\.png">/,
+  );
+  const icon180Idx = HTML_SOURCE.indexOf('sizes="180x180"');
+  const icon167Idx = HTML_SOURCE.indexOf('sizes="167x167"');
+  const icon152Idx = HTML_SOURCE.indexOf('sizes="152x152"');
+  assert.ok(icon180Idx > 0 && icon167Idx > icon180Idx && icon152Idx > icon167Idx, "apple-touch-icon links prioritize 180x180");
   assert.match(HTML_SOURCE, /Open as Web App/);
   assert.match(HTML_SOURCE, /id="push-ios-guide"/);
   assert.match(HTML_SOURCE, /id="push-ios-guide-btn"/);
   assert.match(HTML_SOURCE, /src="\.\/app\.js"/);
 
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v4"/);
+  assert.match(SW_SOURCE, /"\.\/apple-touch-icon\.png"/, "Service Worker precaches root apple-touch-icon.png");
+  assert.match(SW_SOURCE, /"\.\/icons\/apple-touch-icon-180\.png"/, "Service Worker precaches 180x180 apple-touch-icon");
   assert.match(SW_SOURCE, /\/api\//, "Service Worker bypasses /api/* cache");
   assert.match(SW_SOURCE, /addEventListener\("push"/);
   assert.match(SW_SOURCE, /addEventListener\("notificationclick"/);
   assert.match(SW_SOURCE, /addEventListener\("pushsubscriptionchange"/);
   assert.match(SW_SOURCE, /setAppBadge/);
+
+  assert.match(
+    CSS_SOURCE,
+    /html,\s*body\s*\{[^}]*background-color:\s*var\(--bg\);[^}]*radial-gradient\(/s,
+    "html/body sets solid background-color before radial-gradient",
+  );
+  assert.match(
+    CSS_SOURCE,
+    /html,\s*body\s*\{[^}]*overflow-x:\s*clip;/s,
+    "html/body uses overflow-x: clip so position: sticky works on iOS WebKit",
+  );
+  assert.doesNotMatch(
+    CSS_SOURCE,
+    /html,\s*body\s*\{[^}]*overflow-x:\s*hidden;/s,
+    "html/body must not use overflow-x: hidden",
+  );
+  assert.match(
+    CSS_SOURCE,
+    /html\[data-os="ios"\]\[data-standalone="true"\]\s+\.app-header\s*\{[^}]*background:\s*var\(--bg\);[^}]*backdrop-filter:\s*none;[^}]*-webkit-backdrop-filter:\s*none;[^}]*padding-top:\s*calc\(1\.15rem \+ var\(--safe-top\)\);/s,
+    "iOS standalone PWA header uses opaque background, disables backdrop-filter double-blur, and clears status bar",
+  );
 
   const requiredIcons = [
     "icon.svg",
@@ -1228,13 +1269,13 @@ test("Service Worker init awaits ready, prefetches VAPID key, and preserves user
 
 // @satisfies REQ-096 REQ-123 REQ-126 REQ-132 REQ-133 TST-075
 test("Power (W) is default active tab, meter labels render in cards/legend/detail, and Wh mode shows visible-series window sum", async () => {
-  // HTML tab order: Power (W) first and active, Energy (Wh) second; SW cache bumped to v3.
+  // HTML tab order: Power (W) first and active, Energy (Wh) second; SW cache bumped to v4.
   const powerIdx = HTML_SOURCE.indexOf('id="metric-power"');
   const energyIdx = HTML_SOURCE.indexOf('id="metric-energy"');
   assert.ok(powerIdx > 0 && energyIdx > powerIdx, "Power (W) button precedes Energy (Wh)");
   assert.match(HTML_SOURCE, /id="metric-power"[^>]*class="seg-btn active"/);
   assert.doesNotMatch(HTML_SOURCE, /id="metric-energy"[^>]*class="seg-btn active"/);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v3"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v4"/);
 
   const LABELED_METERS = {
     devices: [
@@ -1358,4 +1399,127 @@ test("Power (W) is default active tab, meter labels render in cards/legend/detai
   const summaryFiltered = app.document.getElementById("history-summary").textContent;
   assert.match(summaryFiltered, /Total 1\.00 kWh \(Main: 1\.00 kWh · 192\.0\.2\.12:1470\/5: 0\.00 Wh\)/);
   assert.doesNotMatch(summaryFiltered, /UPS:/);
+});
+
+// @satisfies REQ-115 REQ-132 REQ-133 TST-075
+test("live /api/status meter label additions, renames, and removals override stale /api/history labels across Power, Energy, and non-live windows", async () => {
+  const STALE_HISTORY = {
+    from: 1735682400,
+    to: 1735689600,
+    bucket_seconds: 3600,
+    available_from: 1735682400,
+    available_to: 1735689600,
+    total_energy_wh: 1500,
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "OldUPS", index: 0, total_energy_wh: 500 },
+      { id: "192.0.2.11:1470/3", label: null, index: 1, total_energy_wh: 1000 },
+      { id: "192.0.2.12:1470/5", label: "StaleRemoved", index: 2, total_energy_wh: 0 },
+      { id: "192.0.2.99:1470/9", label: "HistoricalOnly", index: 3, total_energy_wh: 0 },
+    ],
+    buckets: [
+      {
+        start: 1735686000,
+        end: 1735689600,
+        total_energy_wh: 1500,
+        total_avg_power_w: 1400,
+        total_peak_power_w: 1600,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 500, avg_power_w: 300, peak_power_w: 320, samples: 10 },
+          "192.0.2.11:1470/3": { energy_wh: 1000, avg_power_w: 1100, peak_power_w: 1280, samples: 10 },
+          "192.0.2.12:1470/5": { energy_wh: 0, avg_power_w: 0, peak_power_w: 0, samples: 0 },
+          "192.0.2.99:1470/9": { energy_wh: 0, avg_power_w: 0, peak_power_w: 0, samples: 0 },
+        },
+      },
+    ],
+  };
+
+  const metersPoll1 = {
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "OldUPS", epoch: 1735689600, error: null, values: { "Active power": 310 } },
+      { id: "192.0.2.11:1470/3", label: null, epoch: 1735689600, error: null, values: { "Active power": 1240 } },
+      { id: "192.0.2.12:1470/5", label: "StaleRemoved", epoch: 1735689600, error: null, values: { "Active power": 50 } },
+    ],
+    totals: { "Active power": 1600 },
+    units: { "Active power": "W" },
+  };
+  // Poll 2: rename UPS -> RackUPS, add MainGrid label, remove StaleRemoved label (null).
+  const metersPoll2 = {
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "RackUPS", epoch: 1735689602, error: null, values: { "Active power": 315 } },
+      { id: "192.0.2.11:1470/3", label: "MainGrid", epoch: 1735689602, error: null, values: { "Active power": 1250 } },
+      { id: "192.0.2.12:1470/5", label: null, epoch: 1735689602, error: null, values: { "Active power": 55 } },
+    ],
+    totals: { "Active power": 1620 },
+    units: { "Active power": "W" },
+  };
+  // Poll 3: rename MainGrid -> HouseFeed while in non-live Energy (Wh) mode.
+  const metersPoll3 = {
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "RackUPS", epoch: 1735689604, error: null, values: { "Active power": 320 } },
+      { id: "192.0.2.11:1470/3", label: "HouseFeed", epoch: 1735689604, error: null, values: { "Active power": 1260 } },
+      { id: "192.0.2.12:1470/5", label: "AuxMeter", epoch: 1735689604, error: null, values: { "Active power": 60 } },
+    ],
+    totals: { "Active power": 1640 },
+    units: { "Active power": "W" },
+  };
+
+  const app = loadApplication(
+    [statusWith(metersPoll1), statusWith(metersPoll2), statusWith(metersPoll3)],
+    { historyResponse: STALE_HISTORY },
+  );
+  await settled();
+
+  // Pure computeChartModel precedence: live deviceLabels wins (rename, add, explicit null removal),
+  // while historical-only devices absent from deviceLabels fall back to dev.label.
+  const pureModel = app.api.computeChartModel(STALE_HISTORY, {
+    metric: "power",
+    deviceLabels: {
+      "192.0.2.10:1470/1": "RackUPS",
+      "192.0.2.11:1470/3": "MainGrid",
+      "192.0.2.12:1470/5": null,
+    },
+  });
+  assert.deepEqual(
+    pureModel.devices.map((d) => d.displayName),
+    ["RackUPS", "MainGrid", "192.0.2.12:1470/5", "HistoricalOnly"],
+  );
+
+  // Switch to Energy (Wh) mode BEFORE poll 2 (within HISTORY_REFRESH_MS so /api/history is NOT refetched).
+  app.api.appState.history.metric = "energy";
+  app.api.renderHistoryChart();
+  const historyCallsBeforePoll2 = app.requests.filter((req) => req.url.startsWith("./api/history")).length;
+
+  await app.intervals[0].callback();
+  await settled();
+  assert.equal(
+    app.requests.filter((req) => req.url.startsWith("./api/history")).length,
+    historyCallsBeforePoll2,
+    "label refresh does not wait for another /api/history fetch",
+  );
+  const legendAfterPoll2 = app.document
+    .getElementById("history-legend")
+    .children.map((btn) => btn.children[1].textContent);
+  assert.equal(legendAfterPoll2[0], "RackUPS (500.0 Wh)");
+  assert.equal(legendAfterPoll2[1], "MainGrid (1.00 kWh)");
+  assert.equal(legendAfterPoll2[2], "192.0.2.12:1470/5 (—)");
+  assert.equal(legendAfterPoll2[3], "HistoricalOnly (—)");
+  const summaryAfterPoll2 = app.document.getElementById("history-summary").textContent;
+  assert.match(summaryAfterPoll2, /RackUPS: 500\.0 Wh/);
+  assert.match(summaryAfterPoll2, /MainGrid: 1\.00 kWh/);
+  assert.doesNotMatch(summaryAfterPoll2, /OldUPS|StaleRemoved/);
+
+  // Switch to non-live window (live = false) in Power (W) mode and verify poll 3 refreshes labels immediately.
+  app.api.appState.history.live = false;
+  app.api.appState.history.metric = "power";
+  app.api.renderHistoryChart();
+
+  await app.intervals[0].callback();
+  await settled();
+  const legendAfterPoll3 = app.document
+    .getElementById("history-legend")
+    .children.map((btn) => btn.children[1].textContent);
+  assert.equal(legendAfterPoll3[0], "RackUPS (300 W)");
+  assert.match(legendAfterPoll3[1], /^HouseFeed \(1[,.]?100 W\)$/);
+  assert.equal(legendAfterPoll3[2], "AuxMeter (—)");
+  assert.equal(legendAfterPoll3[3], "HistoricalOnly (—)");
 });
