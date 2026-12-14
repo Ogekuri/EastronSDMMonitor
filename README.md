@@ -48,14 +48,14 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 - **Reverse-proxy-ready multi-device PWA web interface**: serves all embedded PWA assets and same-origin `./api/*` routes from one configurable upstream (default `http://127.0.0.1:18080`, customizable via `http:host` and `http:port`) at root or any subpath, delegating TLS and authentication to nginx and adapting to desktop, tablet/iPadOS, and iPhone/mobile screens with Home-Screen install support.
 - **Automatic light/dark theme with conditional fallback**: follows browser/OS `prefers-color-scheme` with live updates across UI surfaces, PWA `theme-color`/`color-scheme` metadata, the SVG power gauge, and the stacked history chart; reveals a header **Dark theme** toggle (enabled by default, persisted in `localStorage`) only when automatic detection is unavailable.
 - **270-degree pressure-gauge analog power dial**: precision SVG dial showing combined active power with green normal, yellow 80% pre-alarm margin, and red alert zones, alert setpoint marker, over-range indicator, and resettable peak-hold needle.
-- **Interactive stacked historical consumption bar chart**: per-meter stacked vertical bars with time-window presets (`15m` to `1y`), custom date-time range, pan/live controls, **Energy (Wh)** / **Power (W)** and **Linear** / **Log** switching, clickable legend filtering, and drag-brush, mouse-wheel, button, and bucket drill-down zoom.
+- **Interactive stacked historical consumption bar chart**: per-meter stacked vertical bars defaulting to **Power (W)** with time-window presets (`15m` to `1y`), custom date-time range, pan/live controls, **Power (W)** / **Energy (Wh)** (with visible-series window energy sum and per-source breakdown) and **Linear** / **Log** switching, clickable labeled legend filtering, and drag-brush, mouse-wheel, button, and bucket drill-down zoom.
 - **Overload alerting and background Web Push**: symmetric four-state hysteresis (`normal`, `arming`, `armed`, `disarming`) driving Pushover notifications, an RS-485 physical alarm coil (`0x05`) sharing meter TCP sessions, and RFC 8291/8292 encrypted Web Push alerts (including iPhone/iPad PWA Home-Screen notifications) backed by `webpush.json`.
 - **Dual-source version report** (`--ver` / `--version`): installed, latest crates.io, and latest GitHub versions in aligned columns.
 - **Automatic new-version check** before every run, throttled by an idle-time cache so no redundant network calls are made; switchable off through the configuration parameter `version_check:disable-version-check`.
 - **Self-upgrade** from crates.io (`--upgrade`), forced full re-download (`--force`), or the GitHub `develop` branch (`--develop`).
 - **One-command removal** (`--uninstall`) — on non-Linux systems the exact manual command is printed instead.
 - **Colored console notifications** (bright green for availability, bright red for errors), hardcoded in the embedded internal color JSON of `src/eastronsdmmonitor/colors.rs`.
-- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `http`, `rest`, `capture`, `alerting`, and `logging`.
+- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `http`, `rest`, `capture`, `alerting`, `logging`, and `auto_update`.
 - **Release automation**: a GitHub release for every version tag and OIDC Trusted Publishing to crates.io for `master` tags.
 
 # Quick Start
@@ -220,7 +220,7 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | `http` | `port` | Positive integer | `1..65535` | `18080` | TCP listen port for the HTTP/PWA server; rebinds live on `SIGHUP` when changed. |
 | `rest` | `host` | Host | IPv4, IPv6, or hostname | `127.0.0.1` | Listen address for the standalone REST API; rebinds live on `SIGHUP` when changed. |
 | `rest` | `port` | Positive integer | `1..65535` | `18081` | TCP listen port for the standalone REST API; rebinds live on `SIGHUP` when changed. |
-| `capture` | `devices` | Meters | comma-separated `IP:port/unit` entries (`1..247`) or empty | `""` | Meter addresses and Modbus unit numbers to poll. |
+| `capture` | `devices` | Meters | comma-separated `IP:port/unit[=Label]` entries (`1..247`; optional label 1–64 chars, no commas or control chars) or empty | `""` | Meter addresses, Modbus unit numbers, and optional human-readable labels to poll. |
 | `capture` | `poll-seconds` | Positive integer | `1..65535` | `5` | Meter acquisition period in seconds. |
 | `capture` | `save-seconds` | Positive integer | `1..65535` | `300` | History disk checkpoint period in seconds. |
 | `capture` | `retention-months` | Positive integer | `1..65535` | `12` | Rolling UTC calendar months of raw history retained. |
@@ -234,24 +234,33 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | `alerting` | `alarm-device` | Device | `IP:port/unit` (`1..247`) or empty | `""` | Physical RS-485 alarm gateway and Modbus unit driven with Write Single Coil (`0x05`). |
 | `alerting` | `alarm-coil` | Non-negative integer | `0..65535` | `0` | Modbus coil address controlled on the physical alarm device. |
 | `logging` | `debug` | Selection | `no`, `yes` | `no` | Enable `LOG_DEBUG` diagnostic logging to syslog. |
-| `logging` | `debug-sections` | Debug sections | `all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config` | `all` | Enabled syslog debug sections applied live on `SIGHUP`. |
+| `logging` | `debug-sections` | Debug sections | `all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config,update` | `all` | Enabled syslog debug sections applied live on `SIGHUP`. |
+| `auto_update` | `enabled` | Selection | `no`, `yes` | `yes` | Enable automatic live self-updating in service mode (checks crates.io, verifies SHA-256 GitHub Release tarball, defers during active alerts, and restarts cleanly). |
+| `auto_update` | `check-seconds` | Positive integer | `60..65535` | `300` | Interval in seconds between automatic release checks in service mode. |
+| `auto_update` | `pushover-priority` | Selection | `-2`, `-1`, `0`, `1`, `2` | `0` | Pushover priority for post-update confirmation notifications (`-2` lowest to `2` emergency). |
 
 `http:host` and `rest:host` accept IPv4 addresses, bare IPv6 addresses (without brackets), or RFC 1123 hostnames. Configuration validation rejects colliding HTTP and REST endpoints when both share the same TCP port with equal normalized IP addresses, same-family unspecified wildcard addresses (`0.0.0.0` for IPv4 or `::` for IPv6), or hostnames matching case-insensitively.
 
 ### Meter capture and systemd service
 
-Configure the IP addresses, gateway ports, and Modbus unit numbers for your installation (example addresses below), then start the service directly or install the user-level systemd unit (`scripts/systemctl_install.sh`) and open the HTTP/PWA dashboard (default <http://127.0.0.1:18080/>; customizable via `http:host` and `http:port`).
+Configure the IP addresses, gateway ports, Modbus unit numbers, and optional human-readable labels (`IP:port/unit=Label`) for your installation, then start the service directly or install the user-level systemd unit (`scripts/systemctl_install.sh`) and open the HTTP/PWA dashboard (default <http://127.0.0.1:18080/>; customizable via `http:host` and `http:port`).
 
 ```sh
-sdm --set capture:devices '192.0.2.10:1470/1,192.0.2.11:1470/3'
+# Plain IP:port/unit entries or optional =Label suffixes (1–64 trimmed chars, no commas/control chars)
+eastronsdmmonitor --set capture:devices "192.168.11.108:1470/1=UPS,192.168.11.109:1470/3=Main"
 sdm service
+
+# Reload a running service live (SIGHUP) so device or label edits take effect immediately
+systemctl --user reload eastronsdmmonitor.service
 ```
+
+Each entry in `capture:devices` accepts an optional `=Label` suffix (1–64 trimmed characters, excluding commas and control characters); unlabeled entries continue displaying their raw `IP:port/unit` identifier. Sending `SIGHUP` (`systemctl --user reload eastronsdmmonitor.service`) applies label additions, renames, and removals live without restarting the service or altering history shard identities—updating **Meter Readings** (label as card title with the raw `IP:port/unit` as subtitle) as well as the **Historical Consumption** legend, window breakdown, and bar detail inspector.
 
 The gateway must carry transparent RTU frames over TCP, not Modbus TCP with an MBAP header. Configure the gateway's downstream link to match its meter. The collector reuses one persistent TCP session per endpoint (shared with the RS-485 physical alarm coil when configured), reads supported metrics every five seconds, and reconnects on the next sweep after a transport failure. Use `capture:poll-seconds`, `capture:save-seconds` (default `300`), `capture:retention-months` (default `12`), and `capture:data-dir` (default `~/.cache/eastronsdmmonitor`) to customize collection and storage, and reload a running service live with `SIGHUP` (`systemctl --user reload eastronsdmmonitor.service`). Raw history is restored from `capture:data-dir` at startup; the dashboard reads only cached telemetry and displays timestamps, transport errors, and additive cross-meter totals.
 
 ### Configuration commands
 
-Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `http`, `rest`, `capture`, `alerting`, and `logging` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
+Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `http`, `rest`, `capture`, `alerting`, `logging`, and `auto_update` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
 
 | Command | Behavior |
 | --- | --- |
@@ -392,6 +401,11 @@ Apple iOS and iPadOS (`16.4+`, including iOS 26) deliver background Web Push not
 4. Launch **SDM Monitor** from the Home Screen icon so it opens in standalone PWA mode.
 5. In the **Alerting & Background Push** card, tap **Enable Push**, allow OS notifications, and tap **Send Test Alert** to verify end-to-end delivery.
 
+#### iOS PWA troubleshooting
+
+- **Home Screen icon shows a fallback monogram letter (e.g., `S`)**: behind reverse-proxy `auth_basic` or SSO, iOS Safari LinkPresentation and SpringBoard fetch icons and the manifest without prompting for credentials. Verify unauthenticated `HTTP 200` responses with `Content-Type: image/png` on `/apple-touch-icon.png` and `/icons/apple-touch-icon-180.png` (and `HTTP 200` on `/manifest.webmanifest`), for example via `curl -I`. Once the reverse-proxy rules are fixed, remove the old Home Screen icon, clear Safari website data for the host (**Settings > Apps > Safari > Advanced > Website Data**), and re-add the app to the Home Screen.
+- **iOS 26 standalone PWA Liquid Glass status-bar edge blur**: on iOS 26, standalone Home Screen web apps exhibit a native Liquid Glass blur along the top status-bar edge. This is built-in iOS 26 system chrome behavior rather than an application defect; SDM Monitor mitigates it with an opaque sticky header and extra top safe-area clearance in standalone iOS mode, and the blur can only be fully disabled system-wide via **Settings > Accessibility > Display & Text Size > Reduce Transparency**.
+
 ### Automatic light/dark theme and fallback toggle
 
 The PWA automatically matches your browser or OS appearance and updates live without a page reload:
@@ -423,8 +437,8 @@ The **Active Power Gauge** renders live combined active power across all configu
 The **Historical Consumption** card plots per-meter stacked vertical bars from `./api/history` (auto-refreshed every 30 seconds while **● Live** is active):
 
 - **Time windows and navigation**: select quick presets (`15m`, `1h`, `6h`, `24h`, `7d`, `30d`, `90d`, `1y`), step backward or forward with **‹ Prev** / **Next ›**, return to real time with **● Live**, or enter an exact **From** / **To** range and click **Apply Range**.
-- **Metric and scale switching**: toggle between **Energy (Wh)** (`Wh`/`kWh`, automatically falling back to trapezoidal active-power integration when coarse meter energy counters yield zero delta) and **Power (W)** (`W`/`kW`, overlaying a dashed red alert threshold line), and switch the Y-axis between **Linear** and **Log** (`log10(1 + value)`) scales.
-- **Bucket granularity and legend filtering**: leave **Bucket** on `Auto` (clean durations clamped to at most 360 buckets) or choose `1 min`, `5 min`, `15 min`, `1 hour`, or `1 day`; click any meter pill in the legend to toggle that meter's visibility and recalculate totals immediately.
+- **Metric and scale switching**: defaults to **Power (W)** (`W`/`kW`, overlaying a dashed red alert threshold line and showing live per-meter power in the legend while **● Live** is active) and switches to **Energy (Wh)** (`Wh`/`kWh`, automatically falling back to trapezoidal active-power integration when coarse meter energy counters yield zero delta), which displays the active window's combined energy sum together with a per-source breakdown across visible series; toggle the Y-axis between **Linear** and **Log** (`log10(1 + value)`) scales.
+- **Bucket granularity, meter labels, and legend filtering**: leave **Bucket** on `Auto` (clean durations clamped to at most 360 buckets) or choose `1 min`, `5 min`, `15 min`, `1 hour`, or `1 day`; configured meter labels from `capture:devices` appear in the legend pills, **Energy (Wh)** per-source breakdown, and bar detail inspector (updating live after `SIGHUP`), and clicking any legend pill toggles that meter's visibility and recalculates totals immediately.
 - **Zoom and bar inspection**: click **＋** / **－** / **Reset**, click-and-drag (or single-finger touch-drag) across the plot to brush-select a detail window, or scroll with the mouse wheel anchored at the cursor (down to a 60-second span, refetching higher-resolution buckets from the server); hover or tap any bar for a per-meter breakdown and click **Zoom into bucket** to drill into that interval.
 
 ### HTTP and REST endpoints
@@ -503,7 +517,7 @@ eslint src tests
 ./scripts/pre-release-check.sh
 ```
 
-The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, meter list parsing, Modbus RTU transaction validation, reading history and bucketed consumption queries, the capture runner against a scripted two-unit gateway, overload alerting hysteresis, Pushover and RS-485 physical alarm control, RFC 8291/8292 Web Push signing/encryption/storage, reverse-proxy HTTP/REST endpoints, the multi-device PWA status application (15 Node subtests in `tests/status_application.test.js` covering reverse-proxy auth, analog gauge, stacked history chart, zoom, iOS install guide, Web Push controls, and automatic light/dark theme with conditional fallback toggle, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
+The test suite covers the help screen, version report, management-command argv variants, the gated version check and its cache, the configuration CLI and renderer, the release-workflow contract, the repository scripts, the packaging metadata, meter list and optional label parsing, Modbus RTU transaction validation, reading history and bucketed consumption queries, the capture runner against a scripted two-unit gateway, overload alerting hysteresis, Pushover and RS-485 physical alarm control, RFC 8291/8292 Web Push signing/encryption/storage, live service auto-update verification, reverse-proxy HTTP/REST endpoints, the multi-device PWA status application (17 Node subtests in `tests/status_application.test.js` covering reverse-proxy auth, analog gauge, stacked history chart with default Power (W) view and Energy (Wh) window sum breakdown, live meter label updates, zoom, iOS install guide, Web Push controls, and automatic light/dark theme with conditional fallback toggle, executed by Node when installed), and the ESLint flat configuration (skipped when ESLint is not installed).
 
 # License
 
