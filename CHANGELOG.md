@@ -1,10 +1,15 @@
 # Changelog
 
-## [0.2.1](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.2.1) - 2026-12-14
+## [0.3.0](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0) - 2026-12-14
+### 🐛  Bug Fixes
+- fix iOS Safari PWA headers, install guide, and Web Push [useReq] *(web-pwa)*
+
 ### 🚜  Changes
+- add live auto-update, meter labels & Power-first UI [useReq] *(service)*
 - make HTTP and REST listen host and port configurable [useReq] *(service)*
 
 ### 📚  Documentation
+- update iOS PWA, nginx auth, and SW header guidance [useReq] *(readme)*
 - document http and rest listen configuration sections [useReq] *(readme)*
 
 ## [0.2.0](https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0) - 2026-12-14
@@ -64,7 +69,7 @@
 # History
 
 - \[0.2.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
-- \[0.2.1\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.1
+- \[0.3.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.3.0
 
 [0.2.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
-[0.2.1]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.2.1
+[0.3.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0
