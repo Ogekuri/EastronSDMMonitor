@@ -138,14 +138,42 @@ if [ -d "${PACKAGE_DIR}" ]; then
 fi
 
 #/**
-# * @brief Build the release binaries with the project-native procedure.
-# * @details Runs `cargo build --release` from the repository root,
-# *          producing `target/release/eastronsdmmonitor` and
-# *          `target/release/sdm`. A failing command aborts the
-# *          script via `set -e`.
-# * @satisfies DES-022
+# * @brief Resolve the build target triple (optional CLI arg, BUILD_TARGET, or host).
+# * @details Selects an explicit target from `$1` or `${BUILD_TARGET:-}`, or falls
+# *          back to the `host:` field of `cargo -vV` (DES-075, A-21). Aborts
+# *          non-zero when `cargo -vV` fails or the resolved triple is empty.
+# *          Complexity: O(1).
+# * @satisfies DES-075
 # */
-cargo build --release
+EXPLICIT_TARGET="${1:-${BUILD_TARGET:-}}"
+if ! HOST_TRIPLE=$(cargo -vV | sed -n 's/^host: //p'); then
+    echo "ERROR: Unable to query the Rust host target triple: 'cargo -vV' failed." >&2
+    exit 1
+fi
+if [ -z "${HOST_TRIPLE}" ]; then
+    echo "ERROR: Unable to determine the Rust host target triple: 'cargo -vV' lacks a host field." >&2
+    exit 1
+fi
+if [ -n "${EXPLICIT_TARGET}" ]; then
+    TARGET_TRIPLE="${EXPLICIT_TARGET}"
+    RELEASE_BIN_DIR="${TARGET_DIR}/${TARGET_TRIPLE}/release"
+else
+    TARGET_TRIPLE="${HOST_TRIPLE}"
+    RELEASE_BIN_DIR="${TARGET_DIR}/release"
+fi
+
+#/**
+# * @brief Build the release binaries with the project-native procedure.
+# * @details Runs `cargo build --release` (or `--target <triple>` when an explicit
+# *          target was supplied) from the repository root, producing
+# *          `eastronsdmmonitor` and `sdm`. A failing command aborts via `set -e`.
+# * @satisfies DES-022 DES-075
+# */
+if [ -n "${EXPLICIT_TARGET}" ]; then
+    cargo build --release --target "${TARGET_TRIPLE}"
+else
+    cargo build --release
+fi
 
 #/**
 # * @brief Package the distributable crate archive.
@@ -168,23 +196,6 @@ cargo package --no-verify
 CRATE_COUNT=$(find "${PACKAGE_DIR}" -maxdepth 1 -type f -name '*.crate' | wc -l)
 if [ "${CRATE_COUNT}" -lt 1 ]; then
     echo "ERROR: Build verification failed: expected at least one .crate file in target/package/." >&2
-    exit 1
-fi
-
-#/**
-# * @brief Resolve the Rust host target triple.
-# * @details Reads the `host:` field of `cargo -vV` (A-21) through `sed -n`
-# *          with option termination; aborts non-zero when `cargo -vV` fails
-# *          or when the field is absent or empty, so the bundle archive name
-# *          is never built from an empty triple. Complexity: O(1).
-# * @satisfies DES-075
-# */
-if ! TARGET_TRIPLE=$(cargo -vV | sed -n 's/^host: //p'); then
-    echo "ERROR: Unable to query the Rust host target triple: 'cargo -vV' failed." >&2
-    exit 1
-fi
-if [ -z "${TARGET_TRIPLE}" ]; then
-    echo "ERROR: Unable to determine the Rust host target triple: 'cargo -vV' lacks a host field." >&2
     exit 1
 fi
 
@@ -227,11 +238,11 @@ BUNDLE_DIR="${STAGE_DIR}/${BUNDLE_NAME}"
 rm -rf -- "${STAGE_DIR}"
 mkdir -p -- "${BUNDLE_DIR}/bin"
 for bundle_binary in eastronsdmmonitor sdm; do
-    if [ ! -f "${TARGET_DIR}/release/${bundle_binary}" ]; then
-        echo "ERROR: Release binary missing: target/release/${bundle_binary}" >&2
+    if [ ! -f "${RELEASE_BIN_DIR}/${bundle_binary}" ]; then
+        echo "ERROR: Release binary missing: ${RELEASE_BIN_DIR#"${PROJECT_ROOT}"/}/${bundle_binary}" >&2
         exit 1
     fi
-    cp -- "${TARGET_DIR}/release/${bundle_binary}" "${BUNDLE_DIR}/bin/${bundle_binary}"
+    cp -- "${RELEASE_BIN_DIR}/${bundle_binary}" "${BUNDLE_DIR}/bin/${bundle_binary}"
     chmod 0755 "${BUNDLE_DIR}/bin/${bundle_binary}"
 done
 cp -- "${PROJECT_ROOT}/README.md" "${BUNDLE_DIR}/README.md"
@@ -309,7 +320,7 @@ done
 # *          build output consumed by the release workflow.
 # * @satisfies DES-025
 # */
-echo "==> [BUILD] distribution version: ${PACKAGE_VERSION} (host: ${TARGET_TRIPLE})"
+echo "==> [BUILD] distribution version: ${PACKAGE_VERSION} (target: ${TARGET_TRIPLE})"
 echo "==> [BUILD] artifacts in dist/:"
 find "${DIST_DIR}" -maxdepth 1 -type f | LC_ALL=C sort
 echo "==> [BUILD] build completed successfully."

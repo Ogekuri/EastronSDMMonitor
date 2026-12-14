@@ -15,6 +15,7 @@
 
 use super::meter::METRICS;
 use super::supervisor::StopToken;
+use crate::eastronsdmmonitor::config::ConfiguredMeter;
 use crate::eastronsdmmonitor::version_check::civil_from_days;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -367,10 +368,8 @@ impl History {
     }
 
     /// @brief Aggregate time-bucketed per-meter energy and power consumption over `[from_epoch, to_epoch]` (REQ-115, REQ-116).
-    /// @details Uses monotonic positive deltas of `Imported active energy` (falling back to
-    ///          `Total active energy`) per bucket and falls back to active-power integration
-    ///          when coarse counter resolution yields zero delta despite positive active power
-    ///          samples. Complexity: O(samples in window + devices x buckets).
+    /// @details Convenience wrapper around `query_consumption_with_labels` treating configured devices as unlabeled.
+    ///          Complexity: O(samples in window + devices x buckets).
     /// @param from_epoch Inclusive UTC start epoch seconds.
     /// @param to_epoch Exclusive/inclusive UTC end epoch seconds.
     /// @param requested_bucket_seconds Optional requested bucket width in seconds.
@@ -385,6 +384,37 @@ impl History {
         requested_bucket_seconds: Option<i64>,
         configured_devices: &[Device],
     ) -> Value {
+        let meters: Vec<ConfiguredMeter> = configured_devices
+            .iter()
+            .map(|&(socket, unit)| ConfiguredMeter {
+                socket,
+                unit,
+                label: None,
+            })
+            .collect();
+        self.query_consumption_with_labels(from_epoch, to_epoch, requested_bucket_seconds, &meters)
+    }
+
+    /// @brief Aggregate time-bucketed per-meter energy and power consumption with optional meter labels (REQ-087, REQ-115, REQ-116).
+    /// @details Uses monotonic positive deltas of `Imported active energy` (falling back to
+    ///          `Total active energy`) per bucket and falls back to active-power integration
+    ///          when coarse counter resolution yields zero delta despite positive active power
+    ///          samples. Propagates configured optional `label` (JSON string or `null`) into
+    ///          each `devices[]` record. Complexity: O(samples in window + devices x buckets).
+    /// @param from_epoch Inclusive UTC start epoch seconds.
+    /// @param to_epoch Exclusive/inclusive UTC end epoch seconds.
+    /// @param requested_bucket_seconds Optional requested bucket width in seconds.
+    /// @param configured_meters Ordered list of configured meters with optional labels.
+    /// @return JSON document matching the `GET /api/history` schema.
+    /// @satisfies REQ-087 REQ-115 REQ-116
+    #[must_use]
+    pub fn query_consumption_with_labels(
+        &self,
+        from_epoch: i64,
+        to_epoch: i64,
+        requested_bucket_seconds: Option<i64>,
+        configured_meters: &[ConfiguredMeter],
+    ) -> Value {
         let (available_from, available_to) = self.available_range();
         let effective_to = to_epoch.max(from_epoch + 60);
         let bucket_seconds =
@@ -395,10 +425,14 @@ impl History {
         .clamp(1, MAX_HISTORY_BUCKETS as i64) as usize;
         let grid_end = grid_start + (bucket_count as i64) * bucket_seconds;
 
-        let mut devices: Vec<Device> = configured_devices.to_vec();
+        let mut meters: Vec<ConfiguredMeter> = configured_meters.to_vec();
         for &(device, _) in self.0.keys() {
-            if !devices.contains(&device) {
-                devices.push(device);
+            if !meters.iter().any(|m| (m.socket, m.unit) == device) {
+                meters.push(ConfiguredMeter {
+                    socket: device.0,
+                    unit: device.1,
+                    label: None,
+                });
             }
         }
 
@@ -406,16 +440,17 @@ impl History {
         let end_day = grid_end.div_euclid(DAY);
 
         // Per-device bucket accumulation.
-        let mut device_series: Vec<(String, Vec<BucketResult>, f64)> =
-            Vec::with_capacity(devices.len());
+        let mut device_series: Vec<(String, Option<String>, Vec<BucketResult>, f64)> =
+            Vec::with_capacity(meters.len());
         let mut grand_total_wh = 0.0_f64;
 
-        for device in &devices {
+        for meter in &meters {
+            let device = (meter.socket, meter.unit);
             let device_id = format!("{}/{}", device.0, device.1);
             let mut accs = vec![BucketAcc::default(); bucket_count];
             let mut prev_sample: Option<(i64, f64, Option<f64>, Option<f64>)> = None;
 
-            for (_, shard) in self.0.range((*device, start_day)..=(*device, end_day)) {
+            for (_, shard) in self.0.range((device, start_day)..=(device, end_day)) {
                 for &(epoch, values) in &shard.rows {
                     if epoch >= grid_end {
                         break;
@@ -491,15 +526,16 @@ impl History {
                 results.push(result);
             }
             grand_total_wh += device_total_wh;
-            device_series.push((device_id, results, device_total_wh));
+            device_series.push((device_id, meter.label.clone(), results, device_total_wh));
         }
 
         let devices_json: Vec<Value> = device_series
             .iter()
             .enumerate()
-            .map(|(index, (id, _, total_wh))| {
+            .map(|(index, (id, label, _, total_wh))| {
                 json!({
                     "id": id,
+                    "label": label,
                     "index": index,
                     "total_energy_wh": round2(*total_wh),
                 })
@@ -514,7 +550,7 @@ impl History {
             let mut total_energy_wh = 0.0_f64;
             let mut total_avg_power_w = 0.0_f64;
             let mut total_peak_power_w = 0.0_f64;
-            for (device_id, results, _) in &device_series {
+            for (device_id, _, results, _) in &device_series {
                 let r = &results[idx];
                 total_energy_wh += r.energy_wh;
                 total_avg_power_w += r.avg_power_w;

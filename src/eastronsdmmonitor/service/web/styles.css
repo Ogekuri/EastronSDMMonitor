@@ -799,6 +799,13 @@ body {
   color: var(--accent);
 }
 
+.meters-grid article .meter-subtitle {
+  margin: -0.1rem 0 0.35rem;
+  font-size: 0.76rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--text-soft);
+}
+
 .meters-grid article p {
   margin: 0 0 0.55rem;
   font-size: 0.75rem;

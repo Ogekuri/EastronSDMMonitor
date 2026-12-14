@@ -492,16 +492,40 @@ const GOLDEN_PRINT: &str = r#"Application_Configuration - Current configuration
 │   │   ╰─────┴───────╯
 │   ├── alarm-device = "" (default)
 │   └── alarm-coil = "0" (default)
-└── logging - [Path: logging] Configurable syslog diagnostic debugging.
-    ├── debug = "no" (default)
+├── logging - [Path: logging] Configurable syslog diagnostic debugging.
+│   ├── debug = "no" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [*] │ "no"  │
+│   │   ├─────┼───────┤
+│   │   │ [ ] │ "yes" │
+│   │   ╰─────┴───────╯
+│   └── debug-sections = "all" (default)
+└── auto_update - [Path: auto_update] Automatic live service self-update and post-restart notification.
+    ├── enabled = "yes" (default)
     │   ╭─────┬───────╮
     │   │ Sel │ Value │
     │   ╞═════╪═══════╡
-    │   │ [*] │ "no"  │
+    │   │ [ ] │ "no"  │
     │   ├─────┼───────┤
-    │   │ [ ] │ "yes" │
+    │   │ [*] │ "yes" │
     │   ╰─────┴───────╯
-    └── debug-sections = "all" (default)
+    ├── check-seconds = "300" (default)
+    └── pushover-priority = "0" (default)
+        ╭─────┬───────╮
+        │ Sel │ Value │
+        ╞═════╪═══════╡
+        │ [ ] │ "-2"  │
+        ├─────┼───────┤
+        │ [ ] │ "-1"  │
+        ├─────┼───────┤
+        │ [*] │ "0"   │
+        ├─────┼───────┤
+        │ [ ] │ "1"   │
+        ├─────┼───────┤
+        │ [ ] │ "2"   │
+        ╰─────┴───────╯
 "#;
 
 /// @brief Golden `--info` whole-tree output (TST-008).
@@ -541,7 +565,7 @@ const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema an
 ├── capture - [Path: capture] Meter acquisition and history.
 │   Full overwrite : --set capture '{"devices":"","poll-seconds":"5","save-seconds":"300","retention-months":"12","data-dir":"~/.cache/eastronsdmmonitor"}'
 │   Reset block : --unset capture
-│   ├── devices - [Meters: comma-separated IP:port/unit entries] Meter addresses and unit numbers.
+│   ├── devices - [Meters: comma-separated IP:port/unit[=Label] entries] Meter addresses, unit numbers, and optional labels.
 │   │   Default : "" (restored via: --unset capture:devices)
 │   │   Set cmd : --set capture:devices 127.0.0.1:1470/1
 │   ├── poll-seconds - [Positive integer: 1..65535] Acquisition period in seconds.
@@ -597,23 +621,57 @@ const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema an
 │   └── alarm-coil - [Non-negative integer: 0..65535] Modbus coil address controlled on the physical alarm device.
 │       Default : "0" (restored via: --unset alerting:alarm-coil)
 │       Set cmd : --set alerting:alarm-coil 0
-└── logging - [Path: logging] Configurable syslog diagnostic debugging.
-    Full overwrite : --set logging '{"debug":"no","debug-sections":"all"}'
-    Reset block : --unset logging
-    ├── debug - [Selection: 2 allowed values] Enable LOG_DEBUG diagnostic logging to syslog.
-    │   Default : "no" (restored via: --unset logging:debug)
-    │   Set cmd : --set logging:debug no
+├── logging - [Path: logging] Configurable syslog diagnostic debugging.
+│   Full overwrite : --set logging '{"debug":"no","debug-sections":"all"}'
+│   Reset block : --unset logging
+│   ├── debug - [Selection: 2 allowed values] Enable LOG_DEBUG diagnostic logging to syslog.
+│   │   Default : "no" (restored via: --unset logging:debug)
+│   │   Set cmd : --set logging:debug no
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ no    │ default │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ yes   │         │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   └── debug-sections - [Debug sections: all or comma-separated section names] Enabled debug sections (all or comma-separated lifecycle,http,rest,capture,modbus,history,alerting,pushover,config,update).
+│       Default : "all" (restored via: --unset logging:debug-sections)
+│       Set cmd : --set logging:debug-sections all
+└── auto_update - [Path: auto_update] Automatic live service self-update and post-restart notification.
+    Full overwrite : --set auto_update '{"enabled":"yes","check-seconds":"300","pushover-priority":"0"}'
+    Reset block : --unset auto_update
+    ├── enabled - [Selection: 2 allowed values] Enable automatic live self-updating in service mode.
+    │   Default : "yes" (restored via: --unset auto_update:enabled)
+    │   Set cmd : --set auto_update:enabled yes
     │   Allowed Values:
     │   ╭───────┬─────────┬─────────╮
     │   │ Value │ Default │ Meaning │
     │   ╞═══════╪═════════╪═════════╡
-    │   │ no    │ default │ -       │
+    │   │ no    │         │ -       │
     │   ├───────┼─────────┼─────────┤
-    │   │ yes   │         │ -       │
+    │   │ yes   │ default │ -       │
     │   ╰───────┴─────────┴─────────╯
-    └── debug-sections - [Debug sections: all or comma-separated section names] Enabled debug sections (all or comma-separated lifecycle,http,rest,capture,modbus,history,alerting,pushover,config).
-        Default : "all" (restored via: --unset logging:debug-sections)
-        Set cmd : --set logging:debug-sections all
+    ├── check-seconds - [Positive integer: 60..65535] Interval in seconds between automatic release checks.
+    │   Default : "300" (restored via: --unset auto_update:check-seconds)
+    │   Set cmd : --set auto_update:check-seconds 300
+    └── pushover-priority - [Selection: 5 allowed values] Pushover priority for post-update notifications (-2 lowest to 2 emergency).
+        Default : "0" (restored via: --unset auto_update:pushover-priority)
+        Set cmd : --set auto_update:pushover-priority 0
+        Allowed Values:
+        ╭───────┬─────────┬─────────╮
+        │ Value │ Default │ Meaning │
+        ╞═══════╪═════════╪═════════╡
+        │ -2    │         │ -       │
+        ├───────┼─────────┼─────────┤
+        │ -1    │         │ -       │
+        ├───────┼─────────┼─────────┤
+        │ 0     │ default │ -       │
+        ├───────┼─────────┼─────────┤
+        │ 1     │         │ -       │
+        ├───────┼─────────┼─────────┤
+        │ 2     │         │ -       │
+        ╰───────┴─────────┴─────────╯
 "#;
 
 /// @brief Golden `--print` output rooted at the `version_check` section (REQ-019).
@@ -1791,7 +1849,7 @@ fn test_print_and_info_tables_follow_glyph_contract() {
         if !current.is_empty() {
             tables.push(current);
         }
-        assert_eq!(tables.len(), 3, "{args}: expected three Selection tables");
+        assert_eq!(tables.len(), 5, "{args}: expected five Selection tables");
         for table in tables {
             assert!(table.len() >= 5 && table.len() % 2 == 1, "{args}: {table:?}");
             let width = config_render::display_width(table[0]);
@@ -1907,8 +1965,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
     write_config(&home, r#"{"version_check":{"disable-version-check":"no"}}"#);
     let before = fs::read_to_string(config_file(&home)).unwrap();
     let cases: [(&[&str], &str); 15] = [
-        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, http, rest, capture, alerting, logging\n"),
-        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, http, rest, capture, alerting, logging\n"),
+        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update\n"),
+        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update\n"),
         (&["--get", "version_check:nope"], "Error: unknown parameter 'nope' in section version_check; valid parameters: disable-version-check\n"),
         (&["--get", "version_check:disable-version-check:extra"], "Error: invalid configuration path 'version_check:disable-version-check:extra': the schema defines at most Section:Parameter; array, map, and index tokens are not part of this schema\n"),
         (&["--get", ""], "Error: configuration path must not be empty\n"),
@@ -1919,7 +1977,7 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         (&["--set", "version_check:disable-version-check"], "Error: --set expects exactly 2 operand(s); usage examples: '--set version_check:disable-version-check no' or '--set version_check {\"disable-version-check\":\"no\"}'\n"),
         (&["--set", "version_check", "nope"], "Error: value for section version_check is not valid JSON: "),
         (&["--set", "version_check", "{\"disable-version-check\":\"maybe\"}"], "Error: invalid value for version_check:disable-version-check: \"maybe\"; allowed values: no, yes\n"),
-        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, rest, capture, alerting, logging\n"),
+        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update\n"),
         (&["--print-raw", "extra"], "Error: --print-raw expects exactly 0 operand(s); usage examples: '--print-raw' or '--print-raw version_check'\n"),
         (&["--info", "x", "y"], "Error: --info expects 0 or 1 operand(s); usage examples: '--info' or '--info version_check'\n"),
     ];
@@ -1940,8 +1998,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), before);
     }
     for (args, diagnostic) in [
-        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, http, rest, capture, alerting, logging"),
-        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, rest, capture, alerting, logging"),
+        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update"),
+        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, rest, capture, alerting, logging, auto_update"),
         (&["--info", "version_check:nope"][..], "Error: unknown parameter 'nope' in section version_check"),
         (&["--print", ""][..], "Error: configuration path must not be empty"),
     ] {
@@ -2379,17 +2437,22 @@ fn test_release_workflow_runs_only_build_script() {
     assert_eq!(workflow.matches("uses: actions/checkout@v5").count(), 4);
 }
 
-/// @brief DES-084 to DES-088 (TST-038): the `build` job builds and uploads
-///        `dist/`; the `release` job needs it, restores the artifact, and
-///        attaches every `dist/` file to the GitHub release.
+/// @brief DES-084 to DES-088 (TST-038): the `build` matrix builds and uploads
+///        each target's `dist/`; the `release` job needs `build`, restores all
+///        artifacts into `dist/`, regenerates unified `SHA256SUMS`, and attaches
+///        every `dist/` file to the GitHub release.
+/// @satisfies DES-084 DES-085 DES-086 DES-087 DES-088 TST-038
 #[test]
 fn test_release_workflow_publishes_dist_artifacts() {
     let workflow = fixture(".github/workflows/release-cargo.yml");
     let build = job_block(&workflow, "build");
+    assert!(build.contains("x86_64-unknown-linux-gnu"));
+    assert!(build.contains("x86_64-unknown-linux-musl"));
+    assert!(build.contains("aarch64-unknown-linux-musl"));
     assert!(build.contains("run: bash scripts/build.sh"));
     assert!(build.contains("uses: dtolnay/rust-toolchain@stable"));
     assert!(build.contains("uses: actions/upload-artifact@v5"));
-    assert!(build.contains("name: dist\n"));
+    assert!(build.contains("name: dist-${{ matrix.target }}\n"));
     assert!(build.contains("path: dist/\n"));
     assert!(build.contains("if-no-files-found: error"));
     assert!(build.contains("find dist -maxdepth 1 -type f"));
@@ -2402,8 +2465,11 @@ fn test_release_workflow_publishes_dist_artifacts() {
     let release = job_block(&workflow, "release");
     assert!(release.contains("needs: build\n"));
     assert!(release.contains("uses: actions/download-artifact@v6"));
-    assert!(release.contains("name: dist\n"));
+    assert!(release.contains("pattern: dist-*\n"));
     assert!(release.contains("path: dist\n"));
+    assert!(release.contains("merge-multiple: true\n"));
+    assert!(release.contains("sha256sum"));
+    assert!(release.contains("dist/SHA256SUMS"));
     assert!(release.contains("files: dist/*\n"));
     assert!(
         release.find("uses: actions/download-artifact@v6").unwrap()
@@ -3659,4 +3725,103 @@ fn test_http_and_rest_parameters_config_cli_round_trip() {
     let collide_unset = run(&["--unset", "http:port"], &mut gated_runtime(&home));
     assert_eq!(collide_unset.code, 1);
     assert!(collide_unset.stderr.contains("conflicts with REST listen endpoint"));
+}
+
+/// @brief REQ-134, REQ-111, DES-075, DES-135 (TST-076): `auto_update` configuration
+///        round-trip, validation bounds, `update` debug section, `EASTRON_TARGET_TRIPLE`,
+///        and `scripts/build.sh` target override contract.
+/// @details expected_output = defaults `"yes"`, `"300"`, `"0"`; `< 60` check-seconds rejected;
+///          `--unset auto_update` prunes to `{}`; `logging:debug-sections` accepts `update`;
+///          `auto_update::TARGET_TRIPLE` is non-empty; `scripts/build.sh` reads `BUILD_TARGET`;
+///          expected_exception = none.
+/// @satisfies DES-075 DES-135 REQ-111 REQ-134 TST-076
+#[test]
+fn test_auto_update_config_cli_round_trip_and_build_target_contract() {
+    let sandbox = TempDir::new("auto-update-cli");
+    let home = sandbox.home();
+
+    assert_eq!(
+        run(&["--get", "auto_update:enabled"], &mut gated_runtime(&home)).stdout,
+        "\"yes\"\n"
+    );
+    assert_eq!(
+        run(
+            &["--get", "auto_update:check-seconds"],
+            &mut gated_runtime(&home)
+        )
+        .stdout,
+        "\"300\"\n"
+    );
+    assert_eq!(
+        run(
+            &["--get", "auto_update:pushover-priority"],
+            &mut gated_runtime(&home)
+        )
+        .stdout,
+        "\"0\"\n"
+    );
+
+    assert_eq!(
+        run(
+            &["--set", "auto_update:enabled", "no"],
+            &mut gated_runtime(&home)
+        )
+        .code,
+        0
+    );
+    assert_eq!(
+        run(
+            &["--set", "auto_update:check-seconds", "60"],
+            &mut gated_runtime(&home)
+        )
+        .code,
+        0
+    );
+    assert_eq!(
+        run(
+            &["--set", "auto_update:pushover-priority", "-1"],
+            &mut gated_runtime(&home)
+        )
+        .code,
+        0
+    );
+    assert_eq!(
+        run(
+            &["--set", "logging:debug-sections", "lifecycle,update"],
+            &mut gated_runtime(&home)
+        )
+        .code,
+        0
+    );
+
+    for invalid in [
+        &["--set", "auto_update:enabled", "maybe"][..],
+        &["--set", "auto_update:check-seconds", "59"][..],
+        &["--set", "auto_update:check-seconds", "0"][..],
+        &["--set", "auto_update:check-seconds", "65536"][..],
+        &["--set", "auto_update:pushover-priority", "3"][..],
+    ] {
+        let out = run(invalid, &mut gated_runtime(&home));
+        assert_eq!(out.code, 1, "expected rejection for {invalid:?}");
+        assert!(out.stderr.starts_with("Error: "));
+    }
+
+    assert_eq!(
+        run(&["--unset", "auto_update"], &mut gated_runtime(&home)).code,
+        0
+    );
+    assert_eq!(
+        run(&["--unset", "logging"], &mut gated_runtime(&home)).code,
+        0
+    );
+    assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), "{}\n");
+
+    // Compiled target triple emitted by build.rs (DES-135).
+    let triple = eastronsdmmonitor::service::auto_update::TARGET_TRIPLE;
+    assert!(!triple.is_empty() && triple != "unknown", "triple={triple}");
+
+    // scripts/build.sh accepts optional target arg / BUILD_TARGET (DES-075).
+    let build_sh = fixture("scripts/build.sh");
+    assert!(build_sh.contains("BUILD_TARGET"));
+    assert!(build_sh.contains("--target \"${TARGET_TRIPLE}\""));
 }

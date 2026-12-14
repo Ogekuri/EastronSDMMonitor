@@ -1,8 +1,8 @@
 //! @file supervisor.rs
 //! @brief Thread supervisor of the service mode: slot registry, `StopToken`, `ServiceBoard`, `EffectiveConfig`, `ServiceContext`, `Service`, `ServiceError`, `StopOutcome`, and `Supervisor`.
 //! @details Structured thread execution (REQ-055): the registry holds
-//!          exactly four slots in the order `http-server`, `rest-api`,
-//!          `data-capture-monitoring`, `alerting` (DES-112); a slot with a
+//!          exactly five slots in the order `http-server`, `rest-api`,
+//!          `data-capture-monitoring`, `alerting`, `auto-update` (DES-112); a slot with a
 //!          runner is started as one named OS thread and stopped in software
 //!          through its `StopToken`, a slot without a runner stays
 //!          `Reserved` (DES-113). `Supervisor::start_all` spawns one thread
@@ -19,7 +19,7 @@
 //!          the REST service. Mutex poison is never entered: a poisoned
 //!          board operation is a no-op and a poisoned snapshot is empty.
 //!          Complexity: O(number of slots) per operation.
-//! @satisfies DES-112 DES-113 DES-114 REQ-055 REQ-056 REQ-060 REQ-061 REQ-066 REQ-067 REQ-131
+//! @satisfies DES-112 DES-113 DES-114 DES-137 REQ-055 REQ-056 REQ-060 REQ-061 REQ-066 REQ-067 REQ-131 REQ-135 REQ-141 REQ-142
 
 use std::fmt;
 use std::path::PathBuf;
@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::eastronsdmmonitor::service::alerting::AlertPhase;
 use crate::eastronsdmmonitor::service::bus::ModbusBus;
 use crate::eastronsdmmonitor::service::history::History;
 use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
@@ -50,15 +51,18 @@ pub enum SlotId {
     DataCaptureMonitoring,
     /// @brief `alerting`: monitors combined power threshold, Pushover notifications, and physical alarm.
     Alerting,
+    /// @brief `auto-update`: checks releases, verifies bundles, applies atomic updates, and triggers restart.
+    AutoUpdate,
 }
 
 impl SlotId {
     /// @brief Every slot in registry order.
-    pub const ALL: [SlotId; 4] = [
+    pub const ALL: [SlotId; 5] = [
         SlotId::HttpServer,
         SlotId::RestApi,
         SlotId::DataCaptureMonitoring,
         SlotId::Alerting,
+        SlotId::AutoUpdate,
     ];
 
     /// @brief Stable identifier string published in the status document.
@@ -70,6 +74,7 @@ impl SlotId {
             SlotId::RestApi => "rest-api",
             SlotId::DataCaptureMonitoring => "data-capture-monitoring",
             SlotId::Alerting => "alerting",
+            SlotId::AutoUpdate => "auto-update",
         }
     }
 
@@ -82,6 +87,7 @@ impl SlotId {
             SlotId::RestApi => "REST API",
             SlotId::DataCaptureMonitoring => "Data capture and monitoring",
             SlotId::Alerting => "Alerting",
+            SlotId::AutoUpdate => "Auto-update",
         }
     }
 
@@ -94,6 +100,7 @@ impl SlotId {
             SlotId::RestApi => "serves /api/status",
             SlotId::DataCaptureMonitoring => "polls configured meters",
             SlotId::Alerting => "monitors power threshold and alarms",
+            SlotId::AutoUpdate => "monitors and applies live releases",
         }
     }
 
@@ -106,6 +113,7 @@ impl SlotId {
             SlotId::RestApi => 1,
             SlotId::DataCaptureMonitoring => 2,
             SlotId::Alerting => 3,
+            SlotId::AutoUpdate => 4,
         }
     }
 }
@@ -203,12 +211,18 @@ pub struct ServiceBoard {
     pub(crate) meters: Mutex<Value>,
     /// @brief Read-only REST projection of the live alerting state and hysteresis progress (REQ-109).
     pub(crate) alerting: Mutex<Value>,
+    /// @brief Read-only REST projection of the live auto-update runner status (REQ-135).
+    pub(crate) auto_update: Mutex<Value>,
     /// @brief Shared in-memory reading history queried by `/api/history` without holding write locks across I/O (DES-133).
     pub history: Arc<RwLock<History>>,
     /// @brief Shared Web Push VAPID keypair, subscription store, and dispatcher (DES-131, DES-132).
     pub web_push: Arc<WebPushManager>,
     /// @brief Latest combined active power in Watts published by capture for alerting (REQ-099).
     total_active_power: Mutex<Option<f64>>,
+    /// @brief Current alerting FSM phase published by alerting for auto-update deferral (DES-137, REQ-141).
+    alert_phase: Mutex<AlertPhase>,
+    /// @brief Flag requesting transparent `exec` re-invocation after clean shutdown outside systemd (REQ-142).
+    exec_restart_requested: AtomicBool,
     /// @brief Current process phase.
     phase: Mutex<ProcessPhase>,
     /// @brief Status record of every slot in registry order.
@@ -240,15 +254,57 @@ impl ServiceBoard {
         Self {
             meters: Mutex::new(Value::Null),
             alerting: Mutex::new(Value::Null),
+            auto_update: Mutex::new(Value::Null),
             history: Arc::new(RwLock::new(History::default())),
             web_push,
             total_active_power: Mutex::new(None),
+            alert_phase: Mutex::new(AlertPhase::Normal),
+            exec_restart_requested: AtomicBool::new(false),
             phase: Mutex::new(ProcessPhase::Starting),
             states: Mutex::new(Self::initial_states()),
             reloads: AtomicU64::new(0),
             soft_restarts: AtomicU64::new(0),
             started_epoch,
         }
+    }
+
+    /// @brief Publish the live alerting phase for auto-update restart deferral (DES-137, REQ-141).
+    /// @details No-op on a poisoned lock. Complexity: O(1).
+    /// @param phase Current `AlertPhase` of the alerting state machine.
+    /// @satisfies DES-137 REQ-141
+    pub fn set_alert_phase(&self, phase: AlertPhase) {
+        if let Ok(mut current) = self.alert_phase.lock() {
+            *current = phase;
+        }
+    }
+
+    /// @brief Read the live alerting phase published by the alerting runner (DES-137, REQ-141).
+    /// @details Defaults to `AlertPhase::Normal` before the first evaluation or on a poisoned lock.
+    ///          Complexity: O(1).
+    /// @return Current `AlertPhase`.
+    /// @satisfies DES-137 REQ-141
+    #[must_use]
+    pub fn alert_phase(&self) -> AlertPhase {
+        self.alert_phase
+            .lock()
+            .map(|phase| *phase)
+            .unwrap_or(AlertPhase::Normal)
+    }
+
+    /// @brief Request transparent `exec` re-invocation after clean shutdown outside systemd (REQ-142).
+    /// @details Complexity: O(1).
+    /// @satisfies REQ-142
+    pub fn request_exec_restart(&self) {
+        self.exec_restart_requested.store(true, Ordering::SeqCst);
+    }
+
+    /// @brief Report whether transparent `exec` re-invocation was requested (REQ-142).
+    /// @details Complexity: O(1).
+    /// @return `true` when the main thread should re-exec the updated binary after clean shutdown.
+    /// @satisfies REQ-142
+    #[must_use]
+    pub fn is_exec_restart_requested(&self) -> bool {
+        self.exec_restart_requested.load(Ordering::SeqCst)
     }
 
     /// @brief Publish the latest combined active power across all configured meters (REQ-099).
@@ -509,13 +565,13 @@ pub struct Supervisor {
     /// @brief Shared per-endpoint TCP-to-RS485 Modbus RTU bus (DES-126, REQ-089).
     bus: Arc<ModbusBus>,
     /// @brief Runner of every slot in registry order; `None` marks a reserved slot.
-    runners: [Option<Arc<dyn Service>>; 4],
+    runners: [Option<Arc<dyn Service>>; 5],
     /// @brief Running thread of every slot in registry order; `None` when not running.
-    handles: [Option<RunningService>; 4],
+    handles: [Option<RunningService>; 5],
 }
 
 impl Supervisor {
-    /// @brief Build a supervisor over the four registry slots.
+    /// @brief Build a supervisor over the five registry slots.
     /// @details Complexity: O(number of slots).
     /// @param board Shared status board.
     /// @param logger Shared syslog logger.
@@ -528,7 +584,7 @@ impl Supervisor {
         logger: Arc<SyslogLogger>,
         configuration: ConfigHandle,
         metrics: Arc<Mutex<SystemSampler>>,
-        runners: [Option<Arc<dyn Service>>; 4],
+        runners: [Option<Arc<dyn Service>>; 5],
     ) -> Self {
         Self::with_bus(
             board,
@@ -540,7 +596,7 @@ impl Supervisor {
         )
     }
 
-    /// @brief Build a supervisor over the four registry slots with an explicit shared `ModbusBus`.
+    /// @brief Build a supervisor over the five registry slots with an explicit shared `ModbusBus`.
     /// @details Complexity: O(number of slots).
     /// @param board Shared status board.
     /// @param logger Shared syslog logger.
@@ -555,7 +611,7 @@ impl Supervisor {
         configuration: ConfigHandle,
         metrics: Arc<Mutex<SystemSampler>>,
         bus: Arc<ModbusBus>,
-        runners: [Option<Arc<dyn Service>>; 4],
+        runners: [Option<Arc<dyn Service>>; 5],
     ) -> Self {
         Self {
             board,
@@ -564,7 +620,7 @@ impl Supervisor {
             metrics,
             bus,
             runners,
-            handles: [None, None, None, None],
+            handles: [None, None, None, None, None],
         }
     }
 
@@ -810,7 +866,7 @@ impl JoinWaiter {
 ///          because every runner thread blocks the lifecycle set (DES-116),
 ///          and it stays pending while the main thread still blocks it.
 #[cfg(unix)]
-fn request_hard_restart() {
+pub(crate) fn request_hard_restart() {
     // SAFETY: `kill` with a positive process identifier sends a signal and has
     // no memory-safety preconditions.
     unsafe {
@@ -822,4 +878,4 @@ fn request_hard_restart() {
 /// @details Non-UNIX fallback without signal delivery; the failure log
 ///          remains the only record.
 #[cfg(not(unix))]
-fn request_hard_restart() {}
+pub(crate) fn request_hard_restart() {}

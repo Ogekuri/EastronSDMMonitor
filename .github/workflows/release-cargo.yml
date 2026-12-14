@@ -35,13 +35,33 @@ jobs:
           fi
 
   # 2. Builds the pre-built distribution artifacts from the repository tree
-  #    at the tagged release commit through `scripts/build.sh`, the only
-  #    build step of the workflow (DES-042, DES-043, DES-083, DES-084),
-  #    verifies that `dist/` holds at least one artifact (DES-085), and
-  #    publishes `dist/` as one GitHub Actions artifact (DES-086). Runs for
+  #    at the tagged release commit across x86_64 glibc, x86_64 musl, and
+  #    aarch64 musl targets through `scripts/build.sh`, the only build step
+  #    of the workflow (DES-042, DES-043, DES-083, DES-084), verifies that
+  #    `dist/` holds at least one artifact (DES-085), and uploads each target
+  #    `dist/` output through `actions/upload-artifact` (DES-086). Runs for
   #    every canonical tag.
   build:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            apt_packages: ""
+            cc_env: ""
+            ar_env: ""
+            linker_env: ""
+          - target: x86_64-unknown-linux-musl
+            apt_packages: "musl-tools"
+            cc_env: "musl-gcc"
+            ar_env: ""
+            linker_env: ""
+          - target: aarch64-unknown-linux-musl
+            apt_packages: "gcc-aarch64-linux-gnu musl-tools"
+            cc_env: "aarch64-linux-gnu-gcc"
+            ar_env: "aarch64-linux-gnu-ar"
+            linker_env: "aarch64-linux-gnu-gcc"
 
     steps:
       - name: Checkout
@@ -49,8 +69,27 @@ jobs:
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross-compilation tools
+        env:
+          APT_PACKAGES: ${{ matrix.apt_packages }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APT_PACKAGES}" ]; then
+            sudo apt-get update
+            # shellcheck disable=SC2086
+            sudo apt-get install -y ${APT_PACKAGES}
+          fi
 
       - name: Build the pre-built distribution artifacts
+        env:
+          BUILD_TARGET: ${{ matrix.target }}
+          CC_x86_64_unknown_linux_musl: ${{ matrix.target == 'x86_64-unknown-linux-musl' && matrix.cc_env || '' }}
+          CC_aarch64_unknown_linux_musl: ${{ matrix.target == 'aarch64-unknown-linux-musl' && matrix.cc_env || '' }}
+          AR_aarch64_unknown_linux_musl: ${{ matrix.target == 'aarch64-unknown-linux-musl' && matrix.ar_env || '' }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.target == 'aarch64-unknown-linux-musl' && matrix.linker_env || '' }}
         run: bash scripts/build.sh
 
       - name: Verify the distribution artifacts
@@ -65,14 +104,14 @@ jobs:
       - name: Upload the distribution artifacts
         uses: actions/upload-artifact@v5
         with:
-          name: dist
+          name: dist-${{ matrix.target }}
           path: dist/
           if-no-files-found: error
 
-  # 3. Restores the `dist` artifact built by the `build` job (DES-087),
-  #    creates the GitHub release, and attaches every `dist/` file as a
-  #    release asset for the direct GitHub distribution (DES-088). Runs for
-  #    every canonical tag.
+  # 3. Restores all target artifacts built by the `build` matrix (DES-087),
+  #    regenerates a unified sorted `dist/SHA256SUMS`, creates the GitHub
+  #    release, and attaches every `dist/` file as a release asset for the
+  #    direct GitHub distribution (DES-088). Runs for every canonical tag.
   release:
     needs: build
     runs-on: ubuntu-24.04
@@ -86,8 +125,19 @@ jobs:
       - name: Download the distribution artifacts
         uses: actions/download-artifact@v6
         with:
-          name: dist
+          pattern: dist-*
           path: dist
+          merge-multiple: true
+
+      - name: Regenerate unified SHA256SUMS
+        run: |
+          set -euo pipefail
+          : > dist/SHA256SUMS
+          while IFS= read -r -d '' dist_name; do
+            (cd dist && sha256sum -- "${dist_name}") >> dist/SHA256SUMS
+          done < <(
+            find dist -maxdepth 1 -type f ! -name 'SHA256SUMS' -printf '%f\0' | LC_ALL=C sort -z
+          )
 
       - name: Build Changelog
         id: build_changelog

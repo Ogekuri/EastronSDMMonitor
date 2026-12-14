@@ -15,7 +15,7 @@
  *          `prefers-color-scheme` with reactive live updates and renders a conditional
  *          dark-theme fallback toggle (enabled by default) only when automatic detection is
  *          unavailable (REQ-128, REQ-129). Complexity: O(buckets x devices) per chart render.
- * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129
+ * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133
  */
 
 const STATUS_URL = "./api/status";
@@ -216,6 +216,7 @@ const appState = {
   lastThresholdWatts: DEFAULT_THRESHOLD_WATTS,
   lastAlertState: null,
   lastAlerting: null,
+  latestMeters: {},
   activeTab: "dashboard",
   swRegistration: null,
   pushSubscription: null,
@@ -225,7 +226,7 @@ const appState = {
     live: true,
     from: Math.floor(Date.now() / 1000) - 86400,
     to: Math.floor(Date.now() / 1000),
-    metric: "energy",
+    metric: "power",
     scale: "linear",
     bucket: "auto",
     hiddenDevices: new Set(),
@@ -1012,11 +1013,27 @@ function formatAxisTime(epoch, spanSeconds) {
 }
 
 /**
- * @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-125, REQ-126).
+ * @brief Resolve the display name for a meter device, preferring its configured label over raw ID (REQ-096, REQ-132).
+ * @details Returns the trimmed `dev.label` when present and non-empty; otherwise falls back to `dev.id`.
+ *          Complexity: O(1). Side effects: none.
+ * @param {object|null|undefined} dev Device object carrying `id` and optional `label`.
+ * @return {string} Human-readable device display name.
+ * @satisfies REQ-096 REQ-132
+ */
+function deviceDisplayName(dev) {
+  if (!dev) {
+    return "";
+  }
+  const label = typeof dev.label === "string" ? dev.label.trim() : "";
+  return label.length > 0 ? label : String(dev.id || "");
+}
+
+/**
+ * @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-125, REQ-126, REQ-132, REQ-133).
  * @param {object|null} historyData JSON payload returned by `GET /api/history`.
- * @param {object} options `{ metric, scale, hiddenDevices, thresholdWatts }`.
+ * @param {object} options `{ metric, scale, hiddenDevices, thresholdWatts, live, liveDevicePower, deviceLabels }`.
  * @return {object} Pure chart layout model for SVG rendering and unit testing.
- * @satisfies REQ-125 REQ-126
+ * @satisfies REQ-125 REQ-126 REQ-132 REQ-133
  */
 function computeChartModel(historyData, options) {
   const opts = options || {};
@@ -1027,6 +1044,13 @@ function computeChartModel(historyData, options) {
       ? opts.hiddenDevices
       : new Set();
   const thresholdWatts = Number(opts.thresholdWatts) || DEFAULT_THRESHOLD_WATTS;
+  const isLive = Boolean(opts.live);
+  const liveDevicePower = opts.liveDevicePower && typeof opts.liveDevicePower === "object"
+    ? opts.liveDevicePower
+    : {};
+  const deviceLabels = opts.deviceLabels && typeof opts.deviceLabels === "object"
+    ? opts.deviceLabels
+    : {};
 
   const width = 920;
   const height = 286;
@@ -1041,13 +1065,51 @@ function computeChartModel(historyData, options) {
   const rawBuckets = historyData && Array.isArray(historyData.buckets) ? historyData.buckets : [];
 
   const seriesPalette = getThemePalette(opts.theme).series;
-  const devices = rawDevices.map((dev, index) => ({
-    id: dev.id,
-    color: seriesPalette[index % seriesPalette.length],
-    hidden: hidden.has(dev.id),
-    totalEnergyWh: Number(dev.total_energy_wh) || 0,
-  }));
+  const devices = rawDevices.map((dev, index) => {
+    const rawLabel = typeof dev.label === "string" && dev.label.trim()
+      ? dev.label.trim()
+      : (typeof deviceLabels[dev.id] === "string" && deviceLabels[dev.id].trim()
+        ? deviceLabels[dev.id].trim()
+        : null);
+    let latestBucketEnergyWh = null;
+    let latestBucketPowerW = null;
+    let windowEnergyWh = 0;
+    for (const bucket of rawBuckets) {
+      const stats = bucket && bucket.by_device ? bucket.by_device[dev.id] : null;
+      if (!stats) {
+        continue;
+      }
+      const bucketEnergy = Math.max(0, Number(stats.energy_wh) || 0);
+      const bucketPower = Math.max(0, Number(stats.avg_power_w) || 0);
+      const samples = Number(stats.samples) || 0;
+      windowEnergyWh += bucketEnergy;
+      if (samples > 0 || bucketEnergy > 0 || bucketPower > 0) {
+        latestBucketEnergyWh = bucketEnergy;
+        latestBucketPowerW = bucketPower;
+      }
+    }
+    const livePowerRaw = liveDevicePower[dev.id];
+    const hasLivePower = isLive && livePowerRaw != null && Number.isFinite(Number(livePowerRaw));
+    const latestPowerW = hasLivePower ? Number(livePowerRaw) : latestBucketPowerW;
+
+    return {
+      id: dev.id,
+      label: rawLabel,
+      displayName: rawLabel || dev.id,
+      color: seriesPalette[index % seriesPalette.length],
+      hidden: hidden.has(dev.id),
+      totalEnergyWh: Number(dev.total_energy_wh) || 0,
+      windowEnergyWh,
+      latestPowerW,
+      latestEnergyWh: latestBucketEnergyWh,
+    };
+  });
   const visibleDevices = devices.filter((dev) => !dev.hidden);
+  const visibleDeviceTotals = visibleDevices.map((dev) => ({
+    id: dev.id,
+    displayName: dev.displayName,
+    energyWh: dev.windowEnergyWh,
+  }));
 
   let maxTotal = 0;
   let visibleEnergyTotal = 0;
@@ -1063,6 +1125,7 @@ function computeChartModel(historyData, options) {
       if (val > 0) {
         segments.push({
           deviceId: dev.id,
+          displayName: dev.displayName,
           color: dev.color,
           value: val,
           energyWh: Number(stats.energy_wh) || 0,
@@ -1182,6 +1245,7 @@ function computeChartModel(historyData, options) {
     to,
     bucketSeconds: historyData ? Number(historyData.bucket_seconds) || 60 : 60,
     visibleEnergyTotal,
+    visibleDeviceTotals,
     devices,
     bars: renderedBars,
     yTicks,
@@ -1239,7 +1303,7 @@ function renderHistoryDetail(bar, model) {
   const totalText = model.metric === "power" ? formatPower(bar.total) : formatEnergy(bar.total);
   const parts = bar.segments.map((seg) => {
     const valText = model.metric === "power" ? formatPower(seg.avgPowerW) : formatEnergy(seg.energyWh);
-    return `${seg.deviceId}: ${valText}`;
+    return `${seg.displayName || seg.deviceId}: ${valText}`;
   });
   const textSpan = document.createElement("span");
   textSpan.textContent = `${startLabel} – ${endLabel} · Total ${totalText}${parts.length ? ` (${parts.join(" | ")})` : " (no samples)"}`;
@@ -1261,8 +1325,9 @@ function renderHistoryDetail(bar, model) {
 }
 
 /**
- * @brief Render the interactive clickable per-meter legend below the chart (REQ-126).
+ * @brief Render the interactive clickable per-meter legend below the chart with latest readings (REQ-126, REQ-132).
  * @param {object} model Chart model produced by `computeChartModel`.
+ * @satisfies REQ-126 REQ-132
  */
 function renderHistoryLegend(model) {
   if (!elements.historyLegend) {
@@ -1284,8 +1349,11 @@ function renderHistoryLegend(model) {
     if (swatch.style) {
       swatch.style.backgroundColor = dev.color;
     }
+    const readingText = model.metric === "power"
+      ? formatPower(dev.latestPowerW)
+      : formatEnergy(dev.latestEnergyWh);
     const label = document.createElement("span");
-    label.textContent = `${dev.id} (${formatEnergy(dev.totalEnergyWh)})`;
+    label.textContent = `${dev.displayName} (${readingText})`;
     btn.append(swatch, label);
     if (typeof btn.addEventListener === "function") {
       btn.addEventListener("click", () => {
@@ -1322,12 +1390,23 @@ function renderHistoryChart() {
     return null;
   }
 
+  const liveDevicePower = {};
+  const deviceLabels = {};
+  for (const [id, info] of Object.entries(appState.latestMeters || {})) {
+    if (info) {
+      liveDevicePower[id] = info.activePowerW;
+      deviceLabels[id] = info.label;
+    }
+  }
   const model = computeChartModel(data, {
     metric: appState.history.metric,
     scale: appState.history.scale,
     hiddenDevices: appState.history.hiddenDevices,
     thresholdWatts: appState.lastThresholdWatts,
     theme: appState.theme,
+    live: appState.history.live,
+    liveDevicePower,
+    deviceLabels,
   });
   const cPalette = getThemePalette().chart;
 
@@ -1335,8 +1414,19 @@ function renderHistoryChart() {
     const bucketLabel = formatBucketDuration(model.bucketSeconds);
     const scaleLabel = model.scale === "log" ? "Log" : "Linear";
     const metricLabel = model.metric === "power" ? "Power" : "Energy";
-    elements.historySummary.textContent =
-      `Total ${formatEnergy(model.visibleEnergyTotal)} · ${model.bars.length} buckets (${bucketLabel}) · ${metricLabel} / ${scaleLabel}`;
+    if (model.metric === "energy") {
+      const breakdown = model.visibleDeviceTotals
+        .map((entry) => `${entry.displayName}: ${formatEnergy(entry.energyWh)}`)
+        .join(" · ");
+      const totalSegment = breakdown
+        ? `Total ${formatEnergy(model.visibleEnergyTotal)} (${breakdown})`
+        : `Total ${formatEnergy(model.visibleEnergyTotal)}`;
+      elements.historySummary.textContent =
+        `${totalSegment} · ${model.bars.length} buckets (${bucketLabel}) · ${metricLabel} / ${scaleLabel}`;
+    } else {
+      elements.historySummary.textContent =
+        `Total ${formatEnergy(model.visibleEnergyTotal)} · ${model.bars.length} buckets (${bucketLabel}) · ${metricLabel} / ${scaleLabel}`;
+    }
   }
 
   const svg = createSvgEl("svg", {
@@ -2042,10 +2132,28 @@ function renderApplication(application) {
 
 /**
  * @brief Render only cached measurements; null is unavailable and zero is a reading (REQ-096, REQ-097).
+ * @details Displays configured meter label as card title with raw device ID as subtitle,
+ *          falling back to device ID when unlabeled, and updates `appState.latestMeters`
+ *          for live chart legend values.
  * @param {object|null} view REST snapshot containing devices, totals and unit labels.
- * @satisfies REQ-096 REQ-097
+ * @satisfies REQ-096 REQ-097 REQ-132
  */
 function renderMeters(view) {
+  const nextLatest = {};
+  if (view && Array.isArray(view.devices)) {
+    for (const dev of view.devices) {
+      const rawPower = dev && dev.values ? dev.values["Active power"] : null;
+      const activePowerW = rawPower != null && Number.isFinite(Number(rawPower))
+        ? Number(rawPower)
+        : null;
+      const label = typeof dev.label === "string" && dev.label.trim()
+        ? dev.label.trim()
+        : null;
+      nextLatest[dev.id] = { label, activePowerW };
+    }
+  }
+  appState.latestMeters = nextLatest;
+
   const panel = document.getElementById("meters");
   if (!panel) {
     return;
@@ -2058,8 +2166,18 @@ function renderMeters(view) {
   panel.replaceChildren(...groups.map((group) => {
     const section = document.createElement("article");
     const title = document.createElement("h3");
-    title.textContent = group.id;
-    section.appendChild(title);
+    const label = typeof group.label === "string" ? group.label.trim() : "";
+    if (label.length > 0) {
+      title.textContent = label;
+      section.appendChild(title);
+      const subtitle = document.createElement("div");
+      subtitle.className = "meter-subtitle";
+      subtitle.textContent = group.id;
+      section.appendChild(subtitle);
+    } else {
+      title.textContent = group.id;
+      section.appendChild(title);
+    }
     if ("epoch" in group) {
       const status = document.createElement("p");
       status.textContent = [group.epoch == null ? "Waiting for first sample" :
@@ -2362,6 +2480,8 @@ async function poll() {
       (!appState.history.lastFetchedAt || Date.now() - appState.history.lastFetchedAt >= HISTORY_REFRESH_MS)
     ) {
       fetchHistory();
+    } else if (appState.history.data && appState.history.live && appState.history.metric === "power") {
+      renderHistoryChart();
     }
   } catch (error) {
     setConnection(`offline: ${error.message}`, false);
@@ -2581,6 +2701,7 @@ window.EastronSDMMonitor = {
   computeGaugeModel,
   computeChartModel,
   computeZoomWindow,
+  deviceDisplayName,
   urlBase64ToUint8Array,
   renderPowerGauge,
   renderHistoryChart,

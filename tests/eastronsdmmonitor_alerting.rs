@@ -788,7 +788,7 @@ fn test_alerting_runner_drives_shared_bus_alarm_pushover_and_deactivates_on_stop
         Arc::clone(&logger),
         Arc::clone(&configuration),
         metrics,
-        [None, None, Some(Arc::new(Capture)), Some(alerting_runner)],
+        [None, None, Some(Arc::new(Capture)), Some(alerting_runner), None],
     );
     supervisor.start_all();
 
@@ -905,7 +905,7 @@ fn test_alerting_runner_survives_pushover_delivery_error() {
         logger,
         configuration,
         metrics,
-        [None, None, Some(Arc::new(Capture)), Some(alerting_runner)],
+        [None, None, Some(Arc::new(Capture)), Some(alerting_runner), None],
     );
     supervisor.start_all();
     wait_until(Duration::from_secs(8), || !mock_pushover.messages().is_empty());
@@ -956,7 +956,7 @@ fn test_capture_runner_hot_reloads_data_dir() {
         logger,
         Arc::clone(&configuration),
         metrics,
-        [None, None, Some(Arc::new(Capture)), None],
+        [None, None, Some(Arc::new(Capture)), None, None],
     );
     supervisor.start_all();
 
@@ -1246,7 +1246,7 @@ fn test_alerting_dispatches_web_push_without_pushover() {
         logger,
         configuration,
         metrics,
-        [None, None, None, Some(Arc::new(Alerting::new()))],
+        [None, None, None, Some(Arc::new(Alerting::new())), None],
     );
     supervisor.start_all();
     wait_until(Duration::from_secs(6), || !wp_sender.requests().is_empty());

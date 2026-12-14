@@ -885,9 +885,18 @@ fn assert_status_document_shape(status: &Value, pid: u32, http_state: &str) {
         .collect();
     assert_eq!(
         ids,
-        ["http-server", "rest-api", "data-capture-monitoring", "alerting"]
+        [
+            "http-server",
+            "rest-api",
+            "data-capture-monitoring",
+            "alerting",
+            "auto-update"
+        ]
     );
-    assert_eq!(states, [http_state, http_state, http_state, http_state]);
+    assert_eq!(
+        states,
+        [http_state, http_state, http_state, http_state, http_state]
+    );
     for thread in threads {
         for member in ["id", "name", "state", "since", "requests", "detail"] {
             assert!(thread.get(member).is_some(), "thread.{member} absent");
@@ -961,7 +970,13 @@ fn test_service_constants_match_srs_literals() {
     let ids: Vec<&str> = SlotId::ALL.iter().map(|slot| slot.id()).collect();
     assert_eq!(
         ids,
-        ["http-server", "rest-api", "data-capture-monitoring", "alerting"]
+        [
+            "http-server",
+            "rest-api",
+            "data-capture-monitoring",
+            "alerting",
+            "auto-update"
+        ]
     );
     assert_eq!(HTTP_LISTEN_ENDPOINT, HTTP_ENDPOINT);
     assert_eq!(REST_LISTEN_ENDPOINT, REST_ENDPOINT);
@@ -1264,7 +1279,7 @@ fn test_service_sigterm_with_stalled_connections_exits_zero_within_grace() {
     let status = service.wait_ready();
     assert_eq!(
         status["threads"].as_array().expect("threads").len(),
-        4
+        5
     );
     let release = Arc::new(AtomicBool::new(false));
     let rest_stall = drip(
@@ -1735,7 +1750,7 @@ fn test_supervisor_joins_runner_thread_even_past_the_grace() {
         logger,
         configuration,
         metrics,
-        [Some(Arc::new(SlowRunner(delay))), None, None, None],
+        [Some(Arc::new(SlowRunner(delay))), None, None, None, None],
     );
     supervisor.start_all();
     let deadline = Instant::now() + READY_TIMEOUT;

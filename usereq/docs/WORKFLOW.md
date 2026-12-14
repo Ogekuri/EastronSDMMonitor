@@ -12,7 +12,8 @@ numbers. Process IDs are stable.
 | `THR:PROC:main#http-server` | thread | `PROC:main` | `http-server` registry slot: reverse-proxy-ready HTTP server distributing the embedded multi-device PWA assets and delegating same-origin `/api/*` routes via `RestHandler` on configured `http:host`/`http:port` (default `127.0.0.1:18080`) until its stop token is set | thread body spawned by `Supervisor::start`, calling `supervise_runner` then `WebApp::run` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/web_app.rs`, `src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/service/http.rs`, `src/eastronsdmmonitor/config.rs` |
 | `THR:PROC:main#rest-api` | thread | `PROC:main` | `rest-api` registry slot: standalone CORS-enabled REST service serving `/api/status`, `/api/history`, and `/api/push/*` on configured `rest:host`/`rest:port` (default `127.0.0.1:18081`) and refreshing `/proc` metrics every second until its stop token is set | thread body spawned by `Supervisor::start`, calling `supervise_runner` then `RestApi::run` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/service/http.rs`, `src/eastronsdmmonitor/service/history.rs`, `src/eastronsdmmonitor/service/web_push.rs`, `src/eastronsdmmonitor/service/system_metrics.rs`, `src/eastronsdmmonitor/config.rs` |
 | `THR:PROC:main#data-capture-monitoring` | thread | `PROC:main` | `data-capture-monitoring` registry slot: polls configured meters over shared per-endpoint TCP sessions (`ModbusBus`, Modbus RTU FC04), updates shared `Arc<RwLock<History>>` with lock-free periodic checkpoints in configurable `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`), and publishes the latest sample view and combined active power on the shared board until its stop token is set | thread body spawned by `Supervisor::start`, calling `supervise_runner` then `Capture::run` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/capture.rs`, `src/eastronsdmmonitor/service/bus.rs`, `src/eastronsdmmonitor/service/meter.rs`, `src/eastronsdmmonitor/service/history.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/version_check.rs` |
-| `THR:PROC:main#alerting` | thread | `PROC:main` | `alerting` registry slot: evaluates combined active power against the configured threshold with symmetric four-state hysteresis (`normal`, `arming`, `armed`, `disarming`), dispatches Pushover and RFC 8291/8292 Web Push notifications on arm/disarm, drives the physical RS-485 alarm coil (`0x05`) over the shared `ModbusBus`, and publishes live alerting state with redacted Web Push telemetry on the shared board until its stop token is set | thread body spawned by `Supervisor::start`, calling `supervise_runner` then `Alerting::run` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/alerting.rs`, `src/eastronsdmmonitor/service/bus.rs`, `src/eastronsdmmonitor/service/meter.rs`, `src/eastronsdmmonitor/service/pushover.rs`, `src/eastronsdmmonitor/service/web_push.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/version_check.rs` |
+| `THR:PROC:main#alerting` | thread | `PROC:main` | `alerting` registry slot: evaluates combined active power against the configured threshold with symmetric four-state hysteresis (`normal`, `arming`, `armed`, `disarming`), publishes `AlertPhase` on `ServiceBoard`, dispatches Pushover and RFC 8291/8292 Web Push notifications on arm/disarm, drives the physical RS-485 alarm coil (`0x05`) over the shared `ModbusBus`, and publishes live alerting state with redacted Web Push telemetry on the shared board until its stop token is set | thread body spawned by `Supervisor::start`, calling `supervise_runner` then `Alerting::run` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/alerting.rs`, `src/eastronsdmmonitor/service/bus.rs`, `src/eastronsdmmonitor/service/meter.rs`, `src/eastronsdmmonitor/service/pushover.rs`, `src/eastronsdmmonitor/service/web_push.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/version_check.rs` |
+| `THR:PROC:main#auto-update` | thread | `PROC:main` | `auto-update` registry slot: checks crates.io periodically when `auto_update:enabled` is `yes`, verifies executable directory write permissions, downloads allowlisted HTTPS GitHub Release `SHA256SUMS` and `EASTRON_TARGET_TRIPLE` tarball, verifies SHA-256, extracts in pure safe Rust (`flate2` + `tar`), runs `--help`/`--print` smoke-tests, defers while `AlertPhase != Normal`, atomically installs `eastronsdmmonitor` and writable sibling `sdm`, persists `pending_update.json`, triggers systemd hard restart or non-systemd safe `exec` restart, and dispatches post-restart Pushover confirmation | thread body spawned by `Supervisor::start`, calling `supervise_runner` then `AutoUpdate::run` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/auto_update.rs`, `src/eastronsdmmonitor/service/pushover.rs`, `src/eastronsdmmonitor/service/alerting.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/version_check.rs` |
 | `THR:PROC:main#connection` | thread | `PROC:main` (spawned by the `http-server` or `rest-api` runner thread) | Detached thread serving one accepted HTTP connection of either server: reads the bounded request head and optional bounded POST body up to 16 KiB under a total deadline, routes `GET`/`HEAD`/`POST`/`DELETE`/`OPTIONS`, writes the response with per-route cache headers, and shuts down cleanly | closure spawned by `http::serve`, running `handle_connection` | `src/eastronsdmmonitor/service/http.rs`, `src/eastronsdmmonitor/service/web_app.rs`, `src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/service/history.rs`, `src/eastronsdmmonitor/service/web_push.rs` |
 | `THR:PROC:main#join-waiter` | thread | `PROC:main` | Transient waiter spawned at every stop to join one runner thread and signal its completion to the supervisor (within, or after, the grace period) | closure spawned by `JoinWaiter::start` | `src/eastronsdmmonitor/service/supervisor.rs` |
 | `PROC:cargo-manage` | process | `PROC:main` | Transient external `cargo` child process executing the crates.io upgrade, the develop upgrade, or the uninstall (Linux only) | cargo CLI argv from `UPGRADE_COMMAND`, `UPGRADE_FORCE_COMMAND`, `UPGRADE_DEVELOP_COMMAND`, `UPGRADE_DEVELOP_FORCE_COMMAND`, or `UNINSTALL_COMMAND` | `src/eastronsdmmonitor/management.rs`, `src/eastronsdmmonitor/core.rs` |
@@ -21,12 +22,12 @@ numbers. Process IDs are stable.
 
 Threads: `PROC:main` — CLI mode spawns no thread; `service` mode spawns
 `THR:PROC:main#http-server`, `THR:PROC:main#rest-api`,
-`THR:PROC:main#data-capture-monitoring`, and `THR:PROC:main#alerting` through
-`Supervisor::start_all` (and re-spawns changed listener slots on `SIGHUP` through
-`Supervisor::start_slots`), the transient `THR:PROC:main#join-waiter` threads
-through `JoinWaiter::start` at every stop, and the detached
-`THR:PROC:main#connection` threads through `http::serve` for every accepted
-HTTP connection.
+`THR:PROC:main#data-capture-monitoring`, `THR:PROC:main#alerting`, and
+`THR:PROC:main#auto-update` through `Supervisor::start_all` (and re-spawns
+changed listener slots on `SIGHUP` through `Supervisor::start_slots`), the
+transient `THR:PROC:main#join-waiter` threads through `JoinWaiter::start`
+at every stop, and the detached `THR:PROC:main#connection` threads through
+`http::serve` for every accepted HTTP connection.
 `PROC:cargo-manage` — external toolchain process, no threads declared under
 `src/`. `PROC:systemctl-install` and `PROC:systemctl-uninstall` — Bash
 scripts with no `src/` code and no threads.
@@ -484,7 +485,7 @@ scripts with no `src/` code and no threads.
         - `Response::method_not_allowed_with(allow)` and `Response::not_found()` [`src/eastronsdmmonitor/service/http.rs`]
       - `RestHandler::handle(request)` on both the REST service and `/api/*` web proxy: routes `/api/status`, `/api/history`, `/api/push/vapid-public-key`, `/api/push/subscribe`, `/api/push/unsubscribe`, and `/api/push/test` with per-route `405` `Allow` headers [`src/eastronsdmmonitor/service/rest_api.rs`]
         - `RestHandler::status_document()`: `application`, `threads`, `time`, `system` [`src/eastronsdmmonitor/service/rest_api.rs`]
-          - `RestHandler::application_document()`: name, version, pid, phase, start, uptime, counters, secret-redacted effective configuration, cached meter view (`ServiceBoard::meters`), and live alerting snapshot including redacted `web_push` telemetry (`WebPushManager::status_json`) [`src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/web_push.rs`]
+          - `RestHandler::application_document()`: name, version, pid, phase, start, uptime, counters, secret-redacted effective configuration, cached meter view with optional labels (`ServiceBoard::meters`), live alerting snapshot including redacted `web_push` telemetry (`WebPushManager::status_json`), and live `auto_update` status (`ServiceBoard::auto_update`) [`src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/web_push.rs`]
             - `config::redact_sensitive_config(schema)`: masks non-empty Pushover credentials before REST exposure [`src/eastronsdmmonitor/config.rs`]
             - `ServiceBoard::phase()` [`src/eastronsdmmonitor/service/supervisor.rs`]
             - `version_check::now_epoch()` [`src/eastronsdmmonitor/version_check.rs`]
@@ -505,8 +506,9 @@ scripts with no `src/` code and no threads.
             - `SystemSampler::last_error()` [`src/eastronsdmmonitor/service/system_metrics.rs`]
             - `version_check::human_timestamp(epoch)` [`src/eastronsdmmonitor/version_check.rs`]
               - `version_check::civil_from_days(days)` [`src/eastronsdmmonitor/version_check.rs`]
-        - `RestHandler::handle_history(request)`: validates `from`/`to`/`bucket` query params and queries shared `ServiceBoard::history` under a read lock [`src/eastronsdmmonitor/service/rest_api.rs`]
-          - `History::query_consumption(from, to, bucket, devices)`: selects clean bucket size clamped to `MAX_HISTORY_BUCKETS`, aggregates per-meter energy counter deltas with active-power integration fallback [`src/eastronsdmmonitor/service/history.rs`]
+        - `RestHandler::handle_history(request)`: validates `from`/`to`/`bucket` query params and queries shared `ServiceBoard::history` under a read lock with configured meter labels [`src/eastronsdmmonitor/service/rest_api.rs`]
+          - `RestHandler::configured_meters()`: decodes `capture:devices` with optional labels via `config::parse_meters_with_labels` [`src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/config.rs`]
+          - `History::query_consumption_with_labels(from, to, bucket, meters)`: selects clean bucket size clamped to `MAX_HISTORY_BUCKETS`, propagates per-meter labels, and aggregates energy counter deltas with active-power integration fallback [`src/eastronsdmmonitor/service/history.rs`]
             - `History::available_range()` and `History::select_bucket_seconds(from, to, requested)` [`src/eastronsdmmonitor/service/history.rs`]
         - `RestHandler::handle_push_subscribe(request)` / `handle_push_unsubscribe(request)` / `handle_push_test(request)` [`src/eastronsdmmonitor/service/rest_api.rs`]
           - `WebPushManager::subscribe(...)` / `unsubscribe(...)` / `send_test(...)`: validates HTTPS subscriptions, atomically persists `webpush.json` (`0600`), signs RFC 8292 ES256 VAPID JWT, encrypts RFC 8291 `aes128gcm` body, prunes `404`/`410` [`src/eastronsdmmonitor/service/web_push.rs`]
@@ -548,7 +550,7 @@ scripts with no `src/` code and no threads.
       - external boundaries: `$HOME` lookup, history directory I/O, thread sleep between ticks
       - `resolve_home_dir()`: `$HOME` lookup with account-home fallback [`src/eastronsdmmonitor/service/capture.rs`]
       - `Settings::load(context, home)`: decode capture settings and alarm endpoint under the `RwLock` handle [`src/eastronsdmmonitor/service/capture.rs`]
-        - `config::parse_meters(text)`: ordered endpoint and unit pairs [`src/eastronsdmmonitor/config.rs`]
+        - `config::parse_meters_with_labels(text)`: ordered endpoint, unit, and optional label entries [`src/eastronsdmmonitor/config.rs`]
         - `config::validate_data_dir(text)` and `config::resolve_data_dir(home, raw)` [`src/eastronsdmmonitor/config.rs`]
         - `config::parse_device(text)`: alarm gateway endpoint retained on the shared bus [`src/eastronsdmmonitor/config.rs`]
       - `History::load(dir, stop)`: restore committed day shards [`src/eastronsdmmonitor/service/history.rs`]
@@ -600,7 +602,7 @@ scripts with no `src/` code and no threads.
       - `AlertSettings::load(context)`: decode `alerting` configuration under `RwLock` [`src/eastronsdmmonitor/service/alerting.rs`]
         - `config::parse_device(raw)` [`src/eastronsdmmonitor/config.rs`]
       - `AlertStateMachine::new()`: initialize FSM in `Normal` [`src/eastronsdmmonitor/service/alerting.rs`]
-      - `publish(context, settings, fsm, telemetry, now_epoch)`: write `ServiceBoard::alerting` JSON snapshot [`src/eastronsdmmonitor/service/alerting.rs`]
+      - `publish(context, settings, fsm, telemetry, now_epoch)`: write `ServiceBoard::alerting` JSON snapshot and update `ServiceBoard::set_alert_phase(fsm.phase())` [`src/eastronsdmmonitor/service/alerting.rs`, `src/eastronsdmmonitor/service/supervisor.rs`]
         - `AlertStateMachine::hysteresis_elapsed(now_epoch)`, `AlertStateMachine::hysteresis_remaining(total, now_epoch)`, `AlertStateMachine::armed_duration(now_epoch)` [`src/eastronsdmmonitor/service/alerting.rs`]
         - `version_check::human_timestamp(epoch)` [`src/eastronsdmmonitor/version_check.rs`]
       - loop, every tick:
@@ -628,6 +630,58 @@ scripts with no `src/` code and no threads.
 - External Boundaries: shared `ModbusBus` TCP session to the RS-485 alarm gateway,
   blocking HTTPS POST to `https://api.pushover.net/1/messages.json` (`ureq`),
   wall clock, syslog, shared board and configuration locks.
+
+### THR:PROC:main#auto-update
+
+- Entrypoint(s): thread body spawned by `Supervisor::start` for the
+  `auto-update` slot (`src/eastronsdmmonitor/service/supervisor.rs`), named
+  `eastronsdmmonitor/auto-update`, running `supervise_runner` with the
+  `AutoUpdate` runner.
+- Lifecycle/trigger: starts at every `Supervisor::start_all` (service start
+  and `SIGUSR1` soft restart); waits for `ProcessPhase::Running`, reads and
+  removes any `$HOME/.cache/eastronsdmmonitor/pending_update.json` marker and
+  sends a post-restart Pushover confirmation when configured (REQ-143); then
+  loops every 200 ms observing `context.stop` (DES-114) and hot-reloading
+  `auto_update` settings on `SIGHUP` (REQ-134). When enabled, checks crates.io
+  every `check-seconds` (default 300 s), defers while `ServiceBoard::alert_phase()`
+  is not `Normal` (DES-137, REQ-141), verifies executable directory write
+  permissions before downloading (REQ-137), downloads `SHA256SUMS` and the
+  `EASTRON_TARGET_TRIPLE` release tarball over allowlisted HTTPS (REQ-136),
+  verifies SHA-256 via `ring` and extracts executables in pure safe Rust using
+  `flate2` and `tar` (DES-136, REQ-138), runs `--help` and `--print`
+  smoke-tests (REQ-139), atomically replaces `current_exe()` and any writable
+  sibling `sdm`, writes `pending_update.json` atomically, and triggers either
+  systemd hard restart (`INVOCATION_ID` present) or safe `CommandExt::exec`
+  re-invocation on the main thread after clean shutdown (REQ-142).
+- Internal Call-Trace Tree (internal functions only, call order):
+  - `supervise_runner(runner, context)`: thread body [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - `ServiceBoard::set_state(slot, Running, "")` [`src/eastronsdmmonitor/service/supervisor.rs`]
+    - `AutoUpdate::run(context)`: post-restart marker verification and periodic live self-update loop [`src/eastronsdmmonitor/service/auto_update.rs`]
+      - `AutoUpdateSettings::load(context)`: decode `auto_update` and Pushover credentials under `RwLock` [`src/eastronsdmmonitor/service/auto_update.rs`]
+      - `AutoUpdate::handle_post_restart_marker(context, settings, home, telemetry)`: verify/remove `pending_update.json` and send post-restart Pushover [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `pending_update_path(home)` and `take_pending_update_marker(path)` [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `HttpPushoverSender::send(message)` [`src/eastronsdmmonitor/service/pushover.rs`]
+      - `AutoUpdate::perform_update_cycle(context, settings, home, restart_mode, telemetry)`: discovery, permission check, download, SHA-256 check, safe extraction, smoke-test, atomic install, marker write, and restart trigger [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `HttpUpdateTransport::fetch_text(url, max_bytes, timeout)` / `fetch_bytes(...)`: allowlisted HTTPS GET with manual redirect validation [`src/eastronsdmmonitor/service/auto_update.rs`]
+          - `validate_https_url(url)` [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `version_check::extract_crates_version(body)` and `version_check::parse_version(text)` [`src/eastronsdmmonitor/version_check.rs`]
+        - `ServiceBoard::alert_phase()`: defer restart when not `AlertPhase::Normal` [`src/eastronsdmmonitor/service/supervisor.rs`]
+        - `check_dir_writable(exe_dir)`: pre-download write probe [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `release_asset_urls(version, triple)`, `parse_sha256sums(text, name)`, `verify_sha256(bytes, hex)` [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `extract_bundle_binaries(bytes, bundle, dest_dir)`: pure-Rust `flate2` + `tar` extraction (`0755` + `fsync`) [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `smoke_test_binary(staged, expected_version, real_home)`: offline `--help` + real-config `--print` probes [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `install_staged_binaries(staged, current_exe, logger)`: atomic `rename(2)` of main binary and writable sibling `sdm` [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `write_pending_update_marker(path, marker)`: atomic marker persistence [`src/eastronsdmmonitor/service/auto_update.rs`]
+        - `production_restart(board, mode)`: sets `ServiceBoard::request_exec_restart()` when outside systemd and calls `request_hard_restart()` (`SIGUSR2`) [`src/eastronsdmmonitor/service/auto_update.rs`, `src/eastronsdmmonitor/service/supervisor.rs`]
+      - `publish_telemetry(board, settings, telemetry, version, triple, mode)`: update `ServiceBoard::auto_update` [`src/eastronsdmmonitor/service/auto_update.rs`]
+    - `ServiceBoard::set_state(slot, Stopped or Failed, detail)` and `UnreportedExit::drop()` [`src/eastronsdmmonitor/service/supervisor.rs`]
+- External Boundaries: allowlisted HTTPS endpoints (`crates.io`, `github.com`,
+  `objects.githubusercontent.com`, `release-assets.githubusercontent.com`),
+  blocking HTTPS POST to `https://api.pushover.net/1/messages.json`,
+  executable directory filesystem (`rename`, `chmod`, `fsync`), staged binary
+  smoke-test subprocesses, `$HOME/.cache/eastronsdmmonitor/pending_update.json`,
+  `INVOCATION_ID` environment variable, `CommandExt::exec` on `PROC:main` after
+  clean shutdown outside systemd.
 
 ### THR:PROC:main#join-waiter
 
@@ -708,8 +762,8 @@ scripts with no `src/` code and no threads.
 | 12 | systemd user manager -> `PROC:main` | unit `ExecStart=<binary> service`; `ExecReload=/bin/kill -s HUP $MAINPID`; `KillSignal=SIGTERM`; `systemctl --user kill --signal=SIGUSR1|SIGUSR2` | `eastronsdmmonitor.service` installed at `$HOME/.config/systemd/user/` | process start with the `service` subcommand word; `SIGHUP` (reload), `SIGTERM` (stop), `SIGUSR1` (soft restart), `SIGUSR2` (hard restart) | `scripts/eastronsdmmonitor.service`, `src/eastronsdmmonitor/service/signal_hub.rs`, `src/eastronsdmmonitor/service/lifecycle.rs` |
 | 13 | signal handlers -> `PROC:main` (main thread) | self-pipe written by `forward_signal`, read by `SignalHub::wait` | pipe owned by `SignalHub` | one byte holding the signal number, mapped to `SignalEvent` (`Terminate`, `Reload`, `SoftRestart`, `HardRestart`) | `src/eastronsdmmonitor/service/signal_hub.rs` |
 | 14 | `PROC:main` -> `PROC:main` (self) | process-directed `libc::kill(getpid(), SIGUSR2)` after a fatal runner error | lifecycle signal set | `SIGUSR2`, delivered to the main thread because runner threads block the set | `src/eastronsdmmonitor/service/supervisor.rs` |
-| 15 | `PROC:main` -> `THR:PROC:main#http-server`, `THR:PROC:main#rest-api`, `THR:PROC:main#data-capture-monitoring`, `THR:PROC:main#alerting` | `ServiceContext` moved into the thread body at spawn; `StopToken::stop` at every soft stop | thread spawn through `std::thread::Builder::spawn` | slot identity, stop token, shared board, logger, configuration handle, metrics sampler, shared `ModbusBus`; stop flag `AtomicBool` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/bus.rs` |
-| 16 | `THR:PROC:main#http-server`, `THR:PROC:main#rest-api`, `THR:PROC:main#data-capture-monitoring`, `THR:PROC:main#alerting` -> `PROC:main` | `ServiceBoard` mutex records and atomic counters; `JoinHandle` join through `THR:PROC:main#join-waiter` | shared `ServiceBoard`; `mpsc` channel of `join_within` | slot state (`reserved`, `starting`, `running`, `stopping`, `stopped`, `failed`), epoch of the change, served-request/evaluation count, detail or error text; reload and soft-restart counters | `src/eastronsdmmonitor/service/supervisor.rs` |
+| 15 | `PROC:main` -> `THR:PROC:main#http-server`, `THR:PROC:main#rest-api`, `THR:PROC:main#data-capture-monitoring`, `THR:PROC:main#alerting`, `THR:PROC:main#auto-update` | `ServiceContext` moved into the thread body at spawn; `StopToken::stop` at every soft stop | thread spawn through `std::thread::Builder::spawn` | slot identity, stop token, shared board, logger, configuration handle, metrics sampler, shared `ModbusBus`; stop flag `AtomicBool` | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/bus.rs` |
+| 16 | `THR:PROC:main#http-server`, `THR:PROC:main#rest-api`, `THR:PROC:main#data-capture-monitoring`, `THR:PROC:main#alerting`, `THR:PROC:main#auto-update` -> `PROC:main` | `ServiceBoard` mutex records and atomic counters; `JoinHandle` join through `THR:PROC:main#join-waiter` | shared `ServiceBoard`; `mpsc` channel of `join_within` | slot state (`reserved`, `starting`, `running`, `stopping`, `stopped`, `failed`), epoch of the change, served-request/evaluation count, detail or error text; reload, soft-restart, and exec-restart flags | `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/lifecycle.rs` |
 | 17 | `PROC:main`, runner threads -> syslog | `libc::openlog` (owned identity retained until after `closelog`), `libc::syslog(priority, "%s", message)`, `libc::closelog` | `/dev/log` (systemd journal) | lifecycle and alerting records at `LOG_DAEMON` severity `LOG_INFO` or higher, plus section-filtered `LOG_DEBUG` records gated by lock-free `AtomicU32` bitmask (REQ-065, REQ-111 to REQ-113) | `src/eastronsdmmonitor/service/syslog.rs`, `src/eastronsdmmonitor/service/lifecycle.rs`, `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/alerting.rs` |
 | 18 | `PROC:main` -> filesystem (PID file) | create, exclusive `flock(LOCK_EX | LOCK_NB)`, truncate, write, fsync, remove on drop | `$XDG_RUNTIME_DIR/eastronsdmmonitor.pid`, else `$HOME/.cache/eastronsdmmonitor/eastronsdmmonitor.pid` | decimal process identifier followed by a newline; lock contention yields exit status `2` | `src/eastronsdmmonitor/service/pid_file.rs`, `src/eastronsdmmonitor/service/lifecycle.rs` |
 | 19 | `PROC:main` -> filesystem (configuration reload) | JSON read through the strict loader on every `SIGHUP` | `$HOME/.config/eastronsdmmonitor/config.json` | validated full-schema projection (including HTTP/REST endpoint non-collision) published to the services through the `RwLock` handle, followed by live stop/start rebind of any changed listener slots (`http-server`, `rest-api`); an invalid file keeps the previous value and active listeners (REQ-058, REQ-059, REQ-130, REQ-131) | `src/eastronsdmmonitor/service/lifecycle.rs`, `src/eastronsdmmonitor/config.rs`, `src/eastronsdmmonitor/service/supervisor.rs` |
@@ -727,3 +781,6 @@ scripts with no `src/` code and no threads.
 | 31 | `THR:PROC:main#alerting` -> `THR:PROC:main#rest-api`, `THR:PROC:main#http-server` | `ServiceBoard::alerting` mutex replaced on every evaluation, transition, reload, and one-second display refresh | shared `ServiceBoard` | JSON view holding `state`, `power_watts`, `threshold_watts`, `check_seconds`, `hysteresis_seconds`, `hysteresis_elapsed_seconds`, `hysteresis_remaining_seconds`, `armed_since`, `armed_duration_seconds`, `pushover`, `physical_alarm`, and redacted `web_push` telemetry (REQ-109, REQ-110, REQ-119) | `src/eastronsdmmonitor/service/alerting.rs`, `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/rest_api.rs`, `src/eastronsdmmonitor/service/web_push.rs` |
 | 32 | `THR:PROC:main#alerting`, `THR:PROC:main#connection` -> filesystem (Web Push store) | atomic temp-file write (`0600` mode), fsync, and rename | `$HOME/.config/eastronsdmmonitor/webpush.json` | JSON holding generated P-256 VAPID PKCS#8 keypair, subject URI, and active browser push subscriptions (DES-132) | `src/eastronsdmmonitor/service/web_push.rs` |
 | 33 | `THR:PROC:main#alerting`, `THR:PROC:main#connection` -> browser Push Services (APNs / FCM / Mozilla, network) | blocking HTTPS POST via `ureq` (`HttpWebPushSender`, 6 s timeout) with RFC 8292 `Authorization: vapid t=..., k=...` and `Content-Encoding: aes128gcm` | HTTPS push subscription endpoints | RFC 8291 encrypted JSON alert/test notification payload (`title`, `body`, `tag`, `event`, `badge_count`, `url`); `404`/`410` responses prune expired subscriptions (DES-131, REQ-117, REQ-118) | `src/eastronsdmmonitor/service/web_push.rs`, `src/eastronsdmmonitor/service/alerting.rs`, `src/eastronsdmmonitor/service/rest_api.rs` |
+| 34 | `THR:PROC:main#auto-update` -> crates.io & GitHub Releases (network) | blocking HTTPS GET via `ureq` (`HttpUpdateTransport`) with strict host allowlist enforced across all hops (`crates.io`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`) | `https://crates.io/api/v1/crates/eastronsdmmonitor` and `https://github.com/Ogekuri/EastronSDMMonitor/releases/download/v<ver>/{SHA256SUMS,eastronsdmmonitor-<ver>-<triple>.tar.gz}` | crates.io JSON version metadata, `SHA256SUMS` digest table, and gzipped tar release archive verified via `ring::digest::SHA256` (REQ-135, REQ-136, REQ-138, DES-135, DES-136) | `src/eastronsdmmonitor/service/auto_update.rs`, `src/eastronsdmmonitor/version_check.rs` |
+| 35 | `THR:PROC:main#auto-update` -> executable directory & `$HOME/.cache/eastronsdmmonitor/pending_update.json` (filesystem) | pre-download write probe, pure-Rust `flate2`+`tar` extraction (`0755`, `fsync`), `--help`/`--print` smoke-tests, atomic `rename(2)`, and atomic marker persistence | `current_exe()`, optional sibling `sdm`, and `$HOME/.cache/eastronsdmmonitor/pending_update.json` | staged release binaries and JSON pending-update marker (`from_version`, `to_version`, `updated_at`, `updated_at_epoch`, `target`, `restart_mode`) consumed after restart (REQ-137 to REQ-143) | `src/eastronsdmmonitor/service/auto_update.rs`, `src/eastronsdmmonitor/service/lifecycle.rs` |
+| 36 | `THR:PROC:main#auto-update` -> Pushover API (network) & `ServiceBoard` | blocking HTTPS POST via `HttpPushoverSender` after verified restart (`ProcessPhase::Running`); `ServiceBoard::auto_update` mutex, `ServiceBoard::alert_phase` reader, and `ServiceBoard::request_exec_restart` + `SIGUSR2` | `https://api.pushover.net/1/messages.json` and shared `ServiceBoard` | post-update Pushover message using `auto_update:pushover-priority` and live `application.auto_update` telemetry JSON (REQ-135, REQ-141, REQ-142, REQ-143, DES-137) | `src/eastronsdmmonitor/service/auto_update.rs`, `src/eastronsdmmonitor/service/pushover.rs`, `src/eastronsdmmonitor/service/supervisor.rs`, `src/eastronsdmmonitor/service/rest_api.rs` |

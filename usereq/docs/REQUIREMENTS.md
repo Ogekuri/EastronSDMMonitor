@@ -20,7 +20,7 @@ Project `eastronsdmmonitor`: a Rust CLI application published on crates.io (`htt
 
 Interface: text-only CLI in English; no GUI functionality is requested for the CLI (the PRJ-013 status application is a served web page). Functional areas: management commands (`--help`, `--ver`, `--version`, `--upgrade`, `--uninstall`, with the `--dev` and `--develop` source modifiers and the `--force` modifier of `--upgrade`) independent from core logic; automatic online new-version check against crates.io throttled by an idle-time JSON cache; `--ver` dual-source report covering crates.io and GitHub; colored console notifications. Configurability: version-check parameters (endpoint, timeout, and idle-delays) remain hardcoded constants and stay unexposed (CTN-008); the automatic online check itself is switchable through the schema parameter `version_check:disable-version-check` (REQ-042..REQ-045); the cache location derives from the `$HOME` environment variable; notification colors are hardcoded in the embedded internal color JSON of the dedicated module `colors.rs` (REQ-040); a JSON configuration CLI (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) persists schema state at `$HOME/.config/eastronsdmmonitor/config.json`. No application project-local configuration layer exists. Performance constraints: HTTPS timeout of 2 seconds; cache gating avoids redundant network calls.
 
-Component model: the library in `src/lib.rs` and the module tree under `src/eastronsdmmonitor/` hold the shared CLI dispatch, management commands, and core logic; the binaries `src/main.rs` (`eastronsdmmonitor`) and `src/bin/sdm.rs` (`sdm`) invoke the identical dispatch; a dedicated version-check component performs the HTTPS queries (crates.io JSON API for the gated check and the report, GitHub releases API for the report), cache persistence, and notification rendering before argument parsing; `scripts/eastronsdmmonitor.sh` wraps local execution. Service mode: the subcommand word `service` runs the program as a long-running Linux user-level systemd unit (`eastronsdmmonitor.service`) whose supervisor launches all four registry slots `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting` (DES-113), handles the lifecycle signals `SIGTERM`/`SIGINT` (soft stop), `SIGHUP` (configuration reload), `SIGUSR1` (soft restart), and `SIGUSR2` (hard restart), holds an exclusive PID file, logs to syslog with configurable per-section debug filtering, shares one persistent TCP session per RS-485 gateway between meter capture and physical alarm control, persists history in a configurable directory defaulting to `$HOME/.cache/eastronsdmmonitor`, and distributes a JavaScript status application that polls the REST service (PRJ-010, PRJ-013, PRJ-014). Repository tooling: `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` activate and deactivate the unit from the tracked template `scripts/eastronsdmmonitor.service` (PRJ-011, PRJ-012, DES-120). `scripts/build.sh` packages the pre-built distribution artifacts (bundle archive, crate archive, `SHA256SUMS`) into `dist/`, `scripts/clean.sh` removes every repository-internal execution-generated artifact so consecutive builds start from the identical state, and `scripts/pre-release-check.sh` verifies release readiness; the self-contained ESLint flat config `eslint.config.js` lints the embedded JavaScript of the status application (DES-125). The repository-local `.galias.conf` configures the external galias CLI for release version-number management across `README.md`, script headers, `Cargo.toml`, and `Cargo.lock` (DES-070).
+Component model: the library in `src/lib.rs` and the module tree under `src/eastronsdmmonitor/` hold the shared CLI dispatch, management commands, and core logic; the binaries `src/main.rs` (`eastronsdmmonitor`) and `src/bin/sdm.rs` (`sdm`) invoke the identical dispatch; a dedicated version-check component performs the HTTPS queries (crates.io JSON API for the gated check and the report, GitHub releases API for the report), cache persistence, and notification rendering before argument parsing; `scripts/eastronsdmmonitor.sh` wraps local execution. Service mode: the subcommand word `service` runs the program as a long-running Linux user-level systemd unit (`eastronsdmmonitor.service`) whose supervisor launches all five registry slots `http-server`, `rest-api`, `data-capture-monitoring`, `alerting`, and `auto-update` (DES-113), handles the lifecycle signals `SIGTERM`/`SIGINT` (soft stop), `SIGHUP` (configuration reload), `SIGUSR1` (soft restart), and `SIGUSR2` (hard restart), holds an exclusive PID file, logs to syslog with configurable per-section debug filtering, shares one persistent TCP session per RS-485 gateway between meter capture and physical alarm control, supports optional persistent meter labels, persists history in a configurable directory defaulting to `$HOME/.cache/eastronsdmmonitor`, performs automatic live self-updates with post-restart Pushover notification, and distributes a JavaScript status application that polls the REST service (PRJ-010, PRJ-013, PRJ-014, PRJ-015). Repository tooling: `scripts/systemctl_install.sh` and `scripts/systemctl_uninstall.sh` activate and deactivate the unit from the tracked template `scripts/eastronsdmmonitor.service` (PRJ-011, PRJ-012, DES-120). `scripts/build.sh` packages the pre-built distribution artifacts (bundle archive, crate archive, `SHA256SUMS`) into `dist/`, `scripts/clean.sh` removes every repository-internal execution-generated artifact so consecutive builds start from the identical state, and `scripts/pre-release-check.sh` verifies release readiness; the self-contained ESLint flat config `eslint.config.js` lints the embedded JavaScript of the status application (DES-125). The repository-local `.galias.conf` configures the external galias CLI for release version-number management across `README.md`, script headers, `Cargo.toml`, and `Cargo.lock` (DES-070).
 
 Keyword substitution mapping (historical template instantiation):
 
@@ -53,7 +53,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **A-18**: Every HTTPS request carries a `User-Agent` header identifying the application, as required by the crates.io API access policy.
 - **A-19**: The `--ver` label column pads to 18 characters because `Latest @ crates.io` (18 characters) is the longest report label.
 - **A-20**: The release distribution formats are the `.crate` archive produced by `cargo package` and the pre-built bundle archive `eastronsdmmonitor-<version>-<triple>.tar.gz`; `scripts/build.sh` assembles both plus `SHA256SUMS` into `dist/`, and the release workflow rebuilds `dist/` from the tagged source tree; the `dist/` distribution artifacts are tracked repository content preserved across cleanup (DES-089, DES-090), while no `target/` content is tracked.
-- **A-21**: The host target triple equals the `host:` field of `cargo -vV` (`x86_64-unknown-linux-gnu` on the `ubuntu-24.04` runner); no cross-compilation is performed, so one bundle archive is produced per build.
+- **A-21**: The default local target triple equals the `host:` field of `cargo -vV`; `scripts/build.sh` also accepts an optional target triple argument or `BUILD_TARGET` environment variable used by the multi-target release matrix (`x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`).
 - **A-22**: The GitHub Actions artifact exchanging `dist/` between workflow jobs is named `dist`; `actions/upload-artifact@v5` and `actions/download-artifact@v6` declare a Node24 runtime.
 - **A-23**: The `--ver` and `--version` report is a plain aligned text listing without borders or header row; the table style mandates (DES-053 to DES-056) do not apply to it.
 - **A-24**: Service-mode exit statuses: `0` clean stop, `1` initialization failure (including the non-Linux diagnostic of CTN-014), `2` PID file lock held by another process, `3` hard restart requested.
@@ -81,6 +81,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **PRJ-012**: MUST provide `scripts/systemctl_uninstall.sh`, an executable Bash script stopping, disabling, and removing `eastronsdmmonitor.service` for the invoking user through `systemctl --user`.
 - **PRJ-013**: MUST provide a reverse-proxy-ready HTTP server distributing a multi-device PWA status application with Web Push alerts and historical charts, alongside a REST service serving status, history, and push endpoints.
 - **PRJ-014**: MUST provide a configurable power alerting service with hysteresis, Pushover notifications, RS-485 physical alarm control sharing meter TCP sessions, configurable database storage path, and section-filtered syslog debugging.
+- **PRJ-015**: MUST provide live automatic self-updating in service mode with background release verification, atomic replacement, autonomous restart, and post-restart Pushover notification.
 
 ### 2.2 Project Constraints
 - **CTN-001**: MUST treat the initialization of the repository as completed by the GitHub template `Ogekuri/GitHub-Template-Rust`, whose pre-rename identity `githubtemplaterust`/`templaterust` is held by commits `83ec88b` and `c8456a4`.
@@ -121,6 +122,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 ├── README.md
 ├── Cargo.toml
 ├── Cargo.lock
+├── build.rs
 ├── eslint.config.js
 ├── scripts/
 │   ├── build.sh
@@ -146,6 +148,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 │   │   └── service/
 │   │       ├── mod.rs
 │   │       ├── alerting.rs
+│   │       ├── auto_update.rs
 │   │       ├── bus.rs
 │   │       ├── capture.rs
 │   │       ├── history.rs
@@ -240,7 +243,7 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-072**: MUST anchor the `Cargo.toml` and `Cargo.lock` regexes to the `eastronsdmmonitor` package entry so dependency package versions never match.
 - **DES-073**: MUST configure `.galias.conf` with branches `master`, `develop`, `work`, `build_script` `scripts/build.sh`, and `pre_release_check` `scripts/pre-release-check.sh`.
 - **DES-074**: MUST validate `tar` and `sha256sum` availability inside the `scripts/build.sh` toolchain loop and terminate non-zero naming the first missing tool.
-- **DES-075**: MUST derive the Rust host target triple from the `host:` field of `cargo -vV` and terminate non-zero when the field is absent or empty.
+- **DES-075**: MUST select the build target triple from an optional CLI argument or `BUILD_TARGET` environment variable, defaulting to `cargo -vV` `host:`, and terminate non-zero when empty.
 - **DES-076**: MUST derive the distribution version from the `.crate` filename in `target/package/` so the bundle archive and the crate archive share one version string.
 - **DES-077**: MUST stage under `target/` the bundle directory `eastronsdmmonitor-<version>-<triple>/` holding `bin/eastronsdmmonitor`, `bin/sdm`, `README.md`, and `LICENSE`.
 - **DES-078**: MUST create `dist/eastronsdmmonitor-<version>-<triple>.tar.gz` as a gzip archive of the staged bundle directory and remove the staging directory afterwards.
@@ -249,10 +252,10 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-081**: MUST hold in `dist/` exactly three regular files and no subdirectory: the bundle archive, the crate archive, and `SHA256SUMS`.
 - **DES-082**: MUST terminate non-zero with a diagnostic when any `dist/` artifact is absent or empty, or when the bundle archive listing lacks `bin/eastronsdmmonitor` or `bin/sdm`.
 - **DES-083**: MUST NOT execute any build step in the release workflow other than `scripts/build.sh` and the packaging inherent to `cargo publish`.
-- **DES-084**: MUST execute `scripts/build.sh` in a dedicated `build` job of `.github/workflows/release-cargo.yml` after checking out the tagged commit and selecting the Rust toolchain.
+- **DES-084**: MUST execute `scripts/build.sh` in a matrix `build` job of `.github/workflows/release-cargo.yml` across `x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, and `aarch64-unknown-linux-musl` targets.
 - **DES-085**: MUST terminate the `build` job non-zero when `dist/` holds no regular file after `scripts/build.sh` exits successfully.
-- **DES-086**: MUST upload `dist/` as one GitHub Actions artifact through `actions/upload-artifact` named `dist` at the end of the `build` job.
-- **DES-087**: MUST declare `needs: build` on the `release` job and restore the `dist` artifact into `dist/` through `actions/download-artifact`.
+- **DES-086**: MUST upload each matrix target `dist/` output through `actions/upload-artifact` at the end of the `build` job.
+- **DES-087**: MUST declare `needs: build` on the `release` job, restore all target artifacts into `dist/`, and regenerate a sorted unified `dist/SHA256SUMS` before releasing.
 - **DES-088**: MUST attach every file of the restored `dist/` to the GitHub release through the `files` input of `softprops/action-gh-release`.
 - **DES-089**: MUST keep the `.gitignore` negation rules `!dist/` and `!dist/**/*` so the build artifacts under `dist/` remain tracked in the repository.
 - **DES-090**: MUST preserve the `dist/` directory at the repository root during `scripts/clean.sh` execution because it holds tracked distribution artifacts.
@@ -271,9 +274,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-103**: MUST invoke the static verification with the exact syntax `cli-usereq static-check --prj-base <project base> >/dev/null`, where the operand holds the resolved repository base path.
 - **DES-104**: MUST treat a `cli-usereq` program absent from `PATH` and a non-zero static-verification exit status as failed checks.
 - **DES-110**: MUST keep every tracked `dist/` artifact name derived per DES-076 to DES-078 from the current package version and program name, with no artifact of a superseded package name.
-- **DES-111**: MUST isolate the service mode under `src/eastronsdmmonitor/service/` with one leaf module per primary component, including lifecycle, supervisor, HTTP, web application, REST API, capture, history, alerting, Pushover, and Web Push.
-- **DES-112**: MUST declare exactly four registry slots in this order: `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting`.
-- **DES-113**: MUST implement runners for all four registry slots: `http-server`, `rest-api`, `data-capture-monitoring`, and `alerting`.
+- **DES-111**: MUST isolate the service mode under `src/eastronsdmmonitor/service/` with one leaf module per primary component, including lifecycle, supervisor, HTTP, web application, REST API, capture, history, alerting, Pushover, Web Push, and auto-update.
+- **DES-112**: MUST declare exactly five registry slots in this order: `http-server`, `rest-api`, `data-capture-monitoring`, `alerting`, and `auto-update`.
+- **DES-113**: MUST implement runners for all five registry slots: `http-server`, `rest-api`, `data-capture-monitoring`, `alerting`, and `auto-update`.
 - **DES-114**: MUST implement every runner as a loop that polls its stop token at least once per second.
 - **DES-115**: MUST implement the HTTP server and the REST service on `std::net::TcpListener` with an in-tree HTTP/1.1 parser; no third-party HTTP server crate is introduced.
 - **DES-116**: MUST deliver lifecycle signals to the main thread through a self-pipe written by async-signal-safe handlers, blocking the lifecycle signal set in every runner thread.
@@ -295,6 +298,9 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-132**: MUST persist auto-generated VAPID keys and push subscriptions atomically with `0600` permissions at `$HOME/.config/eastronsdmmonitor/webpush.json` without altering `config.json` schema.
 - **DES-133**: MUST share reading `History` across capture and REST threads through `Arc<RwLock<History>>` without holding write locks across Modbus or disk I/O.
 - **DES-134**: MUST provide vector icon sources and pre-rendered multi-format raster icons (`favicon.ico`, PNG favicons, opaque iOS `apple-touch-icon` files, PWA 192/512 any and maskable icons, and notification badge) under `web/icons/`.
+- **DES-135**: MUST provide `build.rs` included in `Cargo.toml` `package.include` emitting `cargo:rustc-env=EASTRON_TARGET_TRIPLE` for compiled target identification during self-update.
+- **DES-136**: MUST extract downloaded release `tar.gz` bundles in pure safe Rust using `flate2` and `tar` without introducing unsafe code in the crate.
+- **DES-137**: MUST expose the live alerting phase on `ServiceBoard` so `auto-update` can defer restarts during non-normal alerting states.
 
 ### 3.2 Functions
 - **REQ-001**: MUST print the verbatim English help screen (template below) when invoked with `--help` or with no arguments.
@@ -408,7 +414,7 @@ Options:
 - **REQ-085**: SHOULD print the `loginctl enable-linger` command from `scripts/systemctl_install.sh` when the invoking user has linger disabled.
 - **REQ-086**: SHOULD print the soft restart, hard restart, and `systemctl --user restart eastronsdmmonitor.service` commands at the end of `scripts/systemctl_install.sh`.
 
-- **REQ-087**: MUST accept a configurable list of meters identified by TCP socket address and unit number (1–247).
+- **REQ-087**: MUST accept a configurable list of meters formatted as `IP:port/unit` or `IP:port/unit=Label` with unit 1–247 and optional trimmed printable labels up to 64 characters without commas or control characters.
 - **REQ-088**: MUST poll configured meters at a configurable interval defaulting to five seconds.
 - **REQ-089**: MUST serialize all Modbus RTU transactions across meter polling and physical alarm control on a single persistent TCP stream per endpoint and reconnect after transport or framing failure.
 - **REQ-090**: MUST decode finite big-endian binary32 register pairs only after validating unit, function, length and CRC16.
@@ -416,8 +422,8 @@ Options:
 - **REQ-092**: MUST retain timestamped raw readings in memory for a configurable rolling window defaulting to twelve months.
 - **REQ-093**: MUST persist collected readings to disk at a configurable interval defaulting to 300 seconds, resetting the checkpoint timer after every completed or failed save attempt.
 - **REQ-094**: MUST restore retained readings from disk at service startup.
-- **REQ-095**: MUST serve the latest collected sample per configured meter from memory through REST independently of acquisition.
-- **REQ-096**: MUST display individual metrics with units and placeholders for unavailable readings in the status application.
+- **REQ-095**: MUST serve the latest collected sample and optional configured label per meter from memory through `/api/status` independently of acquisition.
+- **REQ-096**: MUST display per-meter cards with configured label as title and `IP:port/unit` as subtitle (falling back to `IP:port/unit`), plus metrics with units and unavailable placeholders.
 - **REQ-097**: MUST display sums across configured meters for active power (W), current (A), and each active energy direction (Wh), showing an unavailable total when any contributor is missing.
 - **REQ-098**: MUST allow configuring the history database directory path via `capture:data-dir` (absolute path or `~/...`), defaulting to `~/.cache/eastronsdmmonitor` and applying changes live on configuration reload.
 - **REQ-099**: MUST monitor the combined total active power across all configured meters in the `alerting` runner at a configurable interval (`alerting:check-seconds`, default `15` seconds).
@@ -432,11 +438,11 @@ Options:
 - **REQ-108**: MUST deactivate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0x0000`, with bounded retry) on alarm recovery, alarm-device removal, or graceful service shutdown while active.
 - **REQ-109**: MUST publish alerting settings, live state, hysteresis progress, active power, Pushover status, physical alarm status, and redacted Web Push telemetry under `application.alerting` in `/api/status`, redacting Pushover credentials.
 - **REQ-110**: MUST display alerting settings, live alerting state with `arming` and `disarming` hysteresis progress, Pushover status, physical alarm state, and Web Push notification controls in the web status application.
-- **REQ-111**: MUST provide configurable syslog debug logging via `logging:debug` (`no` or `yes`, default `no`) and `logging:debug-sections` (`all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config`, default `all`).
+- **REQ-111**: MUST provide configurable syslog debug logging via `logging:debug` (`no` or `yes`, default `no`) and `logging:debug-sections` (`all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config,update`, default `all`).
 - **REQ-112**: MUST emit `LOG_DEBUG` diagnostic records only for enabled sections when `logging:debug` equals `yes`, apply changes live on `SIGHUP`, and emit no debug logs when disabled.
 - **REQ-113**: MUST preserve the `openlog(3)` identity string in memory for the full lifetime of `SyslogLogger` until `closelog(3)` executes on drop.
 - **REQ-114**: MUST parse bounded HTTP POST request bodies up to 16384 bytes within connection timeout and inspect `Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto` headers for proxy compatibility.
-- **REQ-115**: MUST serve `GET /api/history` with optional `from`, `to`, and `bucket` query parameters returning time-bucketed per-meter stacked energy (`Wh`), average power (`W`), peak power (`W`), and available bounds.
+- **REQ-115**: MUST serve `GET /api/history` with optional `from`, `to`, and `bucket` parameters returning per-meter labels, time-bucketed stacked energy (`Wh`), average power (`W`), peak power (`W`), and bounds.
 - **REQ-116**: MUST auto-select clean history bucket durations clamped to at most 360 buckets and fall back to active-power integration when coarse energy counters yield zero delta.
 - **REQ-117**: MUST expose `GET /api/push/vapid-public-key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and `POST /api/push/test` endpoints with strict HTTPS subscription validation and test notification dispatch.
 - **REQ-118**: MUST dispatch Web Push notifications on alert arming and disarming transitions independently of Pushover configuration, pruning `404` and `410` expired subscriptions without failing the alerting runner.
@@ -447,12 +453,24 @@ Options:
 - **REQ-123**: MUST register a relative-scope Service Worker precaching app-shell assets while bypassing `/api/*` cache, rendering OS push notifications with app badges, focusing windows on click, and handling subscription renewal.
 - **REQ-124**: MUST render a 270-degree analog pressure-gauge SVG power dial with green normal arc, yellow warning margin arc (80% to 100% threshold), red alert zone, setpoint marker, needle, and peak-hold.
 - **REQ-125**: MUST render an interactive per-meter stacked vertical bar chart displaying historical consumption over a variable time window with presets, custom `from`/`to` pickers, pan controls, and live mode.
-- **REQ-126**: MUST support switching the historical chart between Energy (`Wh`/`kWh`) and Power (`W`/`kW`) metrics, Linear and Logarithmic Y-axis scales, bucket granularities, and clickable per-meter legend filters.
+- **REQ-126**: MUST display Power (`W`) as the first and default active chart tab before Energy (`Wh`), supporting linear/logarithmic scales, bucket granularities, and clickable per-meter legend filters.
 - **REQ-127**: MUST support interactive detail zoom on the historical chart via zoom buttons, pointer/touch drag brush selection, mouse wheel zoom, and bucket tap inspection with high-resolution refetch.
 - **REQ-128**: MUST automatically detect browser light or dark `prefers-color-scheme`, react live to preference changes, and synchronize CSS theme tokens, SVG gauge and chart palettes, `color-scheme`, and `theme-color` metadata.
 - **REQ-129**: MUST display a dark-theme toggle flag only when automatic `prefers-color-scheme` detection is unavailable, defaulting to dark enabled and persisting manual changes in `localStorage` on a best-effort basis.
 - **REQ-130**: MUST provide canonical parameters `http:host` (default `127.0.0.1`), `http:port` (`1..65535`, default `18080`), `rest:host` (default `127.0.0.1`), and `rest:port` (`1..65535`, default `18081`), validating IPv4, IPv6, or hostname syntax and rejecting conflicting endpoints.
 - **REQ-131**: MUST bind the `http-server` and `rest-api` listeners to the configured host and port at startup and rebind affected listener slots live on `SIGHUP` when their configured host or port changes.
+- **REQ-132**: MUST render chart legend and inspection detail using configured meter labels (falling back to meter ID) with latest reading values matching active Power (`W`) or Energy (`Wh`) mode.
+- **REQ-133**: MUST display in Energy (`Wh`) mode the total window energy sum with per-source breakdown across currently visible legend series.
+- **REQ-134**: MUST define canonical hot-reloadable configuration section `auto_update` with `enabled` (`no` or `yes`, default `yes`), `check-seconds` (`60..65535`, default `300`), and `pushover-priority` (`-2..2`, default `0`).
+- **REQ-135**: MUST periodically check crates.io in the `auto-update` runner when enabled and expose auto-update state and telemetry under `application.auto_update` in `/api/status`.
+- **REQ-136**: MUST download GitHub Release `v<latest>` `SHA256SUMS` and target-matching `tar.gz` exclusively over HTTPS from allowlisted hosts (`crates.io`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`).
+- **REQ-137**: MUST verify write permissions on the executable directory before downloading, suspending auto-update until reload or restart on permission error.
+- **REQ-138**: MUST validate downloaded release bundles against `SHA256SUMS` using SHA-256 and extract executable binaries atomically in the target directory with `0755` permissions and `fsync`.
+- **REQ-139**: MUST smoke-test the staged binary with `--help` in an isolated home and `--print` against real config before atomically renaming the running executable and writable sibling `sdm`.
+- **REQ-140**: MUST apply exponential backoff on transient update errors and suppress repeated installation attempts for a version that failed verification or smoke-testing.
+- **REQ-141**: MUST defer applying an update and restarting while the alerting phase is not `normal`, resuming automatically once alerting returns to `normal`.
+- **REQ-142**: MUST write `$HOME/.cache/eastronsdmmonitor/pending_update.json` atomically before restarting via hard restart under systemd (`INVOCATION_ID` present) or safe `exec` re-invocation after clean shutdown outside systemd.
+- **REQ-143**: MUST verify and remove `pending_update.json` after startup reaches `Running` and send a Pushover notification using `auto_update:pushover-priority` when Pushover credentials are configured, treating send errors as warnings.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -490,7 +508,7 @@ Options:
 - **TST-035**: MUST verify DES-070 through DES-073 by parsing `.galias.conf` and asserting every rule extracts only versions equal to the `Cargo.toml` package version across all tracked matches.
 - **TST-036**: MUST derive every unit-test expectation of the installed program version from the compiled `VERSION` constant (`Cargo.toml` package version) because galias manages release version numbers (DES-070).
 - **TST-037**: MUST express every mocked crates.io release version that the automatic check compares as the `VERSION` constant or a constant-derived older value, keeping gated-check tests valid across galias release bumps.
-- **TST-038**: MUST verify DES-084 through DES-088 by parsing `.github/workflows/release-cargo.yml`; pass iff the `build` job runs `scripts/build.sh` and uploads `dist/` as artifact `dist`, the `release` job needs `build` and restores that artifact into `dist/`, and `files: dist/*` is declared.
+- **TST-038**: MUST verify DES-084 through DES-088 by parsing `.github/workflows/release-cargo.yml` for the three-target build matrix, artifact upload/download, unified `SHA256SUMS` generation, and `files: dist/*`.
 - **TST-039**: MUST verify DES-089 by parsing `.gitignore` and running `git check-ignore -v --no-index`; pass iff the negation rules `!dist/` and `!dist/**/*` are present and `dist/` artifacts are not ignored.
 - **TST-040**: MUST verify DES-091 through DES-099 by parsing README.md; pass iff every level-1 heading is immediately followed by its TODO line(s) carrying the mandated instructions.
 - **TST-041**: MUST verify DES-100 by scanning README.md outside fenced code blocks, headings, and HTML element lines; pass iff no sentence-continuation line break (line-wrap) remains.
@@ -526,3 +544,6 @@ Options:
 - **TST-072**: MUST verify DES-134 and end-to-end rendering across desktop, tablet, and iPhone viewports: valid icon dimensions, manifest schema, zero console errors, and working gauge/chart interactions.
 - **TST-073**: MUST verify REQ-128 and REQ-129 under Node with a stub DOM: automatic dark/light detection hiding the flag, reactive listeners, missing `matchMedia` dark fallback, manual toggle with `localStorage`, and themed SVG output.
 - **TST-074**: MUST verify CTN-015, REQ-130, and REQ-131: CLI `--get`/`--set`/`--unset`/`--print`/`--info` round-trip, host/port/collision validation, binding custom IP/hostname/port in service mode, and live listener rebind on `SIGHUP`.
+- **TST-075**: MUST verify REQ-087, REQ-095, REQ-096, REQ-115, REQ-126, REQ-132, and REQ-133 for optional meter labels, Power-first default tab, legend latest readings, meter card subtitles, and visible-series `Wh` window sum.
+- **TST-076**: MUST verify REQ-134, REQ-135, REQ-111, DES-112, DES-113, and DES-135 for `auto_update` schema defaults/hot-reload, five-slot supervisor, `update` debug section, `EASTRON_TARGET_TRIPLE`, and `/api/status` `auto_update` telemetry.
+- **TST-077**: MUST verify REQ-136 through REQ-143 and DES-136 to DES-137 with mocked transports and temp dirs: allowlist, SHA-256, tar extraction, smoke-test, backoff, alert deferral, marker persistence, and Pushover dispatch.

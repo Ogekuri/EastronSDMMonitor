@@ -96,6 +96,8 @@ pub enum DebugSection {
     Pushover = 7,
     /// @brief Configuration file loading and hot-reload validation.
     Config = 8,
+    /// @brief Automatic live self-update discovery, verification, and restart.
+    Update = 9,
 }
 
 impl DebugSection {
@@ -120,6 +122,7 @@ impl DebugSection {
             DebugSection::Alerting => "alerting",
             DebugSection::Pushover => "pushover",
             DebugSection::Config => "config",
+            DebugSection::Update => "update",
         }
     }
 }

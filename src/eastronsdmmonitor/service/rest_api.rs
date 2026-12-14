@@ -16,7 +16,7 @@
 //!          refreshes the system sampler once per second (REQ-075).
 //!          Complexity: O(slots) for status, O(samples in window) for history,
 //!          O(subscriptions) for push test.
-//! @satisfies DES-113 DES-124 DES-130 DES-133 REQ-055 REQ-067 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-075 REQ-076 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-131 CTN-015
+//! @satisfies DES-113 DES-124 DES-130 DES-133 REQ-055 REQ-067 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-075 REQ-076 REQ-087 REQ-095 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-131 REQ-135 CTN-015
 
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
@@ -24,10 +24,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::eastronsdmmonitor::config;
+use crate::eastronsdmmonitor::config::{self, ConfiguredMeter};
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
-use crate::eastronsdmmonitor::service::history::Device;
 use crate::eastronsdmmonitor::service::http::{
     self, Request, Response, ServeHooks, ALLOWED_METHODS, ALLOWED_POST_METHODS,
 };
@@ -232,6 +231,7 @@ impl RestHandler {
             "configuration": configuration,
             "meters": self.board.meters.lock().ok().map(|view| view.clone()),
             "alerting": alerting,
+            "auto_update": self.board.auto_update.lock().ok().map(|view| view.clone()),
         })
     }
 
@@ -298,16 +298,16 @@ impl RestHandler {
         }
     }
 
-    /// @brief Resolve configured meter devices from the effective configuration.
-    /// @return Configured `Device` list (empty if unconfigured or unreadable).
-    fn configured_devices(&self) -> Vec<Device> {
+    /// @brief Resolve configured meter devices and optional labels from the effective configuration.
+    /// @return Configured `ConfiguredMeter` list (empty if unconfigured or unreadable).
+    fn configured_meters(&self) -> Vec<ConfiguredMeter> {
         self.configuration
             .read()
             .ok()
             .and_then(|effective| {
                 effective.schema["capture"]["devices"]
                     .as_str()
-                    .and_then(config::parse_meters)
+                    .and_then(config::parse_meters_with_labels)
             })
             .unwrap_or_default()
     }
@@ -315,7 +315,7 @@ impl RestHandler {
     /// @brief Answer `GET /api/history` with bucketed per-meter consumption (REQ-115, REQ-116).
     /// @param request Incoming request holding optional `from`, `to`, and `bucket` query parameters.
     /// @return JSON history document or `400 Bad Request` on invalid parameters.
-    /// @satisfies DES-133 REQ-115 REQ-116
+    /// @satisfies DES-133 REQ-087 REQ-115 REQ-116
     fn handle_history(&self, request: &Request) -> Response {
         let now = version_check::now_epoch();
         let to_epoch = match request.query_param("to") {
@@ -342,9 +342,11 @@ impl RestHandler {
             },
             _ => None,
         };
-        let devices = self.configured_devices();
+        let meters = self.configured_meters();
         let payload = match self.board.history.read() {
-            Ok(guard) => guard.query_consumption(from_epoch, to_epoch, requested_bucket, &devices),
+            Ok(guard) => {
+                guard.query_consumption_with_labels(from_epoch, to_epoch, requested_bucket, &meters)
+            }
             Err(_) => {
                 return Response::json_with_status(
                     500,

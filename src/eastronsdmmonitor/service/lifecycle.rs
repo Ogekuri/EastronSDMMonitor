@@ -8,7 +8,7 @@
 //!             `EXIT_ALREADY_RUNNING`, REQ-062) and write the PID (REQ-063);
 //!          4. load the effective configuration (schema defaults when the
 //!             file is absent) and build the status board, the sampler, and
-//!             the supervisor holding the four registry slots (DES-112,
+//!             the supervisor holding the five registry slots (DES-112,
 //!             DES-113);
 //!          5. start every implemented slot, publish the `Running` phase, and
 //!             unblock the lifecycle signals;
@@ -16,13 +16,15 @@
 //!             reload the configuration (REQ-058, REQ-059) and live-rebind any
 //!             listener slot whose configured host or port changed (REQ-131);
 //!             `SoftRestart` -> stop and start every slot (REQ-060);
-//!             `HardRestart` -> stop and exit `EXIT_HARD_RESTART` (REQ-061);
+//!             `HardRestart` -> stop and exit `EXIT_HARD_RESTART` (REQ-061),
+//!             or re-exec transparently outside systemd when requested by
+//!             `auto-update` (REQ-142);
 //!          7. stop every slot softly within `SHUTDOWN_GRACE` (REQ-056), log
-//!             the outcome, release the PID file (DES-118), and return the
-//!             exit status (A-24). Every transition is logged (REQ-065). On
-//!             Linux only (CTN-014); other platforms exit
+//!             the outcome, release the PID file (DES-118), and either re-exec
+//!             (REQ-142) or return the exit status (A-24). Every transition is
+//!             logged (REQ-065). On Linux only (CTN-014); other platforms exit
 //!             `EXIT_INIT_FAILURE` before starting any thread.
-//! @satisfies PRJ-010 REQ-054 REQ-056 REQ-058 REQ-059 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-131 CTN-014 CTN-015
+//! @satisfies PRJ-010 PRJ-015 REQ-054 REQ-056 REQ-058 REQ-059 REQ-060 REQ-061 REQ-062 REQ-063 REQ-064 REQ-065 REQ-131 REQ-142 CTN-014 CTN-015
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -99,6 +101,7 @@ pub fn run_service() -> i32 {
 #[cfg(target_os = "linux")]
 fn supervise(logger: &Arc<SyslogLogger>) -> i32 {
     let started_epoch = version_check::now_epoch();
+    let startup_exe = std::env::current_exe().ok();
     let hub = match SignalHub::install() {
         Ok(hub) => hub,
         Err(error) => {
@@ -128,7 +131,7 @@ fn supervise(logger: &Arc<SyslogLogger>) -> i32 {
             return EXIT_INIT_FAILURE;
         }
     };
-    let exit = run_until_signal(
+    let (exit, exec_restart) = run_until_signal(
         &hub,
         logger,
         pid_file.path(),
@@ -136,7 +139,42 @@ fn supervise(logger: &Arc<SyslogLogger>) -> i32 {
         started_epoch,
     );
     drop(pid_file);
+    drop(hub);
+    if exec_restart {
+        exec_self_after_update(logger, startup_exe.as_deref());
+    }
     exit
+}
+
+/// @brief Replace the running service process image via safe `CommandExt::exec` outside systemd (REQ-142).
+/// @details Runs strictly on the main thread after all runner threads joined, the PID file
+///          dropped, and the signal hub closed. On failure, logs the error so the caller falls
+///          back to returning `EXIT_HARD_RESTART`. Complexity: O(argv length).
+/// @param logger Logger receiving notices/errors.
+/// @param startup_exe Canonical executable path captured prior to binary replacement.
+/// @satisfies REQ-142
+#[cfg(target_os = "linux")]
+fn exec_self_after_update(logger: &Arc<SyslogLogger>, startup_exe: Option<&Path>) {
+    use std::os::unix::process::CommandExt;
+    let resolved = startup_exe
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_exe().ok());
+    let Some(exe) = resolved else {
+        logger.error(&format!(
+            "cannot resolve executable path for exec restart; falling back to exit {EXIT_HARD_RESTART}"
+        ));
+        return;
+    };
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    logger.notice(&format!(
+        "re-executing updated service binary via exec: {}",
+        exe.display()
+    ));
+    let error = std::process::Command::new(&exe).args(args).exec();
+    logger.error(&format!(
+        "exec restart failed for {}: {error}; falling back to exit {EXIT_HARD_RESTART}",
+        exe.display()
+    ));
 }
 
 /// @brief Run one service-mode process to completion.
@@ -170,7 +208,7 @@ fn run_until_signal(
     pid_path: &Path,
     recorded_pid: Option<u32>,
     started_epoch: i64,
-) -> i32 {
+) -> (i32, bool) {
     let configuration = match load_effective_configuration(logger) {
         Ok(effective) => {
             let debug_mask = SyslogLogger::debug_mask_from_config(&effective.schema);
@@ -185,7 +223,7 @@ fn run_until_signal(
         }
         Err(error) => {
             logger.error(&format!("cannot load the configuration: {error}"));
-            return EXIT_INIT_FAILURE;
+            return (EXIT_INIT_FAILURE, false);
         }
     };
     let board = Arc::new(ServiceBoard::new(started_epoch));
@@ -202,11 +240,11 @@ fn run_until_signal(
     if let Err(error) = SignalHub::unblock_lifecycle_signals() {
         logger.error(&format!("cannot unblock the lifecycle signals: {error}"));
         let _ = supervisor.stop_all(SHUTDOWN_GRACE);
-        return EXIT_INIT_FAILURE;
+        return (EXIT_INIT_FAILURE, false);
     }
     let (http_endpoint, rest_endpoint) = configured_endpoints(&configuration);
     logger.notice(&format!(
-        "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}, rest {}; started slots: http-server, rest-api, data-capture-monitoring, alerting",
+        "service started: pid {}, version {}, pid file {} (recorded pid {}), http {}, rest {}; started slots: http-server, rest-api, data-capture-monitoring, alerting, auto-update",
         std::process::id(),
         VERSION,
         pid_path.display(),
@@ -228,7 +266,8 @@ fn run_until_signal(
             names.join(", ")
         ));
     }
-    exit
+    let exec_restart = exit == EXIT_HARD_RESTART && board.is_exec_restart_requested();
+    (exit, exec_restart)
 }
 
 /// @brief Dispatch the lifecycle events until termination or hard restart.
@@ -420,16 +459,17 @@ fn load_effective_configuration(logger: &Arc<SyslogLogger>) -> Result<EffectiveC
 }
 
 /// @brief Build the runner of every registry slot (DES-112, DES-113).
-/// @details All four registry slots have active runners: `http-server`,
-///          `rest-api`, `data-capture-monitoring`, and `alerting`. Complexity: O(1).
+/// @details All five registry slots have active runners: `http-server`,
+///          `rest-api`, `data-capture-monitoring`, `alerting`, and `auto-update`. Complexity: O(1).
 /// @return Runner array in registry order.
 #[cfg(target_os = "linux")]
-fn runners() -> [Option<Arc<dyn Service>>; 4] {
+fn runners() -> [Option<Arc<dyn Service>>; 5] {
     [
         Some(Arc::new(WebApp::new())),
         Some(Arc::new(RestApi::new())),
         Some(Arc::new(super::capture::Capture)),
         Some(Arc::new(super::alerting::Alerting::new())),
+        Some(Arc::new(super::auto_update::AutoUpdate::new())),
     ]
 }
 

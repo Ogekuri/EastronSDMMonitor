@@ -18,7 +18,7 @@
 //!          REQ-110). Deactivates an energized physical alarm cleanly on
 //!          recovery, device removal, or cooperative shutdown (REQ-108).
 //!          Complexity: O(1) per evaluation tick.
-//! @satisfies DES-113 DES-114 DES-127 REQ-089 REQ-099 REQ-100 REQ-101 REQ-102 REQ-103 REQ-104 REQ-105 REQ-106 REQ-107 REQ-108 REQ-109 REQ-110 REQ-112 REQ-118 REQ-119
+//! @satisfies DES-113 DES-114 DES-127 DES-137 REQ-089 REQ-099 REQ-100 REQ-101 REQ-102 REQ-103 REQ-104 REQ-105 REQ-106 REQ-107 REQ-108 REQ-109 REQ-110 REQ-112 REQ-118 REQ-119 REQ-141
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -603,6 +603,7 @@ fn publish(
         },
         "web_push": context.board.web_push.status_json(),
     });
+    context.board.set_alert_phase(fsm.phase());
     if let Ok(mut slot) = context.board.alerting.lock() {
         *slot = payload;
     }

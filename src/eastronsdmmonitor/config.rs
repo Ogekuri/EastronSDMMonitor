@@ -19,7 +19,7 @@
 //!          JSON object (REQ-050, REQ-051, DES-101), bootstrap writes that
 //!          empty object (REQ-052), and validation accepts files with
 //!          absent schema members while rejecting unknown members (REQ-053).
-//! @satisfies CTN-015 DES-010 DES-011 DES-014 DES-101 REQ-016 REQ-017 REQ-018 REQ-022 REQ-023 REQ-042 REQ-043 REQ-044 REQ-049 REQ-050 REQ-051 REQ-052 REQ-053 REQ-130 PRJ-006
+//! @satisfies CTN-015 DES-010 DES-011 DES-014 DES-101 REQ-016 REQ-017 REQ-018 REQ-022 REQ-023 REQ-042 REQ-043 REQ-044 REQ-049 REQ-050 REQ-051 REQ-052 REQ-053 REQ-087 REQ-111 REQ-130 REQ-134 PRJ-006
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -79,7 +79,7 @@ pub const PUSHOVER_PRIORITY_ENUM: &[&str] = &["-2", "-1", "0", "1", "2"];
 pub const DEBUG_ENABLED_ENUM: &[&str] = &["no", "yes"];
 
 /// @brief Canonical section tokens accepted by `logging:debug-sections` (REQ-111).
-pub const DEBUG_SECTION_TOKENS: [&str; 9] = [
+pub const DEBUG_SECTION_TOKENS: [&str; 10] = [
     "lifecycle",
     "http",
     "rest",
@@ -89,7 +89,29 @@ pub const DEBUG_SECTION_TOKENS: [&str; 9] = [
     "alerting",
     "pushover",
     "config",
+    "update",
 ];
+
+/// @brief Canonical token of the live auto-update schema section (REQ-134).
+pub const AUTO_UPDATE_SECTION_TOKEN: &str = "auto_update";
+
+/// @brief Ordered allowed values of `auto_update:enabled` (REQ-134).
+pub const AUTO_UPDATE_ENABLED_ENUM: &[&str] = &["no", "yes"];
+
+/// @brief Schema default keeping live auto-update enabled (REQ-134).
+pub const DEFAULT_AUTO_UPDATE_ENABLED: &str = "yes";
+
+/// @brief Schema default check interval in seconds for `auto_update:check-seconds` (REQ-134).
+pub const DEFAULT_AUTO_UPDATE_CHECK_SECONDS: &str = "300";
+
+/// @brief Minimum allowed interval in seconds for `auto_update:check-seconds` (REQ-134).
+pub const MIN_AUTO_UPDATE_CHECK_SECONDS: u16 = 60;
+
+/// @brief Schema default Pushover priority for `auto_update:pushover-priority` (REQ-134).
+pub const DEFAULT_AUTO_UPDATE_PUSHOVER_PRIORITY: &str = "0";
+
+/// @brief Maximum character length of an optional meter label in `capture:devices` (REQ-087).
+pub const MAX_METER_LABEL_CHARS: usize = 64;
 
 /// @brief Immutable schema descriptor of one configuration parameter.
 /// @details `token` equals the CLI path token byte for byte (REQ-022);
@@ -116,8 +138,14 @@ impl ParamSpec {
     pub fn constraints(&self) -> String {
         match self.type_label {
             "Host" => "IPv4, IPv6, or hostname".to_owned(),
-            "Meters" => "comma-separated IP:port/unit entries".to_owned(),
+            "Meters" => "comma-separated IP:port/unit[=Label] entries".to_owned(),
             "Device" => "IP:port/unit or empty".to_owned(),
+            "Positive integer"
+                if self.token == "check-seconds"
+                    && self.default == DEFAULT_AUTO_UPDATE_CHECK_SECONDS =>
+            {
+                "60..65535".to_owned()
+            }
             "Positive integer" => "1..65535".to_owned(),
             "Non-negative integer" => "0..65535".to_owned(),
             "Directory path" => "absolute path or ~/...".to_owned(),
@@ -145,8 +173,16 @@ impl ParamSpec {
     pub fn allows(&self, value: &str) -> bool {
         match self.type_label {
             "Host" => validate_host(value),
-            "Meters" => parse_meters(value).is_some(),
+            "Meters" => parse_meters_with_labels(value).is_some(),
             "Device" => parse_device(value).is_some(),
+            "Positive integer"
+                if self.token == "check-seconds"
+                    && self.default == DEFAULT_AUTO_UPDATE_CHECK_SECONDS =>
+            {
+                value
+                    .parse::<u16>()
+                    .is_ok_and(|n| n >= MIN_AUTO_UPDATE_CHECK_SECONDS)
+            }
             "Positive integer" => value.parse::<u16>().is_ok_and(|n| n > 0),
             "Non-negative integer" => value.parse::<u16>().is_ok(),
             "Directory path" => validate_data_dir(value),
@@ -354,24 +390,85 @@ pub const REST: SectionSpec = SectionSpec {
     ],
 };
 
-/// @brief Decode unique meter identities; reject broadcast units, zero ports and duplicate aliases.
-/// @param text Comma-separated socket/unit pairs; empty denotes no meters.
-/// @return Canonical socket addresses and unit numbers in configuration order.
-pub fn parse_meters(text: &str) -> Option<Vec<(std::net::SocketAddr, u8)>> {
-    let mut meters = Vec::new();
+/// @brief Validated meter entry decoded from `capture:devices` (REQ-087).
+/// @details Pairs a Modbus TCP gateway socket address and unit identifier (`1..=247`)
+///          with an optional trimmed human-readable label.
+/// @satisfies REQ-087
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredMeter {
+    /// @brief TCP socket address of the RS-485 gateway.
+    pub socket: std::net::SocketAddr,
+    /// @brief Modbus RTU unit identifier (`1..=247`).
+    pub unit: u8,
+    /// @brief Optional trimmed human-readable meter label.
+    pub label: Option<String>,
+}
+
+/// @brief Validate and normalize one optional meter label suffix after `=` (REQ-087).
+/// @details Trims leading and trailing whitespace, requires 1..=64 Unicode scalar values,
+///          and rejects commas and control characters. Complexity: O(length).
+/// @param raw Raw label substring after `=`.
+/// @return Normalized label string, or `None` when invalid.
+/// @satisfies REQ-087
+#[must_use]
+pub fn validate_meter_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let count = trimmed.chars().count();
+    if count == 0 || count > MAX_METER_LABEL_CHARS {
+        return None;
+    }
+    if trimmed.chars().any(|ch| ch.is_control() || ch == ',') {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// @brief Decode unique meter identities and optional labels from `capture:devices` (REQ-087).
+/// @details Accepts comma-separated `IP:port/unit` or `IP:port/unit=Label` entries;
+///          rejects broadcast units, zero ports, duplicate `(socket, unit)` entries,
+///          empty labels after `=`, control characters, and labels exceeding 64 characters.
+///          Complexity: O(length).
+/// @param text Comma-separated meter list; empty denotes no meters.
+/// @return Ordered `ConfiguredMeter` records, or `None` when any entry is invalid.
+/// @satisfies REQ-087
+#[must_use]
+pub fn parse_meters_with_labels(text: &str) -> Option<Vec<ConfiguredMeter>> {
+    let mut meters: Vec<ConfiguredMeter> = Vec::new();
     if !text.is_empty() {
         for entry in text.split(',') {
-            let (socket, unit) = entry.trim().rsplit_once('/')?;
+            let trimmed = entry.trim();
+            let (addr_part, label) = match trimmed.split_once('=') {
+                Some((left, right)) => (left.trim(), Some(validate_meter_label(right)?)),
+                None => (trimmed, None),
+            };
+            let (socket, unit) = addr_part.rsplit_once('/')?;
             let socket = socket.parse::<std::net::SocketAddr>().ok()?;
             let unit = unit.parse::<u8>().ok()?;
-            if socket.port() == 0 || !(1..=247).contains(&unit) || meters.contains(&(socket, unit))
+            if socket.port() == 0
+                || !(1..=247).contains(&unit)
+                || meters.iter().any(|m| m.socket == socket && m.unit == unit)
             {
                 return None;
             }
-            meters.push((socket, unit));
+            meters.push(ConfiguredMeter {
+                socket,
+                unit,
+                label,
+            });
         }
     }
     Some(meters)
+}
+
+/// @brief Decode unique meter identities; reject broadcast units, zero ports and duplicate aliases.
+/// @details Backward-compatible projection of `parse_meters_with_labels` discarding optional labels.
+///          Complexity: O(length).
+/// @param text Comma-separated socket/unit[=Label] entries; empty denotes no meters.
+/// @return Canonical socket addresses and unit numbers in configuration order.
+/// @satisfies REQ-087
+pub fn parse_meters(text: &str) -> Option<Vec<(std::net::SocketAddr, u8)>> {
+    parse_meters_with_labels(text)
+        .map(|entries| entries.into_iter().map(|m| (m.socket, m.unit)).collect())
 }
 
 /// @brief Decode one optional Modbus RTU device identity (`IP:port/unit`).
@@ -503,7 +600,7 @@ pub const CAPTURE: SectionSpec = SectionSpec {
         ParamSpec {
             token: "devices",
             type_label: "Meters",
-            description: "Meter addresses and unit numbers.",
+            description: "Meter addresses, unit numbers, and optional labels.",
             default: "",
             enum_values: &[],
         },
@@ -619,20 +716,58 @@ pub const LOGGING: SectionSpec = SectionSpec {
         ParamSpec {
             token: "debug-sections",
             type_label: "Debug sections",
-            description: "Enabled debug sections (all or comma-separated lifecycle,http,rest,capture,modbus,history,alerting,pushover,config).",
+            description: "Enabled debug sections (all or comma-separated lifecycle,http,rest,capture,modbus,history,alerting,pushover,config,update).",
             default: "all",
             enum_values: &[],
         },
     ],
 };
 
+/// @brief Automatic live self-update settings for service mode (REQ-134).
+/// @satisfies REQ-134 REQ-135 REQ-143
+pub const AUTO_UPDATE: SectionSpec = SectionSpec {
+    token: AUTO_UPDATE_SECTION_TOKEN,
+    description: "Automatic live service self-update and post-restart notification.",
+    params: &[
+        ParamSpec {
+            token: "enabled",
+            type_label: "Selection",
+            description: "Enable automatic live self-updating in service mode.",
+            default: DEFAULT_AUTO_UPDATE_ENABLED,
+            enum_values: AUTO_UPDATE_ENABLED_ENUM,
+        },
+        ParamSpec {
+            token: "check-seconds",
+            type_label: "Positive integer",
+            description: "Interval in seconds between automatic release checks.",
+            default: DEFAULT_AUTO_UPDATE_CHECK_SECONDS,
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "pushover-priority",
+            type_label: "Selection",
+            description: "Pushover priority for post-update notifications (-2 lowest to 2 emergency).",
+            default: DEFAULT_AUTO_UPDATE_PUSHOVER_PRIORITY,
+            enum_values: PUSHOVER_PRIORITY_ENUM,
+        },
+    ],
+};
+
 /// @brief Canonical configuration schema (DES-010).
 /// @details Declaration order defines canonical display order: `version_check`,
-///          `http`, `rest`, `capture`, `alerting`, and `logging`. Transport
-///          constants of the version check stay hardcoded (CTN-008) and
-///          notification colors stay hardcoded in `colors.rs` (REQ-040).
-/// @satisfies CTN-015 DES-010 REQ-130
-pub const SCHEMA: &[SectionSpec] = &[VERSION_CHECK_SECTION, HTTP, REST, CAPTURE, ALERTING, LOGGING];
+///          `http`, `rest`, `capture`, `alerting`, `logging`, and `auto_update`.
+///          Transport constants of the version check stay hardcoded (CTN-008)
+///          and notification colors stay hardcoded in `colors.rs` (REQ-040).
+/// @satisfies CTN-015 DES-010 REQ-130 REQ-134
+pub const SCHEMA: &[SectionSpec] = &[
+    VERSION_CHECK_SECTION,
+    HTTP,
+    REST,
+    CAPTURE,
+    ALERTING,
+    LOGGING,
+    AUTO_UPDATE,
+];
 
 /// @brief Access the canonical configuration schema.
 /// @return Ordered slice of section descriptors.

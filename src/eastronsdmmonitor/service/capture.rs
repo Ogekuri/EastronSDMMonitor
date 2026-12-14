@@ -25,7 +25,8 @@ use super::history::{cutoff, write_dirty_snapshots, Device, History, Values};
 use super::meter::METRICS;
 use super::supervisor::{Service, ServiceContext, ServiceError, SlotId, StopToken};
 use super::syslog::{DebugSection, SyslogLogger};
-use crate::eastronsdmmonitor::{config, version_check};
+use crate::eastronsdmmonitor::config::{self, ConfiguredMeter};
+use crate::eastronsdmmonitor::version_check;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io;
@@ -55,8 +56,8 @@ pub struct Capture;
 ///          reconfiguration check of the loop.
 #[derive(PartialEq)]
 struct Settings {
-    /// @brief Ordered endpoint and unit pairs (REQ-087).
-    devices: Vec<Device>,
+    /// @brief Ordered configured meters with optional labels (REQ-087).
+    meters: Vec<ConfiguredMeter>,
     /// @brief Monotonic polling period (REQ-088).
     poll: Duration,
     /// @brief Monotonic checkpoint period (REQ-093).
@@ -102,8 +103,10 @@ impl Settings {
             .flatten()
             .map(|(endpoint, _)| endpoint);
         Ok(Self {
-            devices: config::parse_meters(capture["devices"].as_str().ok_or_else(invalid)?)
-                .ok_or_else(invalid)?,
+            meters: config::parse_meters_with_labels(
+                capture["devices"].as_str().ok_or_else(invalid)?,
+            )
+            .ok_or_else(invalid)?,
             poll: Duration::from_secs(u64::from(number("poll-seconds")?)),
             save: Duration::from_secs(u64::from(number("save-seconds")?)),
             months: number("retention-months")?,
@@ -115,7 +118,7 @@ impl Settings {
     /// @brief Collect every active gateway socket address across meters and the physical alarm.
     /// @return Endpoints whose shared TCP sessions must remain open.
     fn active_endpoints(&self) -> Vec<SocketAddr> {
-        let mut endpoints: Vec<SocketAddr> = self.devices.iter().map(|(socket, _)| *socket).collect();
+        let mut endpoints: Vec<SocketAddr> = self.meters.iter().map(|m| m.socket).collect();
         if let Some(alarm_endpoint) = self.alarm_endpoint {
             if !endpoints.contains(&alarm_endpoint) {
                 endpoints.push(alarm_endpoint);
@@ -168,6 +171,7 @@ fn acquire(
 
 /// @brief Publish the REST projection of the retained readings and combined active power on the shared board.
 /// @details One row per configured device in configuration order: `id` (`endpoint/unit`),
+///          `label` (optional configured string or JSON `null`),
 ///          `epoch` of the latest sample (JSON `null` before the first sample), `error` text of
 ///          the last failed sweep, and `values` in display units (JSON `null` for an unavailable
 ///          quantity; a measured zero stays `0`). `totals` sums the additive quantities over the
@@ -176,19 +180,20 @@ fn acquire(
 ///          `ServiceBoard::total_active_power` so the `alerting` slot reads the exact combined
 ///          active power without re-parsing JSON (REQ-099). Complexity: O(devices x metrics).
 /// @param context Execution context holding the board.
-/// @param devices Configured devices in order.
+/// @param meters Configured meters in order (with optional labels).
 /// @param history Retained readings.
 /// @param errors Last acquisition error per device.
-/// @satisfies REQ-095 REQ-097 REQ-099
+/// @satisfies REQ-087 REQ-095 REQ-097 REQ-099
 fn publish(
     context: &ServiceContext,
-    devices: &[Device],
+    meters: &[ConfiguredMeter],
     history: &History,
     errors: &BTreeMap<Device, String>,
 ) {
     let mut sums = [Some(0.0); METRICS.len()];
     let mut rows = Vec::new();
-    for &device in devices {
+    for meter in meters {
+        let device = (meter.socket, meter.unit);
         let sample = history.latest(device);
         let mut metrics = serde_json::Map::new();
         for (i, (_, name, _, scale, _)) in METRICS.iter().enumerate() {
@@ -199,7 +204,13 @@ fn publish(
             metrics.insert((*name).into(), json!(value));
             sums[i] = sums[i].zip(value).map(|(a, b)| a + b);
         }
-        rows.push(json!({"id":format!("{}/{}", device.0, device.1), "epoch":sample.map(|s| s.0), "error":errors.get(&device), "values":metrics}));
+        rows.push(json!({
+            "id": format!("{}/{}", device.0, device.1),
+            "label": meter.label,
+            "epoch": sample.map(|s| s.0),
+            "error": errors.get(&device),
+            "values": metrics
+        }));
     }
     let mut totals = serde_json::Map::new();
     let mut units = serde_json::Map::new();
@@ -208,11 +219,11 @@ fn publish(
         if *additive {
             totals.insert(
                 (*name).into(),
-                json!(sums[i].filter(|_| !devices.is_empty())),
+                json!(sums[i].filter(|_| !meters.is_empty())),
             );
         }
     }
-    let combined_active_power = sums[ACTIVE_POWER_METRIC_INDEX].filter(|_| !devices.is_empty());
+    let combined_active_power = sums[ACTIVE_POWER_METRIC_INDEX].filter(|_| !meters.is_empty());
     context.board.set_total_active_power(combined_active_power);
     if let Ok(mut view) = context.board.meters.lock() {
         *view = json!({"devices":rows, "totals":totals, "units":units});
@@ -255,15 +266,15 @@ fn checkpoint_shared(
 
 /// @brief Publish the REST projection from the shared `RwLock<History>` under a brief read lock (DES-133).
 /// @param context Execution context holding the board.
-/// @param devices Configured devices in order.
+/// @param meters Configured meters in order (with optional labels).
 /// @param errors Last acquisition error per device.
 fn publish_shared(
     context: &ServiceContext,
-    devices: &[Device],
+    meters: &[ConfiguredMeter],
     errors: &BTreeMap<Device, String>,
 ) {
     if let Ok(guard) = context.board.history.read() {
-        publish(context, devices, &guard, errors);
+        publish(context, meters, &guard, errors);
     }
 }
 
@@ -307,7 +318,7 @@ impl Service for Capture {
         let mut errors = BTreeMap::new();
         let mut next = Instant::now();
         let mut saved = next;
-        publish_shared(&context, &settings.devices, &errors);
+        publish_shared(&context, &settings.meters, &errors);
         while !context.stop.is_stopped() {
             let effective = Settings::load(&context, &home)?;
             if effective != settings {
@@ -339,23 +350,24 @@ impl Service for Capture {
                 }
                 settings = effective;
                 context.bus.retain_endpoints(&settings.active_endpoints());
-                errors.retain(|d, _| settings.devices.contains(d));
+                errors.retain(|d, _| settings.meters.iter().any(|m| (m.socket, m.unit) == *d));
                 next = Instant::now();
                 saved = Instant::now();
                 if let Ok(mut guard) = context.board.history.write() {
                     guard.expire(cutoff(version_check::now_epoch(), settings.months));
                 }
-                publish_shared(&context, &settings.devices, &errors);
+                publish_shared(&context, &settings.meters, &errors);
             }
             if Instant::now() >= next {
                 next = Instant::now() + settings.poll;
                 if let Ok(mut guard) = context.board.history.write() {
                     guard.expire(cutoff(version_check::now_epoch(), settings.months));
                 }
-                if !settings.devices.is_empty() {
+                if !settings.meters.is_empty() {
                     context.board.record_request(SlotId::DataCaptureMonitoring);
                 }
-                for &device in &settings.devices {
+                for meter in &settings.meters {
+                    let device = (meter.socket, meter.unit);
                     if context.stop.is_stopped() {
                         break;
                     }
@@ -382,7 +394,7 @@ impl Service for Capture {
                         }
                     }
                 }
-                publish_shared(&context, &settings.devices, &errors);
+                publish_shared(&context, &settings.meters, &errors);
             }
             if saved.elapsed() >= settings.save {
                 match checkpoint_shared(

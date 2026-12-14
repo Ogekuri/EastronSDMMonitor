@@ -20,14 +20,16 @@
 //!          - `meter`: RTU request/reply transactions (FC04 reads and FC05 coil writes) and quantity table.
 //!          - `history`: retained readings, retention window, and shard checkpoints.
 //!          - `alerting`: `alerting` slot; four-state hysteresis FSM, Pushover, and RS-485 physical alarm.
+//!          - `auto_update`: `auto-update` slot; periodic release checks, SHA-256 verification, smoke-test, atomic install, and restart.
 //!          - `pushover`: blocking Pushover HTTPS notification client.
 //!          - `web_app`: `http-server` slot serving the status application and proxying `/api/*`.
 //!          - `web_push`: RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push manager.
 //!          - `rest_api`: `rest-api` slot serving `/api/status`, `/api/history`, and `/api/push/*`.
 //!          - `system_metrics`: `/proc` sampler of CPU, load, and memory.
-//! @satisfies CTN-015 DES-111 DES-126 DES-127 DES-130 DES-131 PRJ-010 PRJ-013 PRJ-014 REQ-130 REQ-131
+//! @satisfies CTN-015 DES-111 DES-126 DES-127 DES-130 DES-131 PRJ-010 PRJ-013 PRJ-014 PRJ-015 REQ-130 REQ-131
 
 pub mod alerting;
+pub mod auto_update;
 pub mod bus;
 pub mod capture;
 pub mod history;

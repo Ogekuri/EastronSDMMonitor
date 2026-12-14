@@ -28,6 +28,7 @@
 !package-lock.json
 !package.json
 !eslint.config.js
+!build.rs
 !src/
 !src/**/*
 !docs/

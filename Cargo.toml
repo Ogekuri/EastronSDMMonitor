@@ -10,7 +10,7 @@ authors = ["Francesco Rolando"]
 keywords = ["cargo", "cli", "github", "template", "crates"]
 categories = ["command-line-utilities"]
 default-run = "eastronsdmmonitor"
-include = ["/src/", "/tests/", "/README.md", "/LICENSE"]
+include = ["/build.rs", "/src/", "/tests/", "/README.md", "/LICENSE"]
 
 [lib]
 name = "eastronsdmmonitor"
@@ -26,8 +26,10 @@ path = "src/bin/sdm.rs"
 
 [dependencies]
 base64 = "0.23"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 ring = "0.17"
 serde_json = { version = "1", features = ["preserve_order"] }
+tar = "0.4"
 unicode-width = "0.2"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 

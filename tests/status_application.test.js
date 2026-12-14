@@ -1225,3 +1225,137 @@ test("Service Worker init awaits ready, prefetches VAPID key, and preserves user
   assert.equal(vapidCalls, 2, "fetches VAPID key on-demand when not yet cached");
   assert.equal(fallbackApp.api.appState.pushSubscription, fakeSubscription);
 });
+
+// @satisfies REQ-096 REQ-123 REQ-126 REQ-132 REQ-133 TST-075
+test("Power (W) is default active tab, meter labels render in cards/legend/detail, and Wh mode shows visible-series window sum", async () => {
+  // HTML tab order: Power (W) first and active, Energy (Wh) second; SW cache bumped to v3.
+  const powerIdx = HTML_SOURCE.indexOf('id="metric-power"');
+  const energyIdx = HTML_SOURCE.indexOf('id="metric-energy"');
+  assert.ok(powerIdx > 0 && energyIdx > powerIdx, "Power (W) button precedes Energy (Wh)");
+  assert.match(HTML_SOURCE, /id="metric-power"[^>]*class="seg-btn active"/);
+  assert.doesNotMatch(HTML_SOURCE, /id="metric-energy"[^>]*class="seg-btn active"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v3"/);
+
+  const LABELED_METERS = {
+    devices: [
+      {
+        id: "192.0.2.10:1470/1",
+        label: "UPS",
+        epoch: 1735689600,
+        error: null,
+        values: { "Active power": 310, Current: 1.4 },
+      },
+      {
+        id: "192.0.2.11:1470/3",
+        label: "Main",
+        epoch: 1735689600,
+        error: null,
+        values: { "Active power": 1240, Current: 5.5 },
+      },
+      {
+        id: "192.0.2.12:1470/5",
+        label: null,
+        epoch: 1735689600,
+        error: null,
+        values: { "Active power": 50, Current: 0.2 },
+      },
+    ],
+    totals: { "Active power": 1600, Current: 7.1 },
+    units: { "Active power": "W", Current: "A" },
+  };
+  const LABELED_HISTORY = {
+    from: 1735682400,
+    to: 1735689600,
+    bucket_seconds: 3600,
+    available_from: 1735682400,
+    available_to: 1735689600,
+    total_energy_wh: 1500,
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "UPS", index: 0, total_energy_wh: 500 },
+      { id: "192.0.2.11:1470/3", label: "Main", index: 1, total_energy_wh: 1000 },
+      { id: "192.0.2.12:1470/5", label: null, index: 2, total_energy_wh: 0 },
+    ],
+    buckets: [
+      {
+        start: 1735682400,
+        end: 1735686000,
+        total_energy_wh: 400,
+        total_avg_power_w: 900,
+        total_peak_power_w: 1100,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 150, avg_power_w: 200, peak_power_w: 250, samples: 10 },
+          "192.0.2.11:1470/3": { energy_wh: 250, avg_power_w: 700, peak_power_w: 850, samples: 10 },
+          "192.0.2.12:1470/5": { energy_wh: 0, avg_power_w: 0, peak_power_w: 0, samples: 0 },
+        },
+      },
+      {
+        start: 1735686000,
+        end: 1735689600,
+        total_energy_wh: 1100,
+        total_avg_power_w: 1400,
+        total_peak_power_w: 1600,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 350, avg_power_w: 280, peak_power_w: 320, samples: 10 },
+          "192.0.2.11:1470/3": { energy_wh: 750, avg_power_w: 1120, peak_power_w: 1280, samples: 10 },
+          "192.0.2.12:1470/5": { energy_wh: 0, avg_power_w: 0, peak_power_w: 0, samples: 0 },
+        },
+      },
+    ],
+  };
+
+  const app = loadApplication([statusWith(LABELED_METERS)], { historyResponse: LABELED_HISTORY });
+  await settled();
+
+  // Default active metric on startup is Power (W).
+  assert.equal(app.api.appState.history.metric, "power");
+
+  // Meter Readings cards: label as <h3> title + raw ID as .meter-subtitle; fallback to raw ID when unlabeled.
+  const cards = app.panel.children;
+  assert.equal(cards.length, 4);
+  assert.equal(cards[0].children[0].textContent, "UPS");
+  assert.equal(cards[0].children[1].className, "meter-subtitle");
+  assert.equal(cards[0].children[1].textContent, "192.0.2.10:1470/1");
+  assert.equal(cards[1].children[0].textContent, "Main");
+  assert.equal(cards[1].children[1].className, "meter-subtitle");
+  assert.equal(cards[1].children[1].textContent, "192.0.2.11:1470/3");
+  assert.equal(cards[2].children[0].textContent, "192.0.2.12:1470/5");
+  assert.notEqual(cards[2].children[1].className, "meter-subtitle");
+
+  // Legend in Live Power (W) mode displays labels + instantaneous live Active power from /api/status.
+  const legendTextsPowerLive = app.document
+    .getElementById("history-legend")
+    .children.map((btn) => btn.children[1].textContent);
+  assert.equal(legendTextsPowerLive[0], "UPS (310 W)");
+  assert.match(legendTextsPowerLive[1], /^Main \(1[,.]?240 W\)$/);
+  assert.equal(legendTextsPowerLive[2], "192.0.2.12:1470/5 (50 W)");
+
+  // Non-live Power (W) mode falls back to latest non-empty bucket avg_power_w.
+  app.api.appState.history.live = false;
+  app.api.renderHistoryChart();
+  const legendTextsPowerHistorical = app.document
+    .getElementById("history-legend")
+    .children.map((btn) => btn.children[1].textContent);
+  assert.equal(legendTextsPowerHistorical[0], "UPS (280 W)");
+  assert.match(legendTextsPowerHistorical[1], /^Main \(1[,.]?120 W\)$/);
+  assert.equal(legendTextsPowerHistorical[2], "192.0.2.12:1470/5 (—)");
+
+  // Switch to Energy (Wh) mode: legend displays latest non-empty bucket energy_wh,
+  // and summary displays total window Wh sum with per-source breakdown.
+  app.api.appState.history.metric = "energy";
+  app.api.renderHistoryChart();
+  const legendTextsEnergy = app.document
+    .getElementById("history-legend")
+    .children.map((btn) => btn.children[1].textContent);
+  assert.equal(legendTextsEnergy[0], "UPS (350.0 Wh)");
+  assert.equal(legendTextsEnergy[1], "Main (750.0 Wh)");
+  assert.equal(legendTextsEnergy[2], "192.0.2.12:1470/5 (—)");
+  const summaryAll = app.document.getElementById("history-summary").textContent;
+  assert.match(summaryAll, /Total 1\.50 kWh \(UPS: 500\.0 Wh · Main: 1\.00 kWh · 192\.0\.2\.12:1470\/5: 0\.00 Wh\)/);
+
+  // Hiding UPS via legend filter updates both total sum and per-source breakdown.
+  app.api.appState.history.hiddenDevices.add("192.0.2.10:1470/1");
+  app.api.renderHistoryChart();
+  const summaryFiltered = app.document.getElementById("history-summary").textContent;
+  assert.match(summaryFiltered, /Total 1\.00 kWh \(Main: 1\.00 kWh · 192\.0\.2\.12:1470\/5: 0\.00 Wh\)/);
+  assert.doesNotMatch(summaryFiltered, /UPS:/);
+});

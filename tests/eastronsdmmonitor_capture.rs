@@ -544,10 +544,10 @@ fn test_read_metric_validates_replies_over_loopback() {
 ///        embedded status application executed under Node renders units, placeholders, totals,
 ///        reverse-proxy relative URLs, multi-device profiles, pressure gauge, stacked history
 ///        chart, and automatic light/dark theming with conditional dark-theme fallback.
-/// @details expected_output = `node --test --test-reporter=tap` exits `0` with fifteen passing
+/// @details expected_output = `node --test --test-reporter=tap` exits `0` with sixteen passing
 ///          subtests and no failing line; expected_exception = none. Installed-only condition:
 ///          Node absent prints `SKIP:` and returns.
-/// @satisfies REQ-077 REQ-096 REQ-097 REQ-110 REQ-117 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073
+/// @satisfies REQ-077 REQ-096 REQ-097 REQ-110 REQ-117 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075
 #[test]
 fn test_status_application_node_suite_renders_cached_meters() {
     let node = match optional_tool("node") {
@@ -572,7 +572,7 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 15\n"), "{stdout}");
+    assert!(stdout.contains("# pass 16\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
 }
@@ -647,4 +647,50 @@ fn test_history_query_consumption_deltas_power_fallback_and_360_clamp() {
     assert!(history.snapshot_dirty_shards().is_empty());
     let reloaded = History::load(sandbox.path(), &StopToken::new()).unwrap();
     assert_eq!(reloaded.latest(meter_a).map(|s| s.0), Some(SAMPLE_DAY + 240));
+}
+
+/// @brief REQ-087, REQ-115 (TST-075): optional meter labels parse, validate, trim,
+///        and propagate into `/api/history` `devices[].label`.
+/// @details expected_output = valid labeled/unlabeled meters parse cleanly; invalid
+///          labels (empty after `=`, >64 chars, control chars, duplicate `(socket, unit)`)
+///          are rejected; `query_consumption_with_labels` emits string label or `null`;
+///          expected_exception = none.
+/// @satisfies REQ-087 REQ-115 TST-075
+#[test]
+fn test_meter_labels_parsing_validation_and_history_propagation() {
+    let parsed = config::parse_meters_with_labels(
+        "192.0.2.10:1470/1=UPS, 192.0.2.11:1470/3 = Main , 192.0.2.12:1470/5",
+    )
+    .expect("valid mixed labeled and unlabeled meters");
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].label.as_deref(), Some("UPS"));
+    assert_eq!(parsed[1].label.as_deref(), Some("Main"));
+    assert_eq!(parsed[2].label, None);
+
+    let max_label = "A".repeat(config::MAX_METER_LABEL_CHARS);
+    assert!(config::parse_meters_with_labels(&format!("192.0.2.10:1470/1={max_label}")).is_some());
+    let over_label = "A".repeat(config::MAX_METER_LABEL_CHARS + 1);
+    for invalid in [
+        "192.0.2.10:1470/1=",
+        "192.0.2.10:1470/1=   ",
+        "192.0.2.10:1470/1=Bad\nLabel",
+        "192.0.2.10:1470/1=UPS,192.0.2.10:1470/1=Main",
+        &format!("192.0.2.10:1470/1={over_label}"),
+    ] {
+        assert!(
+            config::parse_meters_with_labels(invalid).is_none(),
+            "expected invalid meter label list: {invalid}"
+        );
+    }
+
+    let history = History::default();
+    let doc = history.query_consumption_with_labels(SAMPLE_DAY, SAMPLE_DAY + 600, Some(300), &parsed);
+    let devices = doc["devices"].as_array().expect("devices array");
+    assert_eq!(devices.len(), 3);
+    assert_eq!(devices[0]["id"], "192.0.2.10:1470/1");
+    assert_eq!(devices[0]["label"], "UPS");
+    assert_eq!(devices[1]["id"], "192.0.2.11:1470/3");
+    assert_eq!(devices[1]["label"], "Main");
+    assert_eq!(devices[2]["id"], "192.0.2.12:1470/5");
+    assert!(devices[2]["label"].is_null());
 }
