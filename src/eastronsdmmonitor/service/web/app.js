@@ -15,7 +15,7 @@
  *          `prefers-color-scheme` with reactive live updates and renders a conditional
  *          dark-theme fallback toggle (enabled by default) only when automatic detection is
  *          unavailable (REQ-128, REQ-129). Complexity: O(buckets x devices) per chart render.
- * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144
+ * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145
  */
 
 const STATUS_URL = "./api/status";
@@ -171,6 +171,7 @@ const elements = {
   kpiThreshold: document.getElementById("kpi-threshold"),
   kpiMargin: document.getElementById("kpi-margin"),
   kpiPeak: document.getElementById("kpi-peak"),
+  gaugeMeters: document.getElementById("gauge-meters"),
   alerting: document.getElementById("alerting-panel"),
   pushSubscriberCount: document.getElementById("push-subscriber-count"),
   pushStatusText: document.getElementById("push-status-text"),
@@ -197,6 +198,7 @@ const elements = {
   historyApplyRangeBtn: document.getElementById("history-apply-range"),
   historyChart: document.getElementById("history-chart"),
   historyDetail: document.getElementById("history-detail"),
+  historyTotals: document.getElementById("history-totals"),
   historyLegend: document.getElementById("history-legend"),
   application: document.getElementById("application-fields"),
   threads: document.getElementById("thread-rows"),
@@ -221,6 +223,7 @@ const appState = {
   lastAlertState: null,
   lastAlerting: null,
   latestMeters: {},
+  lastMetersView: null,
   activeTab: "dashboard",
   swRegistration: null,
   pushSubscription: null,
@@ -252,6 +255,22 @@ const appState = {
 function getThemePalette(theme) {
   const active = theme != null ? theme : appState.theme;
   return active === "light" ? THEME_PALETTES.light : THEME_PALETTES.dark;
+}
+
+/**
+ * @brief Return the theme-synchronized series color for a zero-based meter index (REQ-128, REQ-133, REQ-145).
+ * @details Centralizes meter color lookup on `getThemePalette(theme).series` so Dashboard sensor tiles,
+ *          History stacked bars, History visible totals, and History legend share exact color parity across
+ *          dark and light themes. Complexity: O(1). Side effects: none.
+ * @param {number} index Zero-based meter index.
+ * @param {string} [theme] Optional theme name (`"light"` or `"dark"`, defaults to `appState.theme`).
+ * @return {string} CSS hex color string.
+ * @satisfies REQ-128 REQ-133 REQ-145
+ */
+function getSeriesColor(index, theme) {
+  const seriesPalette = getThemePalette(theme).series;
+  const safeIndex = Math.max(0, Number(index) || 0);
+  return seriesPalette[safeIndex % seriesPalette.length];
 }
 
 /**
@@ -354,6 +373,7 @@ function applyTheme(theme, mode, options) {
 
   if (opts.rerender !== false) {
     renderPowerGauge(appState.lastPowerWatts, appState.lastThresholdWatts, appState.lastAlerting);
+    renderGaugeMeters(appState.lastMetersView);
     if (appState.history.data) {
       renderHistoryChart();
     }
@@ -505,12 +525,27 @@ function syncIosInstallGuidance(profile) {
 }
 
 /**
- * @brief Apply the detected device profile to `document.documentElement`, header badge, and iOS install guides (REQ-121, REQ-122).
+ * @brief Determine whether a client profile requires compact mobile portrait History chart geometry (REQ-121, REQ-125).
+ * @details Returns `true` when `deviceType === "mobile"` and `orientation === "portrait"`.
+ *          Complexity: O(1). Side effects: none.
+ * @param {object|null|undefined} [profile] Device profile object (defaults to `appState.deviceProfile`).
+ * @return {boolean} `true` for mobile portrait compact chart layout.
+ * @satisfies REQ-121 REQ-125
+ */
+function isCompactHistoryProfile(profile) {
+  const active = profile !== undefined ? profile : appState.deviceProfile;
+  return Boolean(active && active.deviceType === "mobile" && active.orientation === "portrait");
+}
+
+/**
+ * @brief Apply the detected device profile to `document.documentElement`, header badge, iOS install guides, and compact chart layout (REQ-121, REQ-122, REQ-125).
  * @param {object} profile Output of `detectDeviceProfile`.
- * @satisfies REQ-121 REQ-122
+ * @satisfies REQ-121 REQ-122 REQ-125
  */
 function applyDeviceProfile(profile) {
+  const prevCompact = isCompactHistoryProfile(appState.deviceProfile);
   appState.deviceProfile = profile;
+  const nextCompact = isCompactHistoryProfile(profile);
   if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
     document.documentElement.setAttribute("data-device", profile.deviceType);
     document.documentElement.setAttribute("data-os", profile.os);
@@ -530,6 +565,9 @@ function applyDeviceProfile(profile) {
     elements.iosInstallBanner.hidden = !(profile.os === "ios" && !profile.standalone && !dismissed);
   }
   syncIosInstallGuidance(profile);
+  if (prevCompact !== nextCompact && appState.history.data) {
+    renderHistoryChart();
+  }
 }
 
 /**
@@ -1064,16 +1102,18 @@ function deviceDisplayName(dev) {
  * @details Resolves each meter display name by preferring live `deviceLabels` from `/api/status`
  *          when the meter ID is present (clearing stale `/api/history` labels if explicitly removed),
  *          falling back to `/api/history` `dev.label` only for meters absent from `deviceLabels`,
- *          and finally falling back to `dev.id`. Complexity: O(devices * buckets).
+ *          and finally falling back to `dev.id`. Supports `compact` mobile portrait viewBox geometry
+ *          and anchors edge X-axis ticks cleanly so labels never clip. Complexity: O(devices * buckets).
  * @param {object|null} historyData JSON payload returned by `GET /api/history`.
- * @param {object} options `{ metric, scale, hiddenDevices, thresholdWatts, live, liveDevicePower, deviceLabels }`.
+ * @param {object} options `{ metric, scale, hiddenDevices, thresholdWatts, theme, live, liveDevicePower, deviceLabels, compact }`.
  * @return {object} Pure chart layout model for SVG rendering and unit testing.
- * @satisfies REQ-115 REQ-125 REQ-126 REQ-132 REQ-133
+ * @satisfies REQ-115 REQ-121 REQ-125 REQ-126 REQ-132 REQ-133
  */
 function computeChartModel(historyData, options) {
   const opts = options || {};
   const metric = opts.metric === "power" ? "power" : "energy";
   const scale = opts.scale === "log" ? "log" : "linear";
+  const compact = Boolean(opts.compact);
   const hidden =
     opts.hiddenDevices && typeof opts.hiddenDevices.has === "function"
       ? opts.hiddenDevices
@@ -1087,19 +1127,19 @@ function computeChartModel(historyData, options) {
     ? opts.deviceLabels
     : {};
 
-  const width = 920;
-  const height = 286;
-  const padLeft = 64;
-  const padRight = 18;
-  const padTop = 18;
-  const padBottom = 38;
+  const width = compact ? 460 : 920;
+  const height = compact ? 260 : 286;
+  const padLeft = compact ? 54 : 64;
+  const padRight = compact ? 14 : 18;
+  const padTop = compact ? 14 : 18;
+  const padBottom = compact ? 34 : 38;
+  const maxXTicks = compact ? 4 : 6;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
   const rawDevices = historyData && Array.isArray(historyData.devices) ? historyData.devices : [];
   const rawBuckets = historyData && Array.isArray(historyData.buckets) ? historyData.buckets : [];
 
-  const seriesPalette = getThemePalette(opts.theme).series;
   const devices = rawDevices.map((dev, index) => {
     const hasLiveLabel = Object.prototype.hasOwnProperty.call(deviceLabels, dev.id);
     const rawLabel = hasLiveLabel
@@ -1134,7 +1174,7 @@ function computeChartModel(historyData, options) {
       id: dev.id,
       label: rawLabel,
       displayName: rawLabel || dev.id,
-      color: seriesPalette[index % seriesPalette.length],
+      color: getSeriesColor(index, opts.theme),
       hidden: hidden.has(dev.id),
       totalEnergyWh: Number(dev.total_energy_wh) || 0,
       windowEnergyWh,
@@ -1146,6 +1186,7 @@ function computeChartModel(historyData, options) {
   const visibleDeviceTotals = visibleDevices.map((dev) => ({
     id: dev.id,
     displayName: dev.displayName,
+    color: dev.color,
     energyWh: dev.windowEnergyWh,
   }));
 
@@ -1254,27 +1295,33 @@ function computeChartModel(historyData, options) {
   const span = Math.max(60, to - from);
   const xTicks = [];
   if (bucketUnit === "month" && bars.length > 0) {
-    const step = Math.max(1, Math.ceil(bars.length / 6));
+    const step = Math.max(1, Math.ceil(bars.length / maxXTicks));
     for (let i = 0; i < bars.length; i += step) {
+      const x = padLeft + (i + 0.5) * slotW;
       xTicks.push({
-        x: padLeft + (i + 0.5) * slotW,
+        x,
+        anchor: x + 24 > width ? "end" : "middle",
         label: formatAxisTime(bars[i].start, span, "month"),
       });
     }
     const lastIdx = bars.length - 1;
     if (lastIdx > 0 && lastIdx % step !== 0) {
+      const x = padLeft + (lastIdx + 0.5) * slotW;
       xTicks.push({
-        x: padLeft + (lastIdx + 0.5) * slotW,
+        x,
+        anchor: x + 24 > width ? "end" : "middle",
         label: formatAxisTime(bars[lastIdx].start, span, "month"),
       });
     }
   } else {
-    const xTickCount = Math.min(6, Math.max(2, bars.length));
+    const xTickCount = Math.min(maxXTicks, Math.max(2, bars.length));
     for (let i = 0; i < xTickCount; i += 1) {
       const ratio = xTickCount > 1 ? i / (xTickCount - 1) : 0;
       const epoch = Math.round(from + ratio * span);
+      const anchor = i === 0 ? "start" : (i === xTickCount - 1 ? "end" : "middle");
       xTicks.push({
         x: padLeft + ratio * plotW,
+        anchor,
         label: formatAxisTime(epoch, span, bucketUnit),
       });
     }
@@ -1288,6 +1335,7 @@ function computeChartModel(historyData, options) {
   return {
     width,
     height,
+    compact,
     padLeft,
     padRight,
     padTop,
@@ -1387,6 +1435,57 @@ function renderHistoryDetail(bar, model) {
 }
 
 /**
+ * @brief Render the visible-window energy totals box with color-matched per-sensor breakdown and combined sum (REQ-128, REQ-133).
+ * @details Displayed between `#history-detail` and `#history-legend` in both Power (`W`) and Energy (`Wh`) modes.
+ *          Hides and clears `#history-totals` when no history model is available. Complexity: O(devices).
+ *          Side effects: mutates `#history-totals` DOM subtree and `hidden` state.
+ * @param {object|null} model Chart model produced by `computeChartModel`, or `null` when no history data is loaded.
+ * @satisfies REQ-128 REQ-133
+ */
+function renderHistoryTotals(model) {
+  if (!elements.historyTotals) {
+    return;
+  }
+  if (!model) {
+    elements.historyTotals.hidden = true;
+    elements.historyTotals.replaceChildren();
+    return;
+  }
+  elements.historyTotals.hidden = false;
+
+  const list = document.createElement("div");
+  list.className = "chart-totals-list";
+  for (const entry of model.visibleDeviceTotals || []) {
+    const item = document.createElement("span");
+    item.className = "chart-totals-item";
+    if (typeof item.setAttribute === "function") {
+      item.setAttribute("data-device-id", entry.id);
+    }
+    const swatch = document.createElement("span");
+    swatch.className = "legend-swatch";
+    if (swatch.style) {
+      swatch.style.backgroundColor = entry.color;
+    }
+    const label = document.createElement("span");
+    label.textContent = `${entry.displayName}:`;
+    const value = document.createElement("strong");
+    value.textContent = formatEnergy(entry.energyWh);
+    item.append(swatch, label, value);
+    list.appendChild(item);
+  }
+
+  const sum = document.createElement("span");
+  sum.className = "chart-totals-sum";
+  sum.textContent = `Total: ${formatEnergy(model.visibleEnergyTotal)}`;
+
+  if (list.children.length > 0) {
+    elements.historyTotals.replaceChildren(list, sum);
+  } else {
+    elements.historyTotals.replaceChildren(sum);
+  }
+}
+
+/**
  * @brief Render the interactive clickable per-meter legend below the chart with latest readings (REQ-126, REQ-132).
  * @param {object} model Chart model produced by `computeChartModel`.
  * @satisfies REQ-126 REQ-132
@@ -1449,6 +1548,7 @@ function renderHistoryChart() {
       ? "Loading consumption history…"
       : "No historical data loaded yet.";
     elements.historyChart.replaceChildren(empty);
+    renderHistoryTotals(null);
     return null;
   }
 
@@ -1469,6 +1569,7 @@ function renderHistoryChart() {
     live: appState.history.live,
     liveDevicePower,
     deviceLabels,
+    compact: isCompactHistoryProfile(),
   });
   const cPalette = getThemePalette().chart;
 
@@ -1499,6 +1600,7 @@ function renderHistoryChart() {
   });
 
   // Horizontal grid lines and Y-axis ticks
+  const axisFontSize = model.compact ? "10" : "10.5";
   for (const tick of model.yTicks) {
     svg.appendChild(createSvgEl("line", {
       x1: model.padLeft,
@@ -1512,7 +1614,7 @@ function renderHistoryChart() {
       x: model.padLeft - 8,
       y: (tick.y + 4).toFixed(1),
       fill: cPalette.axisText,
-      "font-size": "10.5",
+      "font-size": axisFontSize,
       "text-anchor": "end",
     }, tick.label));
   }
@@ -1523,8 +1625,8 @@ function renderHistoryChart() {
       x: tick.x.toFixed(1),
       y: model.height - 10,
       fill: cPalette.axisText,
-      "font-size": "10.5",
-      "text-anchor": "middle",
+      "font-size": axisFontSize,
+      "text-anchor": tick.anchor || "middle",
     }, tick.label));
   }
 
@@ -1693,6 +1795,7 @@ function renderHistoryChart() {
   }
 
   elements.historyChart.replaceChildren(svg);
+  renderHistoryTotals(model);
   renderHistoryLegend(model);
   if (appState.history.selectedBucketIndex != null && model.bars[appState.history.selectedBucketIndex]) {
     renderHistoryDetail(model.bars[appState.history.selectedBucketIndex], model);
@@ -2259,6 +2362,7 @@ function renderMeters(view) {
     }
   }
   appState.latestMeters = nextLatest;
+  appState.lastMetersView = view || null;
 
   const panel = document.getElementById("meters");
   if (!panel) {
@@ -2302,6 +2406,99 @@ function renderMeters(view) {
     return section;
   }));
   return labelsChanged;
+}
+
+/**
+ * @brief Render compact per-sensor live detail tiles beneath the Dashboard gauge KPI boxes with History color parity (REQ-128, REQ-145).
+ * @details Displays one `.gauge-meter` tile per configured meter with theme-synchronized left accent border and swatch,
+ *          configured meter label (falling back to raw ID), live Active power, positive load share percentage, and
+ *          available Voltage/Current or error diagnostic text. Hides `#gauge-meters` when no meters are present.
+ *          Complexity: O(devices). Side effects: mutates `#gauge-meters` DOM subtree and `hidden` state.
+ * @param {object|null|undefined} view REST `application.meters` snapshot containing `devices` and `totals`.
+ * @satisfies REQ-128 REQ-145
+ */
+function renderGaugeMeters(view) {
+  if (!elements.gaugeMeters) {
+    return;
+  }
+  if (!view || !Array.isArray(view.devices) || !view.devices.length) {
+    elements.gaugeMeters.hidden = true;
+    elements.gaugeMeters.replaceChildren();
+    return;
+  }
+
+  let totalPositivePower = 0;
+  const rawTotal = view.totals ? view.totals["Active power"] : null;
+  if (rawTotal != null && Number.isFinite(Number(rawTotal)) && Number(rawTotal) > 0) {
+    totalPositivePower = Number(rawTotal);
+  } else {
+    for (const dev of view.devices) {
+      const p = dev && dev.values ? dev.values["Active power"] : null;
+      if (p != null && Number.isFinite(Number(p)) && Number(p) > 0) {
+        totalPositivePower += Number(p);
+      }
+    }
+  }
+
+  const tiles = view.devices.map((dev, index) => {
+    const color = getSeriesColor(index);
+    const tile = document.createElement("div");
+    tile.className = "gauge-meter";
+    if (typeof tile.setAttribute === "function") {
+      tile.setAttribute("data-device-id", dev.id);
+    }
+    if (tile.style) {
+      tile.style.borderLeftColor = color;
+    }
+
+    const head = document.createElement("div");
+    head.className = "gauge-meter-head";
+    const swatch = document.createElement("span");
+    swatch.className = "legend-swatch";
+    if (swatch.style) {
+      swatch.style.backgroundColor = color;
+    }
+    const name = document.createElement("span");
+    name.className = "gauge-meter-name";
+    name.textContent = deviceDisplayName(dev);
+    head.append(swatch, name);
+
+    const rawPower = dev && dev.values ? dev.values["Active power"] : null;
+    const powerW = rawPower != null && Number.isFinite(Number(rawPower)) ? Number(rawPower) : null;
+    const powerEl = document.createElement("strong");
+    powerEl.className = "gauge-meter-power";
+    powerEl.textContent = formatPower(powerW);
+
+    const metaEl = document.createElement("span");
+    if (dev.error) {
+      metaEl.className = "gauge-meter-meta error";
+      metaEl.textContent = String(dev.error);
+    } else {
+      metaEl.className = "gauge-meter-meta";
+      const parts = [];
+      if (powerW != null && powerW > 0 && totalPositivePower > 0) {
+        parts.push(`${Math.round((powerW / totalPositivePower) * 100)}%`);
+      }
+      const rawVoltage = dev && dev.values ? dev.values.Voltage : null;
+      if (rawVoltage != null && Number.isFinite(Number(rawVoltage))) {
+        parts.push(`${Number(rawVoltage).toFixed(1)} V`);
+      }
+      const rawCurrent = dev && dev.values ? dev.values.Current : null;
+      if (rawCurrent != null && Number.isFinite(Number(rawCurrent))) {
+        parts.push(`${Number(rawCurrent).toFixed(2)} A`);
+      }
+      if (!parts.length) {
+        parts.push(dev.epoch == null ? "Waiting for sample" : "—");
+      }
+      metaEl.textContent = parts.join(" · ");
+    }
+
+    tile.append(head, powerEl, metaEl);
+    return tile;
+  });
+
+  elements.gaugeMeters.hidden = false;
+  elements.gaugeMeters.replaceChildren(...tiles);
 }
 
 /**
@@ -2562,6 +2759,7 @@ async function poll() {
     setConnection(`online (poll every ${POLL_INTERVAL_MS / 1000} s)`, true);
     renderApplication(status.application);
     const labelsChanged = renderMeters(status.application.meters);
+    renderGaugeMeters(status.application.meters);
     renderAlerting(status.application.alerting);
     maybeNotifyForeground(status.application.alerting);
 
@@ -2821,9 +3019,11 @@ function bindControls() {
 window.EastronSDMMonitor = {
   THEME_PALETTES,
   getThemePalette,
+  getSeriesColor,
   detectThemePreference,
   applyTheme,
   detectDeviceProfile,
+  isCompactHistoryProfile,
   applyDeviceProfile,
   computeGaugeModel,
   computeChartModel,
@@ -2834,6 +3034,8 @@ window.EastronSDMMonitor = {
   deviceDisplayName,
   urlBase64ToUint8Array,
   renderPowerGauge,
+  renderGaugeMeters,
+  renderHistoryTotals,
   renderHistoryChart,
   syncHistoryControls,
   setHistoryWindow,

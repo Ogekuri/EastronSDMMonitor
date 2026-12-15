@@ -2,7 +2,7 @@
 
 /**
  * @file status_application.test.js
- * @brief Node test suite of the embedded status application `app.js`, Service Worker `sw.js`, manifest, and icons (TST-060, TST-069, TST-070, TST-071, TST-072, TST-073).
+ * @brief Node test suite of the embedded status application `app.js`, Service Worker `sw.js`, manifest, and icons (TST-060, TST-069..TST-073, TST-075, TST-078).
  * @details Executes `app.js` inside a `node:vm` context built from a lightweight DOM stub, a
  *          scripted `fetch` router, and recorded `setInterval` callbacks so no timer, network, or
  *          browser is involved. Verifies reverse-proxy relative URLs (`./api/*`), `same-origin`
@@ -12,7 +12,7 @@
  *          Energy/Power metric switching, Linear/Log scaling, legend filtering, zoom math,
  *          automatic light/dark theme detection with reactive listeners and conditional dark-theme
  *          fallback toggle, and PWA manifest/icon integrity. Complexity: O(number of test scenarios).
- * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-144 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073
+ * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075 TST-078
  */
 
 const test = require("node:test");
@@ -149,7 +149,9 @@ function createDocument() {
           id === "ios-install-banner" ||
           id === "theme-toggle-wrap" ||
           id === "push-ios-guide" ||
-          id === "push-ios-guide-btn"
+          id === "push-ios-guide-btn" ||
+          id === "gauge-meters" ||
+          id === "history-totals"
         ) {
           el.hidden = true;
         }
@@ -913,7 +915,7 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
   assert.match(HTML_SOURCE, /id="push-ios-guide-btn"/);
   assert.match(HTML_SOURCE, /src="\.\/app\.js"/);
 
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v5"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v6"/);
   assert.match(SW_SOURCE, /"\.\/apple-touch-icon\.png"/, "Service Worker precaches root apple-touch-icon.png");
   assert.match(SW_SOURCE, /"\.\/icons\/apple-touch-icon-180\.png"/, "Service Worker precaches 180x180 apple-touch-icon");
   assert.match(SW_SOURCE, /\/api\//, "Service Worker bypasses /api/* cache");
@@ -1292,13 +1294,13 @@ test("Service Worker init awaits ready, prefetches VAPID key, and preserves user
 
 // @satisfies REQ-096 REQ-123 REQ-126 REQ-132 REQ-133 TST-075
 test("Power (W) is default active tab, meter labels render in cards/legend/detail, and Wh mode shows visible-series window sum", async () => {
-  // HTML tab order: Power (W) first and active, Energy (Wh) second; SW cache bumped to v5.
+  // HTML tab order: Power (W) first and active, Energy (Wh) second; SW cache bumped to v6.
   const powerIdx = HTML_SOURCE.indexOf('id="metric-power"');
   const energyIdx = HTML_SOURCE.indexOf('id="metric-energy"');
   assert.ok(powerIdx > 0 && energyIdx > powerIdx, "Power (W) button precedes Energy (Wh)");
   assert.match(HTML_SOURCE, /id="metric-power"[^>]*class="seg-btn active"/);
   assert.doesNotMatch(HTML_SOURCE, /id="metric-energy"[^>]*class="seg-btn active"/);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v5"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v6"/);
 
   const LABELED_METERS = {
     devices: [
@@ -1698,4 +1700,336 @@ test("Energy (Wh) mode hides 15m preset, promotes active 15m to 1h, locks fixed 
   assert.equal(bucketSelect.disabled, false);
   assert.equal(bucketSelect.value, "300");
   assert.equal(lastHistoryBucketParam(), "300");
+});
+
+// @satisfies REQ-121 REQ-125 TST-078
+test("mobile portrait History chart uses compact viewBox, removes dead container min-height, anchors edge X ticks, and re-renders on orientation change", async () => {
+  // CSS must not impose fixed min-height on .chart-stage; empty height lives strictly on .chart-empty.
+  assert.doesNotMatch(
+    CSS_SOURCE,
+    /\.chart-stage\s*\{[^}]*min-height:/s,
+    ".chart-stage must not define a fixed min-height that creates dead vertical space",
+  );
+  assert.match(
+    CSS_SOURCE,
+    /\.chart-empty\s*\{[^}]*min-height:\s*220px;/s,
+    ".chart-empty defines desktop empty-state min-height",
+  );
+  assert.match(
+    CSS_SOURCE,
+    /html\[data-device="mobile"\]\s+\.chart-empty\s*\{[^}]*min-height:\s*180px;/s,
+    "mobile .chart-empty defines compact empty-state min-height",
+  );
+
+  const MULTI_BUCKET_HISTORY = {
+    from: SAMPLE_EPOCH - 6 * 3600,
+    to: SAMPLE_EPOCH,
+    bucket_seconds: 3600,
+    available_from: SAMPLE_EPOCH - 6 * 3600,
+    available_to: SAMPLE_EPOCH,
+    total_energy_wh: 600,
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "UPS", index: 0, total_energy_wh: 600 },
+    ],
+    buckets: Array.from({ length: 6 }, (_, i) => ({
+      start: SAMPLE_EPOCH - (6 - i) * 3600,
+      end: SAMPLE_EPOCH - (5 - i) * 3600,
+      total_energy_wh: 100,
+      total_avg_power_w: 100,
+      total_peak_power_w: 120,
+      by_device: {
+        "192.0.2.10:1470/1": { energy_wh: 100, avg_power_w: 100, peak_power_w: 120, samples: 10 },
+      },
+    })),
+  };
+
+  // Start on iPhone portrait viewport with loaded history data.
+  const app = loadApplication([statusWith(TWO_METERS)], {
+    env: {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+      platform: "iPhone",
+      maxTouchPoints: 5,
+      innerWidth: 390,
+      innerHeight: 844,
+      coarsePointer: true,
+    },
+    historyResponse: MULTI_BUCKET_HISTORY,
+  });
+  await settled();
+
+  const { computeChartModel, isCompactHistoryProfile, detectDeviceProfile, applyDeviceProfile } = app.api;
+  assert.equal(isCompactHistoryProfile(), true, "iPhone portrait enables compact history profile");
+
+  const compactSvg = app.document.getElementById("history-chart").children[0];
+  assert.equal(compactSvg.getAttribute("viewBox"), "0 0 460 260", "mobile portrait uses 460x260 compact viewBox");
+
+  // Pure compact model uses 4 X ticks with start/middle/end anchors so edge labels never clip.
+  const compactModel = computeChartModel(MULTI_BUCKET_HISTORY, { metric: "power", compact: true });
+  assert.equal(compactModel.width, 460);
+  assert.equal(compactModel.height, 260);
+  assert.equal(compactModel.compact, true);
+  assert.equal(compactModel.xTicks.length, 4);
+  assert.equal(compactModel.xTicks[0].anchor, "start");
+  assert.equal(compactModel.xTicks[compactModel.xTicks.length - 1].anchor, "end");
+  for (let i = 1; i < compactModel.xTicks.length - 1; i += 1) {
+    assert.equal(compactModel.xTicks[i].anchor, "middle");
+  }
+
+  // Rendered SVG X-axis text elements carry the matching text-anchor attributes.
+  const xTickTexts = compactSvg.children.filter(
+    (node) => node.tag === "text" && node.getAttribute("y") === String(compactModel.height - 10),
+  );
+  assert.equal(xTickTexts.length, 4);
+  assert.equal(xTickTexts[0].getAttribute("text-anchor"), "start");
+  assert.equal(xTickTexts[xTickTexts.length - 1].getAttribute("text-anchor"), "end");
+
+  // Rotating iPhone to landscape switches out of compact mode and immediately re-renders to 920x286.
+  const landscapeProfile = detectDeviceProfile({
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+    platform: "iPhone",
+    maxTouchPoints: 5,
+    innerWidth: 844,
+    innerHeight: 390,
+    coarsePointer: true,
+  });
+  assert.equal(isCompactHistoryProfile(landscapeProfile), false);
+  applyDeviceProfile(landscapeProfile);
+  const wideSvg = app.document.getElementById("history-chart").children[0];
+  assert.equal(wideSvg.getAttribute("viewBox"), "0 0 920 286", "landscape switches back to 920x286 viewBox");
+
+  const wideModel = computeChartModel(MULTI_BUCKET_HISTORY, { metric: "power", compact: false });
+  assert.equal(wideModel.xTicks.length, 6);
+  assert.equal(wideModel.xTicks[0].anchor, "start");
+  assert.equal(wideModel.xTicks[wideModel.xTicks.length - 1].anchor, "end");
+});
+
+// @satisfies REQ-128 REQ-145 TST-078
+test("Dashboard renders per-sensor live tiles below KPIs with History color parity across dark and light themes", async () => {
+  // Static HTML & CSS contracts for #gauge-meters right after #gauge-kpis.
+  const kpisIdx = HTML_SOURCE.indexOf('id="gauge-kpis"');
+  const gaugeMetersIdx = HTML_SOURCE.indexOf('id="gauge-meters"');
+  const gaugeCloseIdx = HTML_SOURCE.indexOf("</section>", kpisIdx);
+  assert.ok(
+    kpisIdx > 0 && gaugeMetersIdx > kpisIdx && gaugeMetersIdx < gaugeCloseIdx,
+    "#gauge-meters appears immediately after #gauge-kpis inside #gauge-section",
+  );
+  assert.match(HTML_SOURCE, /id="gauge-meters"[^>]*class="gauge-meters"[^>]*hidden/);
+  assert.match(CSS_SOURCE, /\.gauge-meters\[hidden\]\s*\{[^}]*display:\s*none;/s);
+  assert.match(CSS_SOURCE, /html\[data-device="mobile"\]\s+\.gauge-meters\s*\{[^}]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/s);
+
+  const MIXED_METERS = {
+    devices: [
+      {
+        id: "192.0.2.10:1470/1",
+        label: "UPS",
+        epoch: SAMPLE_EPOCH,
+        error: null,
+        values: { Voltage: 231.4, Current: 1.4, "Active power": 300 },
+      },
+      {
+        id: "192.0.2.11:1470/2",
+        label: null,
+        epoch: SAMPLE_EPOCH,
+        error: null,
+        values: { Voltage: 230.2, Current: 3.1, "Active power": 700 },
+      },
+      {
+        id: "192.0.2.12:1470/3",
+        label: "Garage",
+        epoch: SAMPLE_EPOCH,
+        error: "timeout waiting for Modbus reply",
+        values: { Voltage: null, Current: null, "Active power": null },
+      },
+    ],
+    totals: { "Active power": null, Current: null },
+    units: { Voltage: "V", Current: "A", "Active power": "W" },
+  };
+  const MIXED_HISTORY = {
+    from: SAMPLE_EPOCH - 3600,
+    to: SAMPLE_EPOCH,
+    bucket_seconds: 3600,
+    available_from: SAMPLE_EPOCH - 3600,
+    available_to: SAMPLE_EPOCH,
+    total_energy_wh: 1000,
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "UPS", index: 0, total_energy_wh: 300 },
+      { id: "192.0.2.11:1470/2", label: null, index: 1, total_energy_wh: 700 },
+      { id: "192.0.2.12:1470/3", label: "Garage", index: 2, total_energy_wh: 0 },
+    ],
+    buckets: [
+      {
+        start: SAMPLE_EPOCH - 3600,
+        end: SAMPLE_EPOCH,
+        total_energy_wh: 1000,
+        total_avg_power_w: 1000,
+        total_peak_power_w: 1100,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 300, avg_power_w: 300, peak_power_w: 330, samples: 10 },
+          "192.0.2.11:1470/2": { energy_wh: 700, avg_power_w: 700, peak_power_w: 770, samples: 10 },
+          "192.0.2.12:1470/3": { energy_wh: 0, avg_power_w: 0, peak_power_w: 0, samples: 0 },
+        },
+      },
+    ],
+  };
+
+  // No meters configured keeps #gauge-meters hidden.
+  const emptyApp = loadApplication([statusWith({ devices: [], totals: {}, units: {} })]);
+  await settled();
+  assert.equal(emptyApp.document.getElementById("gauge-meters").hidden, true);
+  assert.equal(emptyApp.document.getElementById("gauge-meters").children.length, 0);
+
+  // Configured meters render tiles with exact dark theme History series color parity.
+  const app = loadApplication([statusWith(MIXED_METERS)], {
+    env: { colorScheme: "dark" },
+    historyResponse: MIXED_HISTORY,
+  });
+  await settled();
+
+  const { THEME_PALETTES } = app.api;
+  const gaugeMeters = app.document.getElementById("gauge-meters");
+  assert.equal(gaugeMeters.hidden, false);
+  assert.equal(gaugeMeters.children.length, 3);
+
+  const [tile0, tile1, tile2] = gaugeMeters.children;
+  // Tile 0: configured label, power, share %, voltage & current.
+  assert.equal(tile0.className, "gauge-meter");
+  assert.equal(tile0.style.borderLeftColor, THEME_PALETTES.dark.series[0]);
+  assert.equal(tile0.children[0].children[0].style.backgroundColor, THEME_PALETTES.dark.series[0]);
+  assert.equal(tile0.children[0].children[1].textContent, "UPS");
+  assert.equal(tile0.children[1].textContent, "300 W");
+  assert.equal(tile0.children[2].textContent, "30% · 231.4 V · 1.40 A");
+
+  // Tile 1: fallback to raw ID when unlabeled.
+  assert.equal(tile1.style.borderLeftColor, THEME_PALETTES.dark.series[1]);
+  assert.equal(tile1.children[0].children[1].textContent, "192.0.2.11:1470/2");
+  assert.equal(tile1.children[1].textContent, "700 W");
+  assert.equal(tile1.children[2].textContent, "70% · 230.2 V · 3.10 A");
+
+  // Tile 2: error state displayed in error style with unavailable power dash.
+  assert.equal(tile2.style.borderLeftColor, THEME_PALETTES.dark.series[2]);
+  assert.equal(tile2.children[0].children[1].textContent, "Garage");
+  assert.equal(tile2.children[1].textContent, "—");
+  assert.equal(tile2.children[2].className, "gauge-meter-meta error");
+  assert.equal(tile2.children[2].textContent, "timeout waiting for Modbus reply");
+
+  // Verify exact color parity with History legend and totals in dark mode.
+  const darkLegendColors = app.document
+    .getElementById("history-legend")
+    .children.map((btn) => btn.children[0].style.backgroundColor);
+  const darkTileColors = gaugeMeters.children.map((t) => t.style.borderLeftColor);
+  assert.deepEqual(darkTileColors, darkLegendColors, "Dashboard tiles match History legend in dark mode");
+
+  // Switch theme to light -> Dashboard tiles and History legend immediately adopt light series palette.
+  app.setColorScheme("light");
+  const lightTileColors = app.document
+    .getElementById("gauge-meters")
+    .children.map((t) => t.style.borderLeftColor);
+  const lightLegendColors = app.document
+    .getElementById("history-legend")
+    .children.map((btn) => btn.children[0].style.backgroundColor);
+  const lightTotalsColors = app.document
+    .getElementById("history-totals")
+    .children[0].children.map((item) => item.children[0].style.backgroundColor);
+  assert.deepEqual(lightTileColors, Array.from(THEME_PALETTES.light.series.slice(0, 3)));
+  assert.deepEqual(lightTileColors, lightLegendColors, "Dashboard tiles match History legend in light mode");
+  assert.deepEqual(lightTileColors, lightTotalsColors, "Dashboard tiles match History totals in light mode");
+});
+
+// @satisfies REQ-123 REQ-128 REQ-133 TST-075 TST-078
+test("History displays color-matched visible-window totals box between #history-detail and #history-legend in Power and Energy modes", async () => {
+  // Verify exact HTML DOM ordering: #history-chart -> #history-detail -> #history-totals -> #history-legend.
+  const chartIdx = HTML_SOURCE.indexOf('id="history-chart"');
+  const detailIdx = HTML_SOURCE.indexOf('id="history-detail"');
+  const totalsIdx = HTML_SOURCE.indexOf('id="history-totals"');
+  const legendIdx = HTML_SOURCE.indexOf('id="history-legend"');
+  assert.ok(
+    chartIdx > 0 && detailIdx > chartIdx && totalsIdx > detailIdx && legendIdx > totalsIdx,
+    "DOM order must be #history-chart -> #history-detail -> #history-totals -> #history-legend",
+  );
+  assert.match(HTML_SOURCE, /id="history-totals"[^>]*class="chart-totals"[^>]*hidden/);
+  assert.match(CSS_SOURCE, /\.chart-totals\[hidden\]\s*\{[^}]*display:\s*none;/s);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v6"/);
+
+  const TOTALS_HISTORY = {
+    from: 1735682400,
+    to: 1735689600,
+    bucket_seconds: 3600,
+    available_from: 1735682400,
+    available_to: 1735689600,
+    total_energy_wh: 1500,
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "UPS", index: 0, total_energy_wh: 500 },
+      { id: "192.0.2.11:1470/3", label: "Main", index: 1, total_energy_wh: 1000 },
+    ],
+    buckets: [
+      {
+        start: 1735682400,
+        end: 1735686000,
+        total_energy_wh: 400,
+        total_avg_power_w: 900,
+        total_peak_power_w: 1100,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 150, avg_power_w: 200, peak_power_w: 250, samples: 10 },
+          "192.0.2.11:1470/3": { energy_wh: 250, avg_power_w: 700, peak_power_w: 850, samples: 10 },
+        },
+      },
+      {
+        start: 1735686000,
+        end: 1735689600,
+        total_energy_wh: 1100,
+        total_avg_power_w: 1400,
+        total_peak_power_w: 1600,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 350, avg_power_w: 280, peak_power_w: 320, samples: 10 },
+          "192.0.2.11:1470/3": { energy_wh: 750, avg_power_w: 1120, peak_power_w: 1280, samples: 10 },
+        },
+      },
+    ],
+  };
+
+  const app = loadApplication([statusWith(null)], {
+    env: { colorScheme: "dark" },
+    historyResponse: TOTALS_HISTORY,
+  });
+  await settled();
+
+  const { THEME_PALETTES, computeChartModel } = app.api;
+  // Pure model exposes color on visibleDeviceTotals.
+  const model = computeChartModel(TOTALS_HISTORY, { metric: "power", theme: "dark" });
+  assert.deepEqual(
+    model.visibleDeviceTotals.map((e) => ({ id: e.id, color: e.color, energyWh: e.energyWh })),
+    [
+      { id: "192.0.2.10:1470/1", color: THEME_PALETTES.dark.series[0], energyWh: 500 },
+      { id: "192.0.2.11:1470/3", color: THEME_PALETTES.dark.series[1], energyWh: 1000 },
+    ],
+  );
+
+  // Visible in Power (W) mode (default on load).
+  assert.equal(app.api.appState.history.metric, "power");
+  const totalsEl = app.document.getElementById("history-totals");
+  assert.equal(totalsEl.hidden, false, "#history-totals is visible in Power (W) mode");
+  const powerItems = totalsEl.children[0].children;
+  assert.equal(powerItems.length, 2);
+  assert.equal(powerItems[0].children[0].style.backgroundColor, THEME_PALETTES.dark.series[0]);
+  assert.equal(powerItems[0].textContent, "UPS:500.0 Wh");
+  assert.equal(powerItems[1].children[0].style.backgroundColor, THEME_PALETTES.dark.series[1]);
+  assert.equal(powerItems[1].textContent, "Main:1.00 kWh");
+  assert.equal(totalsEl.children[1].textContent, "Total: 1.50 kWh");
+
+  // Visible in Energy (Wh) mode and filters dynamically when a legend series is hidden.
+  app.api.appState.history.metric = "energy";
+  app.api.appState.history.hiddenDevices.add("192.0.2.10:1470/1");
+  app.api.renderHistoryChart();
+  assert.equal(totalsEl.hidden, false, "#history-totals stays visible in Energy (Wh) mode");
+  const filteredItems = totalsEl.children[0].children;
+  assert.equal(filteredItems.length, 1);
+  assert.equal(filteredItems[0].children[0].style.backgroundColor, THEME_PALETTES.dark.series[1]);
+  assert.equal(filteredItems[0].textContent, "Main:1.00 kWh");
+  assert.equal(totalsEl.children[1].textContent, "Total: 1.00 kWh");
+
+  // Hides and clears #history-totals when history data is unloaded.
+  app.api.appState.history.data = null;
+  app.api.renderHistoryChart();
+  assert.equal(totalsEl.hidden, true, "#history-totals hides when no history data is loaded");
+  assert.equal(totalsEl.children.length, 0);
 });

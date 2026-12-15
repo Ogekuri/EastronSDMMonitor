@@ -448,11 +448,11 @@ Options:
 - **REQ-118**: MUST dispatch Web Push notifications on alert arming and disarming transitions independently of Pushover configuration, pruning `404` and `410` expired subscriptions without failing the alerting runner.
 - **REQ-119**: MUST never expose VAPID private keys, subscription endpoints, `p256dh` keys, or `auth` secrets in `/api/status` responses or debug logs.
 - **REQ-120**: MUST handle reverse-proxy `401` and `403` responses in the web application by displaying a clear re-authentication prompt without uncaught script errors.
-- **REQ-121**: MUST classify client runtime into `desktop`, `tablet`, or `mobile` device type, OS (including iPadOS), standalone PWA mode, and orientation, reflecting attributes on `documentElement` and adapting layout.
+- **REQ-121**: MUST classify client runtime into `desktop`, `tablet`, or `mobile`, OS (including iPadOS), PWA mode, and orientation on `documentElement`, adapting layout and compact mobile portrait chart geometry.
 - **REQ-122**: MUST provide iOS PWA metadata (`viewport-fit=cover`, `apple-mobile-web-app-capable`, `black-translucent` status bar, opaque `apple-touch-icon` assets), web manifest, safe-area padding, and an iOS Safari Home-Screen install guide.
 - **REQ-123**: MUST register a relative-scope Service Worker precaching app-shell assets while bypassing `/api/*` cache, rendering OS push notifications with app badges, focusing windows on click, and handling subscription renewal.
 - **REQ-124**: MUST render a 270-degree analog pressure-gauge SVG power dial with green normal arc, yellow warning margin arc (80% to 100% threshold), red alert zone, setpoint marker, needle, and peak-hold.
-- **REQ-125**: MUST render an interactive stacked bar chart with presets (omitting `15m` in Energy mode and promoting active `15m` to `1h`), custom `from`/`to` pickers, pan controls, and live mode.
+- **REQ-125**: MUST render an interactive stacked bar chart tightly fitting its container without clipped edge X-axis labels, with presets (omitting/promoting Energy `15m` to `1h`), custom pickers, pan, and live mode.
 - **REQ-126**: MUST display Power (`W`) first before Energy (`Wh`), supporting linear/logarithmic scales, clickable legend filters, selectable Power buckets, and fixed Energy summation intervals per time scale.
 - **REQ-127**: MUST support interactive detail zoom on the historical chart via zoom buttons, pointer/touch drag brush selection, mouse wheel zoom, and bucket tap inspection with high-resolution refetch.
 - **REQ-128**: MUST automatically detect browser light or dark `prefers-color-scheme`, react live to preference changes, and synchronize CSS theme tokens, SVG gauge and chart palettes, `color-scheme`, and `theme-color` metadata.
@@ -460,7 +460,7 @@ Options:
 - **REQ-130**: MUST provide canonical parameters `http:host` (default `127.0.0.1`) and `http:port` (`1..65535`, default `18080`), validating IPv4, IPv6, or hostname syntax and rejecting any unknown `rest` configuration section.
 - **REQ-131**: MUST bind the `http-server` listener to the configured host and port at startup and rebind `http-server` live on `SIGHUP` when `http:host` or `http:port` changes.
 - **REQ-132**: MUST render chart legend and inspection detail using configured meter labels (falling back to meter ID) with latest reading values matching active Power (`W`) or Energy (`Wh`) mode.
-- **REQ-133**: MUST display in Energy (`Wh`) mode the total window energy sum with per-source breakdown across currently visible legend series.
+- **REQ-133**: MUST display a visible-window energy totals box between bar inspection detail and legend in both Power and Energy modes, showing color-matched per-sensor and combined totals across visible series.
 - **REQ-134**: MUST define canonical hot-reloadable configuration section `auto_update` with `enabled` (`no` or `yes`, default `yes`), `check-seconds` (`60..65535`, default `300`), and `pushover-priority` (`-2..2`, default `0`).
 - **REQ-135**: MUST periodically check crates.io in the `auto-update` runner when enabled and expose auto-update state and telemetry under `application.auto_update` in `/api/status`.
 - **REQ-136**: MUST download GitHub Release `v<latest>` `SHA256SUMS` and target-matching `tar.gz` exclusively over HTTPS from allowlisted hosts (`crates.io`, `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`).
@@ -472,6 +472,7 @@ Options:
 - **REQ-142**: MUST write `$HOME/.cache/eastronsdmmonitor/pending_update.json` atomically before restarting via hard restart under systemd (`INVOCATION_ID` present) or safe `exec` re-invocation after clean shutdown outside systemd.
 - **REQ-143**: MUST verify and remove `pending_update.json` after startup reaches `Running` and send a Pushover notification using `auto_update:pushover-priority` when Pushover credentials are configured, treating send errors as warnings.
 - **REQ-144**: MUST sum Energy (`Wh`) bars into fixed intervals by window span: 1 minute (`<= 6h`), 1 hour (`> 6h..7d`), 1 day (`> 7d..90d`), and 1 UTC calendar month (`> 90d`).
+- **REQ-145**: MUST display per-sensor live tiles below gauge KPI boxes with configured labels, active power, load share, voltage/current or error text, and theme-synchronized History series colors.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -545,6 +546,7 @@ Options:
 - **TST-072**: MUST verify DES-134 and end-to-end rendering across desktop, tablet, and iPhone viewports: valid icon dimensions, manifest schema, zero console errors, and working gauge/chart interactions.
 - **TST-073**: MUST verify REQ-128 and REQ-129 under Node with a stub DOM: automatic dark/light detection hiding the flag, reactive listeners, missing `matchMedia` dark fallback, manual toggle with `localStorage`, and themed SVG output.
 - **TST-074**: MUST verify CTN-015, REQ-130, and REQ-131: CLI round-trip on `http`, host/port validation, rejection of removed `rest` section, custom `http-server` bind, and live `SIGHUP` rebind.
-- **TST-075**: MUST verify REQ-087, REQ-095, REQ-096, REQ-115, REQ-126, REQ-132, and REQ-133 for optional meter labels, Power-first default tab, legend latest readings, meter card subtitles, and visible-series `Wh` window sum.
+- **TST-075**: MUST verify REQ-087, REQ-095, REQ-096, REQ-115, REQ-126, REQ-132, and REQ-133 for meter labels, Power-first tab, legend latest readings, card subtitles, and Power/Energy visible-window totals.
 - **TST-076**: MUST verify REQ-134, REQ-135, REQ-111, DES-112, DES-113, and DES-135 for `auto_update` schema defaults/hot-reload, four-slot supervisor, `update` debug section, `EASTRON_TARGET_TRIPLE`, and `/api/status` `auto_update` telemetry.
 - **TST-077**: MUST verify REQ-136 through REQ-143 and DES-136 to DES-137 with mocked transports and temp dirs: allowlist, SHA-256, tar extraction, smoke-test, backoff, alert deferral, marker persistence, and Pushover dispatch.
+- **TST-078**: MUST verify REQ-121, REQ-123, REQ-125, REQ-128, REQ-133, and REQ-145 under Node: compact mobile chart without dead space or label clipping, dashboard sensor tiles, dark/light color parity, totals DOM order, and SW cache bump.

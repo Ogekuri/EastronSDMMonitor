@@ -585,6 +585,66 @@ html[data-os="ios"][data-standalone="true"] .app-header {
   color: var(--text);
 }
 
+.gauge-meters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.55rem;
+  margin-top: 0.65rem;
+}
+
+.gauge-meters[hidden] {
+  display: none;
+}
+
+.gauge-meter {
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  padding: 0.5rem 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  min-width: 0;
+}
+
+.gauge-meter-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.gauge-meter-name {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-heading);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gauge-meter-power {
+  font-size: 0.96rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.gauge-meter-meta {
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gauge-meter-meta.error {
+  color: var(--bad);
+  margin-top: 0;
+}
+
 /* Alerting & Push Controls */
 .alert-header {
   display: flex;
@@ -718,7 +778,6 @@ html[data-os="ios"][data-standalone="true"] .app-header {
 .chart-stage {
   position: relative;
   width: 100%;
-  min-height: 290px;
   background: var(--surface-chart);
   border: 1px solid var(--border);
   border-radius: 11px;
@@ -739,7 +798,7 @@ html[data-os="ios"][data-standalone="true"] .app-header {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 260px;
+  min-height: 220px;
   color: var(--text-soft);
   font-size: 0.88rem;
 }
@@ -758,6 +817,52 @@ html[data-os="ios"][data-standalone="true"] .app-header {
   gap: 0.6rem;
   flex-wrap: wrap;
   font-variant-numeric: tabular-nums;
+}
+
+.chart-totals {
+  margin-top: 0.55rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 9px;
+  background: var(--surface-inset-soft);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  color: var(--text-heading);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-totals[hidden] {
+  display: none;
+}
+
+.chart-totals-list {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem 0.85rem;
+  flex-wrap: wrap;
+}
+
+.chart-totals-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text);
+}
+
+.chart-totals-item strong {
+  font-weight: 700;
+}
+
+.chart-totals-sum {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 700;
+  color: var(--text);
 }
 
 .chart-legend {
@@ -961,6 +1066,14 @@ html[data-device="mobile"] .card {
 
 html[data-device="mobile"] .kpi-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html[data-device="mobile"] .gauge-meters {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html[data-device="mobile"] .chart-empty {
+  min-height: 180px;
 }
 
 html[data-device="mobile"] .btn,

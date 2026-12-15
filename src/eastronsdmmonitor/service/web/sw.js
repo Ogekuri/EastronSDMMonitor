@@ -12,7 +12,7 @@
  * @satisfies DES-119 REQ-069 REQ-123
  */
 
-const CACHE_NAME = "eastronsdmmonitor-shell-v5";
+const CACHE_NAME = "eastronsdmmonitor-shell-v6";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
