@@ -239,7 +239,7 @@ fn publish(
 /// @param stop Cooperative stop token observed between shard files.
 /// @return `Ok(())` when all dirty shards committed cleanly.
 /// @exception io::Error `Interrupted` on cooperative stop, or I/O error.
-/// @satisfies DES-114 DES-133 REQ-093
+/// @satisfies DES-114 DES-133 REQ-092 REQ-093
 fn checkpoint_shared(
     shared: &RwLock<History>,
     dir: &Path,
@@ -261,6 +261,58 @@ fn checkpoint_shared(
     match error {
         Some(err) => Err(err),
         None => Ok(()),
+    }
+}
+
+/// @brief Run `History::expire` and immediately checkpoint on disk when retention removed or dirtied shards (REQ-092).
+/// @details Logs purged sample/shard counts under `DebugSection::History` and flushes
+///          dirty/emptied shards via `checkpoint_shared` without waiting for `capture:save-seconds`.
+///          Complexity: O(shards + records of dirtied shards).
+/// @param context Execution context holding the shared history, stop token, and logger.
+/// @param data_dir Active history directory path.
+/// @param months Effective `capture:retention-months` window.
+/// @param phase Descriptive phase label (`startup` or `reload`) for debug/error logs.
+/// @return `true` when interrupted by `context.stop`, `false` otherwise.
+/// @satisfies REQ-092 REQ-093
+fn purge_expired_on_disk(
+    context: &ServiceContext,
+    data_dir: &Path,
+    months: u16,
+    phase: &str,
+) -> bool {
+    let expired = context
+        .board
+        .history
+        .write()
+        .ok()
+        .map(|mut guard| guard.expire(cutoff(version_check::now_epoch(), months)))
+        .unwrap_or_default();
+    if !expired.any_changed() {
+        return false;
+    }
+    context.logger.debug(DebugSection::History, || {
+        format!(
+            "{phase} retention purge (months={months}): expired_samples={} dirty_shards={} emptied_shards={}",
+            expired.expired_samples, expired.dirty_shards, expired.emptied_shards
+        )
+    });
+    match checkpoint_shared(&context.board.history, data_dir, &context.stop) {
+        Ok(()) => {
+            context.logger.debug(DebugSection::History, || {
+                format!(
+                    "{phase} retention purge committed to {}",
+                    data_dir.display()
+                )
+            });
+            false
+        }
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => true,
+        Err(e) => {
+            context
+                .logger
+                .error(&format!("meter {phase} retention checkpoint: {e}"));
+            false
+        }
     }
 }
 
@@ -313,7 +365,9 @@ impl Service for Capture {
                 .write()
                 .map_err(|_| ServiceError::Failure("history lock poisoned".into()))?;
             *guard = loaded;
-            guard.expire(cutoff(version_check::now_epoch(), settings.months));
+        }
+        if purge_expired_on_disk(&context, &settings.data_dir, settings.months, "startup") {
+            return Ok(());
         }
         let mut errors = BTreeMap::new();
         let mut next = Instant::now();
@@ -353,15 +407,30 @@ impl Service for Capture {
                 errors.retain(|d, _| settings.meters.iter().any(|m| (m.socket, m.unit) == *d));
                 next = Instant::now();
                 saved = Instant::now();
-                if let Ok(mut guard) = context.board.history.write() {
-                    guard.expire(cutoff(version_check::now_epoch(), settings.months));
-                }
+                let _ = purge_expired_on_disk(
+                    &context,
+                    &settings.data_dir,
+                    settings.months,
+                    "reload",
+                );
                 publish_shared(&context, &settings.meters, &errors);
             }
             if Instant::now() >= next {
                 next = Instant::now() + settings.poll;
                 if let Ok(mut guard) = context.board.history.write() {
-                    guard.expire(cutoff(version_check::now_epoch(), settings.months));
+                    let poll_expired =
+                        guard.expire(cutoff(version_check::now_epoch(), settings.months));
+                    if poll_expired.any_changed() {
+                        context.logger.debug(DebugSection::History, || {
+                            format!(
+                                "retention expiry (months={}): expired_samples={} dirty_shards={} emptied_shards={}",
+                                settings.months,
+                                poll_expired.expired_samples,
+                                poll_expired.dirty_shards,
+                                poll_expired.emptied_shards
+                            )
+                        });
+                    }
                 }
                 if !settings.meters.is_empty() {
                     context.board.record_request(SlotId::DataCaptureMonitoring);

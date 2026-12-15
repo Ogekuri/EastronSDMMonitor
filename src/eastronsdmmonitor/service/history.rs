@@ -75,6 +75,30 @@ const IMPORTED_ACTIVE_ENERGY_IDX: usize = 8;
 /// @brief Index of `Total active energy` (kWh raw -> x1000 Wh) inside `METRICS`.
 const TOTAL_ACTIVE_ENERGY_IDX: usize = 12;
 
+/// @brief Summary of samples removed and shards dirtied by `History::expire` (REQ-092).
+/// @details Allows callers to trigger an immediate disk checkpoint whenever retention
+///          expiry modifies or schedules deletion of one or more shard files.
+/// @satisfies REQ-092
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ExpireStats {
+    /// @brief Number of expired raw reading samples removed from memory.
+    pub expired_samples: usize,
+    /// @brief Number of shards newly marked dirty for rewrite or disk deletion.
+    pub dirty_shards: usize,
+    /// @brief Number of dirtied shards now empty and scheduled for `.v1` file deletion.
+    pub emptied_shards: usize,
+}
+
+impl ExpireStats {
+    /// @brief Report whether expiry removed samples or marked any shard dirty for disk purge.
+    /// @return `true` when at least one sample expired or one shard became dirty.
+    /// @satisfies REQ-092
+    #[must_use]
+    pub fn any_changed(&self) -> bool {
+        self.expired_samples > 0 || self.dirty_shards > 0
+    }
+}
+
 /// @brief Detached snapshot of one dirty shard written to disk without holding a `History` lock (DES-133).
 #[derive(Debug, Clone)]
 pub struct DirtyShardSnapshot {
@@ -269,20 +293,37 @@ impl History {
         shard.dirty = true;
     }
 
-    /// @brief Drop every sample older than the retention cutoff.
-    /// @details Only shards of days at or before the cutoff day can hold expired samples; each
-    ///          touched shard is marked dirty so the next `save` rewrites or deletes its file
-    ///          (REQ-092). Complexity: O(discarded samples).
+    /// @brief Drop every sample older than the retention cutoff and mark expired shards dirty (REQ-092).
+    /// @details Only shards of days at or before the cutoff day can hold expired samples.
+    ///          Every shard losing samples, as well as any already-empty clean shard whose
+    ///          day is at or before `cutoff.div_euclid(DAY)`, is marked dirty so the next
+    ///          checkpoint atomically rewrites partial shards and deletes emptied or
+    ///          zero-byte expired `.v1` files. Complexity: O(shards + discarded samples).
     /// @param cutoff First retained instant, as produced by `cutoff`.
-    pub fn expire(&mut self, cutoff: i64) {
+    /// @return `ExpireStats` counting removed samples, dirtied shards, and emptied shards.
+    /// @satisfies REQ-092
+    pub fn expire(&mut self, cutoff: i64) -> ExpireStats {
+        let cutoff_day = cutoff.div_euclid(DAY);
+        let mut stats = ExpireStats::default();
         for ((_, day), shard) in &mut self.0 {
-            if *day <= cutoff.div_euclid(DAY) {
+            if *day <= cutoff_day {
+                let mut removed_here = 0_usize;
                 while shard.rows.front().is_some_and(|row| row.0 < cutoff) {
                     shard.rows.pop_front();
+                    removed_here += 1;
+                }
+                let newly_marked_empty = shard.rows.is_empty() && !shard.dirty;
+                if removed_here > 0 || newly_marked_empty {
                     shard.dirty = true;
+                    stats.expired_samples += removed_here;
+                    stats.dirty_shards += 1;
+                    if shard.rows.is_empty() {
+                        stats.emptied_shards += 1;
+                    }
                 }
             }
         }
+        stats
     }
 
     /// @brief Latest retained sample of one device.
@@ -763,7 +804,7 @@ impl History {
 /// @param snapshots Detached snapshots produced by `History::snapshot_dirty_shards`.
 /// @param stop Cooperative stop token.
 /// @return `(committed_snapshots, optional_io_error)`.
-/// @satisfies DES-114 DES-133 REQ-093
+/// @satisfies DES-114 DES-133 REQ-092 REQ-093
 pub fn write_dirty_snapshots(
     dir: &Path,
     snapshots: &[DirtyShardSnapshot],

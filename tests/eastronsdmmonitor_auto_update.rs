@@ -7,8 +7,8 @@
 //!          transports, mocked Pushover senders, ephemeral temp directories,
 //!          executable smoke-test scripts, alerting phase deferral, permission
 //!          suspension, SHA-256/smoke-test failure suppression, and post-restart
-//!          Pushover notifications without touching real user paths or the network.
-//! @satisfies PRJ-015 DES-112 DES-113 DES-135 DES-136 DES-137 REQ-134 REQ-135 REQ-136 REQ-137 REQ-138 REQ-139 REQ-140 REQ-141 REQ-142 REQ-143 TST-076 TST-077
+//!          Pushover and Web Push notifications without touching real user paths or the network.
+//! @satisfies PRJ-015 DES-112 DES-113 DES-135 DES-136 DES-137 REQ-119 REQ-134 REQ-135 REQ-136 REQ-137 REQ-138 REQ-139 REQ-140 REQ-141 REQ-142 REQ-143 TST-076 TST-077
 
 use std::collections::HashMap;
 use std::fs;
@@ -21,8 +21,12 @@ use std::time::{Duration, Instant};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use ring::agreement::{self, EphemeralPrivateKey};
+use ring::rand::{SecureRandom, SystemRandom};
 use tar::{Builder, Header};
 
 use eastronsdmmonitor::config;
@@ -39,6 +43,9 @@ use eastronsdmmonitor::service::supervisor::{
 };
 use eastronsdmmonitor::service::syslog::SyslogLogger;
 use eastronsdmmonitor::service::system_metrics::SystemSampler;
+use eastronsdmmonitor::service::web_push::{
+    format_update_payload, WebPushHttpRequest, WebPushManager, WebPushSendOutcome, WebPushSender,
+};
 use eastronsdmmonitor::version_check::CRATES_IO_ENDPOINT;
 
 /// @brief Ephemeral unique directory cleaned up automatically on drop.
@@ -657,4 +664,265 @@ fn test_auto_update_post_restart_pushover_notification_and_warning_on_error() {
     assert!(supervisor_err.is_running(SlotId::AutoUpdate));
     let _ = supervisor_err.stop_all(Duration::from_secs(5));
     assert!(!marker_path.exists());
+}
+
+/// @brief In-memory deterministic `WebPushSender` recording requests and simulating `410` or errors.
+struct MockWebPushSender {
+    requests: Mutex<Vec<WebPushHttpRequest>>,
+    gone_endpoint: Option<String>,
+    fail_all_with: Option<String>,
+}
+
+impl MockWebPushSender {
+    fn new(gone_endpoint: Option<&str>, fail_all_with: Option<&str>) -> Self {
+        Self {
+            requests: Mutex::new(Vec::new()),
+            gone_endpoint: gone_endpoint.map(str::to_owned),
+            fail_all_with: fail_all_with.map(str::to_owned),
+        }
+    }
+
+    fn requests(&self) -> Vec<WebPushHttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl WebPushSender for MockWebPushSender {
+    fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome {
+        self.requests.lock().unwrap().push(request.clone());
+        if let Some(ref reason) = self.fail_all_with {
+            return WebPushSendOutcome::Failed(reason.clone());
+        }
+        if self.gone_endpoint.as_deref() == Some(request.endpoint.as_str()) {
+            WebPushSendOutcome::Gone(410)
+        } else {
+            WebPushSendOutcome::Accepted
+        }
+    }
+}
+
+/// @brief Generate a valid P-256 browser subscription keypair (`p256dh`, `auth`) for tests.
+fn generate_test_subscription_keys() -> (String, String) {
+    let rng = SystemRandom::new();
+    let ua_private = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+    let ua_public = ua_private.compute_public_key().unwrap();
+    let mut auth_secret = [0_u8; 16];
+    rng.fill(&mut auth_secret).unwrap();
+    (
+        URL_SAFE_NO_PAD.encode(ua_public.as_ref()),
+        URL_SAFE_NO_PAD.encode(auth_secret),
+    )
+}
+
+/// @brief PRJ-015, REQ-119, REQ-143 (TST-077): post-restart auto-update dispatches Web Push
+///        independently of Pushover configuration, dispatches both Pushover and Web Push when
+///        both are configured, prunes `410` subscriptions, preserves REQ-119 redaction, and
+///        treats Web Push failures as non-fatal warnings.
+/// @satisfies PRJ-015 REQ-119 REQ-143 TST-077
+#[test]
+fn test_auto_update_post_restart_web_push_without_pushover_combined_pruning_and_non_fatal_errors() {
+    // Level 0: verify `format_update_payload` contract.
+    let payload = format_update_payload("0.2.1", "9.9.9", TARGET_TRIPLE, "systemd", 1_797_260_400);
+    assert_eq!(payload.tag, "eastronsdm-update");
+    assert_eq!(payload.event, "updated");
+    assert_eq!(payload.badge_count, None);
+    assert_eq!(payload.timestamp_epoch, 1_797_260_400);
+    assert!(payload.body.contains("0.2.1"));
+    assert!(payload.body.contains("9.9.9"));
+    assert!(payload.body.contains(TARGET_TRIPLE));
+    assert!(payload.body.contains("systemd"));
+
+    let sandbox = TempSandbox::new("post-restart-webpush");
+    let home = sandbox.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let exe_path = sandbox.path().join("eastronsdmmonitor");
+    fs::write(&exe_path, b"v9.9.9").unwrap();
+
+    let marker_path = pending_update_path(&home);
+    let marker = PendingUpdateMarker {
+        from_version: "0.2.1".to_owned(),
+        to_version: "9.9.9".to_owned(),
+        updated_at: "2026-12-14T15:00:00Z".to_owned(),
+        updated_at_epoch: 1_797_260_400,
+        target: TARGET_TRIPLE.to_owned(),
+        restart_mode: "systemd".to_owned(),
+    };
+    let (p256dh_b64, auth_b64) = generate_test_subscription_keys();
+    let active_endpoint = "https://web.push.apple.com/QUpdateActiveSub";
+    let expired_endpoint = "https://fcm.googleapis.com/fcm/send/QUpdateExpiredSub";
+
+    // Scenario 1: Pushover NOT configured -> Web Push still fires and prunes 410 subscription.
+    write_pending_update_marker(&marker_path, &marker).unwrap();
+    let wp_store = sandbox.path().join("webpush_s1.json");
+    let wp_sender = Arc::new(MockWebPushSender::new(Some(expired_endpoint), None));
+    let wp_manager = Arc::new(WebPushManager::new(
+        Some(wp_store),
+        Arc::clone(&wp_sender) as Arc<dyn WebPushSender>,
+        false,
+    ));
+    wp_manager
+        .subscribe(active_endpoint, &p256dh_b64, &auth_b64, "ios/mobile", None)
+        .unwrap();
+    wp_manager
+        .subscribe(expired_endpoint, &p256dh_b64, &auth_b64, "desktop", None)
+        .unwrap();
+    assert_eq!(wp_manager.subscription_count(), 2);
+
+    let mut schema_no_po = config::default_config();
+    schema_no_po["auto_update"]["enabled"] = serde_json::json!("no");
+    let pushover_none = Arc::new(MockPushover::new());
+    let board_s1 = Arc::new(ServiceBoard::with_web_push(100, Arc::clone(&wp_manager)));
+    board_s1.set_phase(ProcessPhase::Running);
+    let config_s1 = Arc::new(RwLock::new(EffectiveConfig {
+        schema: schema_no_po,
+        source_path: home.join(".config/eastronsdmmonitor/config.json"),
+        loaded_at_epoch: 1,
+    }));
+    let runner_s1 = AutoUpdate::for_testing(
+        Arc::new(MockUpdateTransport::new()),
+        Arc::clone(&pushover_none) as Arc<dyn PushoverSender>,
+        Arc::new(|_, _| {}),
+        TARGET_TRIPLE,
+        "9.9.9",
+        exe_path.clone(),
+        home.clone(),
+        RestartMode::Systemd,
+    );
+    let mut supervisor_s1 = Supervisor::new(
+        Arc::clone(&board_s1),
+        Arc::new(SyslogLogger::open("eastronsdmmonitor-test")),
+        config_s1,
+        Arc::new(Mutex::new(SystemSampler::new())),
+        [None, None, None, Some(Arc::new(runner_s1))],
+    );
+    supervisor_s1.start_all();
+    assert!(
+        wait_until(Duration::from_secs(3), || wp_sender.requests().len() == 2),
+        "post-restart Web Push should be dispatched even when Pushover is unconfigured"
+    );
+    assert!(
+        wait_until(Duration::from_secs(3), || wp_manager.subscription_count() == 1),
+        "410 subscription must be pruned"
+    );
+    let _ = supervisor_s1.stop_all(Duration::from_secs(5));
+    assert!(!marker_path.exists(), "marker removed after dispatch");
+    assert!(
+        pushover_none.sent().is_empty(),
+        "Pushover must not fire when credentials are absent"
+    );
+    let wp_reqs = wp_sender.requests();
+    assert_eq!(wp_reqs.len(), 2);
+    assert!(wp_reqs.iter().all(|req| req.urgency == "normal"));
+    assert!(wp_reqs.iter().all(|req| !req.body.is_empty()));
+    let status_text = wp_manager.status_json().to_string();
+    assert!(!status_text.contains(active_endpoint));
+    assert!(!status_text.contains(expired_endpoint));
+    assert!(!status_text.contains(&p256dh_b64));
+    assert!(!status_text.contains(&auth_b64));
+
+    // Scenario 2: Both Pushover AND Web Push configured -> both fire.
+    write_pending_update_marker(&marker_path, &marker).unwrap();
+    let wp_sender_s2 = Arc::new(MockWebPushSender::new(None, None));
+    let wp_manager_s2 = Arc::new(WebPushManager::new(
+        None,
+        Arc::clone(&wp_sender_s2) as Arc<dyn WebPushSender>,
+        false,
+    ));
+    wp_manager_s2
+        .subscribe(active_endpoint, &p256dh_b64, &auth_b64, "ios/mobile", None)
+        .unwrap();
+    let mut schema_both = config::default_config();
+    schema_both["auto_update"]["enabled"] = serde_json::json!("no");
+    schema_both["auto_update"]["pushover-priority"] = serde_json::json!("0");
+    schema_both["alerting"]["pushover-token"] = serde_json::json!("po-token");
+    schema_both["alerting"]["pushover-user"] = serde_json::json!("po-user");
+
+    let pushover_both = Arc::new(MockPushover::new());
+    let board_s2 = Arc::new(ServiceBoard::with_web_push(100, Arc::clone(&wp_manager_s2)));
+    board_s2.set_phase(ProcessPhase::Running);
+    let config_s2 = Arc::new(RwLock::new(EffectiveConfig {
+        schema: schema_both,
+        source_path: home.join(".config/eastronsdmmonitor/config.json"),
+        loaded_at_epoch: 1,
+    }));
+    let runner_s2 = AutoUpdate::for_testing(
+        Arc::new(MockUpdateTransport::new()),
+        Arc::clone(&pushover_both) as Arc<dyn PushoverSender>,
+        Arc::new(|_, _| {}),
+        TARGET_TRIPLE,
+        "9.9.9",
+        exe_path.clone(),
+        home.clone(),
+        RestartMode::Systemd,
+    );
+    let mut supervisor_s2 = Supervisor::new(
+        Arc::clone(&board_s2),
+        Arc::new(SyslogLogger::open("eastronsdmmonitor-test")),
+        config_s2,
+        Arc::new(Mutex::new(SystemSampler::new())),
+        [None, None, None, Some(Arc::new(runner_s2))],
+    );
+    supervisor_s2.start_all();
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            !pushover_both.sent().is_empty() && !wp_sender_s2.requests().is_empty()
+        }),
+        "both Pushover and Web Push notifications must be sent when both are configured"
+    );
+    let _ = supervisor_s2.stop_all(Duration::from_secs(5));
+    assert!(!marker_path.exists());
+    assert_eq!(pushover_both.sent().len(), 1);
+    assert_eq!(wp_sender_s2.requests().len(), 1);
+
+    // Scenario 3: Web Push failure is non-fatal (warning only) and runner stays healthy.
+    write_pending_update_marker(&marker_path, &marker).unwrap();
+    let wp_sender_err = Arc::new(MockWebPushSender::new(None, Some("simulated HTTP 502")));
+    let wp_manager_err = Arc::new(WebPushManager::new(
+        None,
+        Arc::clone(&wp_sender_err) as Arc<dyn WebPushSender>,
+        false,
+    ));
+    wp_manager_err
+        .subscribe(active_endpoint, &p256dh_b64, &auth_b64, "ios/mobile", None)
+        .unwrap();
+    let mut schema_err = config::default_config();
+    schema_err["auto_update"]["enabled"] = serde_json::json!("no");
+    let board_s3 = Arc::new(ServiceBoard::with_web_push(100, Arc::clone(&wp_manager_err)));
+    board_s3.set_phase(ProcessPhase::Running);
+    let config_s3 = Arc::new(RwLock::new(EffectiveConfig {
+        schema: schema_err,
+        source_path: home.join(".config/eastronsdmmonitor/config.json"),
+        loaded_at_epoch: 1,
+    }));
+    let runner_s3 = AutoUpdate::for_testing(
+        Arc::new(MockUpdateTransport::new()),
+        Arc::new(MockPushover::new()),
+        Arc::new(|_, _| {}),
+        TARGET_TRIPLE,
+        "9.9.9",
+        exe_path,
+        home,
+        RestartMode::Systemd,
+    );
+    let mut supervisor_s3 = Supervisor::new(
+        Arc::clone(&board_s3),
+        Arc::new(SyslogLogger::open("eastronsdmmonitor-test")),
+        config_s3,
+        Arc::new(Mutex::new(SystemSampler::new())),
+        [None, None, None, Some(Arc::new(runner_s3))],
+    );
+    supervisor_s3.start_all();
+    assert!(
+        wait_until(Duration::from_secs(3), || !wp_sender_err.requests().is_empty()),
+        "failing Web Push should still be attempted"
+    );
+    assert!(
+        supervisor_s3.is_running(SlotId::AutoUpdate),
+        "Web Push error must not terminate the auto-update runner"
+    );
+    let _ = supervisor_s3.stop_all(Duration::from_secs(5));
+    assert!(!marker_path.exists());
+    let err_status = wp_manager_err.status_json();
+    assert_eq!(err_status["last_error"], "simulated HTTP 502");
+    assert!(!err_status.to_string().contains(active_endpoint));
 }

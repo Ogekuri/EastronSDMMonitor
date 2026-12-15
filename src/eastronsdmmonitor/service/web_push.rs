@@ -11,8 +11,9 @@
 //!          HTTPS POST requests via `ureq` with finite timeout (REQ-117,
 //!          REQ-118). Automatically prunes expired `404` / `410` subscriptions
 //!          and exposes strictly redacted telemetry for `/api/status`
-//!          (REQ-119). Complexity: O(subscriptions x payload size) per dispatch.
-//! @satisfies DES-111 DES-131 DES-132 REQ-109 REQ-117 REQ-118 REQ-119
+//!          (REQ-119). Also dispatches post-restart auto-update notifications
+//!          (PRJ-015, REQ-143). Complexity: O(subscriptions x payload size) per dispatch.
+//! @satisfies PRJ-015 DES-111 DES-131 DES-132 REQ-109 REQ-117 REQ-118 REQ-119 REQ-143
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -101,9 +102,9 @@ pub struct WebPushPayload {
     pub title: String,
     /// @brief Notification body text.
     pub body: String,
-    /// @brief Stable notification tag (`eastronsdm-alert` or `eastronsdm-test`).
+    /// @brief Stable notification tag (`eastronsdm-alert`, `eastronsdm-test`, or `eastronsdm-update`).
     pub tag: String,
-    /// @brief Event token (`armed`, `disarmed`, `test`).
+    /// @brief Event token (`armed`, `disarmed`, `test`, or `updated`).
     pub event: String,
     /// @brief Optional OS app badge count (`1` when armed, `0` when disarmed).
     pub badge_count: Option<u32>,
@@ -503,6 +504,61 @@ impl WebPushManager {
         Some(report)
     }
 
+    /// @brief Dispatch a post-restart auto-update Web Push notification to all active subscribers (PRJ-015, REQ-143).
+    /// @details Fires independently of Pushover configuration with urgency `normal`,
+    ///          pruning `404`/`410` expired subscriptions via `dispatch_payload` and
+    ///          logging strictly redacted diagnostics on `DebugSection::Update`, notice,
+    ///          and warning without exposing endpoints or cryptographic secrets (REQ-119).
+    ///          Complexity: O(subscriptions x payload size).
+    /// @param from_version Previous running version string before the update.
+    /// @param to_version Verified running version string after restart.
+    /// @param target Installed release target triple.
+    /// @param restart_mode Restart mode (`systemd` or `exec`).
+    /// @param logger Logger receiving debug, notice, and warning records.
+    /// @return Dispatch summary report.
+    /// @satisfies PRJ-015 REQ-119 REQ-143
+    pub fn send_update_notification(
+        &self,
+        from_version: &str,
+        to_version: &str,
+        target: &str,
+        restart_mode: &str,
+        logger: &SyslogLogger,
+    ) -> WebPushDispatchReport {
+        let now = version_check::now_epoch();
+        let payload = format_update_payload(from_version, to_version, target, restart_mode, now);
+        let report = self.dispatch_payload(&payload, None, "normal");
+        logger.debug(DebugSection::Update, || {
+            format!(
+                "web push {} dispatch: sent={} pruned={} failed={} active={}",
+                payload.event,
+                report.sent,
+                report.pruned,
+                report.failed,
+                report.subscription_count
+            )
+        });
+        if report.sent > 0 {
+            logger.notice(&format!(
+                "post-update Web Push notification delivered to {} subscriber(s)",
+                report.sent
+            ));
+            if report.failed > 0 {
+                if let Some(ref error) = report.last_error {
+                    logger.warning(&format!(
+                        "post-update Web Push notification partially failed ({} failed): {error}",
+                        report.failed
+                    ));
+                }
+            }
+        } else if let Some(ref error) = report.last_error {
+            logger.warning(&format!(
+                "post-update Web Push notification failed: {error}"
+            ));
+        }
+        report
+    }
+
     /// @brief Dispatch a test Web Push notification to one or all active subscribers (REQ-117).
     /// @param target_endpoint Optional specific endpoint; `None` broadcasts to every subscriber.
     /// @param forwarded_host Optional proxy host refreshing the VAPID `sub` claim.
@@ -728,6 +784,36 @@ pub fn format_alert_payload(
             badge_count: Some(0),
             timestamp_epoch: at_epoch,
         }),
+    }
+}
+
+/// @brief Format a Web Push payload confirming a completed service self-update (PRJ-015, REQ-143).
+/// @details Builds a structured notification with tag `eastronsdm-update`, event `updated`,
+///          and `badge_count: None` so OS alert badges remain unaffected. Complexity: O(1).
+/// @param from_version Previous running version string before the update.
+/// @param to_version Verified new running version string after restart.
+/// @param target Installed release target triple.
+/// @param restart_mode Restart mode recorded in `pending_update.json` (`systemd` or `exec`).
+/// @param at_epoch UTC epoch seconds of the notification event.
+/// @return Payload ready for RFC 8291 encryption and delivery.
+/// @satisfies PRJ-015 REQ-143
+#[must_use]
+pub fn format_update_payload(
+    from_version: &str,
+    to_version: &str,
+    target: &str,
+    restart_mode: &str,
+    at_epoch: i64,
+) -> WebPushPayload {
+    WebPushPayload {
+        title: format!("{PROGRAM_NAME} Updated"),
+        body: format!(
+            "Updated from v{from_version} to v{to_version} ({target}, restart: {restart_mode})."
+        ),
+        tag: "eastronsdm-update".to_owned(),
+        event: "updated".to_owned(),
+        badge_count: None,
+        timestamp_epoch: at_epoch,
     }
 }
 

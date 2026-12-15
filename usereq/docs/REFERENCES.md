@@ -1823,7 +1823,7 @@ Complexity: O(process lifetime).
 
 ---
 
-# auto_update.rs | Rust | 1687L | 81 symbols | 21 imports | 287 comments
+# auto_update.rs | Rust | 1697L | 81 symbols | 21 imports | 290 comments
 > Path: `src/eastronsdmmonitor/service/auto_update.rs`
 
 ## Imports
@@ -2096,7 +2096,7 @@ so the main thread stops all runners, drops the PID file, and re-execs safely.
 - @brief HTTPS transport enforcing the host allowlist (REQ-136).
 - @brief Pushover sender for post-restart notifications (REQ-143).
 
-### impl `impl AutoUpdate` `priv` (L1076-1522)
+### impl `impl AutoUpdate` `priv` (L1076-1532)
 - @brief Build the production `auto-update` runner.
 - @return Runner configured with `HttpUpdateTransport`, `HttpPushoverSender`, and `TARGET_TRIPLE`.
 - @satisfies DES-113 DES-135
@@ -2108,24 +2108,32 @@ so the main thread stops all runners, drops the PID file, and re-execs safely.
   - @brief Resolve the active executable path.
 - fn `fn resolve_restart_mode(&self) -> RestartMode` `priv` (L1150-1152)
   - @brief Resolve the active restart mode.
-- fn `fn handle_post_restart_marker(&self, context: &ServiceContext, settings: &AutoUpdateSettings, home: &Path, telemetry: &mut AutoUpdateTelemetry,)` `priv` (L1159-1224)
-- fn `fn perform_update_cycle(&self, context: &ServiceContext, settings: &AutoUpdateSettings, home: &Path, restart_mode: RestartMode, telemetry: &mut AutoUpdateTelemetry,) -> bool` `priv` (L1229-1521)
+- fn `fn handle_post_restart_marker(&self, context: &ServiceContext, settings: &AutoUpdateSettings, home: &Path, telemetry: &mut AutoUpdateTelemetry,)` `priv` (L1162-1234)
+  - @brief Process any pending post-restart update marker once `ProcessPhase::Running` is reached (PRJ-015, REQ-143).
+  - @details Waits cooperatively until `ProcessPhase::Running`, reads and removes
+`pending_update.json`, verifies the current version matches `to_version`
+(or is strictly greater than `from_version`), dispatches Pushover when
+configured, and always dispatches Web Push to active subscribers
+independently of Pushover, treating errors on both channels as non-fatal
+warnings while preserving REQ-119 redaction.
+  - @satisfies PRJ-015 REQ-119 REQ-143
+- fn `fn perform_update_cycle(&self, context: &ServiceContext, settings: &AutoUpdateSettings, home: &Path, restart_mode: RestartMode, telemetry: &mut AutoUpdateTelemetry,) -> bool` `priv` (L1239-1531)
 
-### impl `impl Default for AutoUpdate` `priv` (L1524-1529)
+### impl `impl Default for AutoUpdate` `priv` (L1534-1539)
 - @brief Construct the default production `AutoUpdate` runner.
-- fn `fn default() -> Self` `priv` (L1526-1528)
+- fn `fn default() -> Self` `priv` (L1536-1538)
   - @brief Construct the default production `AutoUpdate` runner.
 
-### fn `fn record_transient_error(telemetry: &mut AutoUpdateTelemetry, message: String, logger: &SyslogLogger,)` `priv` (L1532-1545)
+### fn `fn record_transient_error(telemetry: &mut AutoUpdateTelemetry, message: String, logger: &SyslogLogger,)` `priv` (L1542-1555)
 - @brief Record a transient failure with exponential backoff (REQ-140).
 
-### fn `fn record_failed_version(telemetry: &mut AutoUpdateTelemetry, version: String, message: String, logger: &SyslogLogger,)` `priv` (L1548-1562)
+### fn `fn record_failed_version(telemetry: &mut AutoUpdateTelemetry, version: String, message: String, logger: &SyslogLogger,)` `priv` (L1558-1572)
 - @brief Record a permanent verification or smoke-test failure to suppress retry loops (REQ-140).
 
-### impl `impl Service for AutoUpdate` `priv` (L1564-1687)
+### impl `impl Service for AutoUpdate` `priv` (L1574-1697)
 - @brief Execute the `auto-update` runner loop until the stop token is set.
 - @details Polls `context.stop` every `TICK` (200 ms, DES-114), processes any
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L1576-1686)
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L1586-1696)
   - @brief Execute the `auto-update` runner loop until the stop token is set.
   - @details Polls `context.stop` every `TICK` (200 ms, DES-114), processes any
 post-restart `pending_update.json` marker once `ProcessPhase::Running`
@@ -2208,20 +2216,20 @@ Complexity: O(process lifetime).
 |`RestartCallback`|type|pub|1035||
 |`production_restart`|fn|priv|1044-1049|fn production_restart(board: &ServiceBoard, mode: Restart...|
 |`AutoUpdate`|struct|pub|1055-1074|pub struct AutoUpdate|
-|`AutoUpdate`|impl|priv|1076-1522|impl AutoUpdate|
+|`AutoUpdate`|impl|priv|1076-1532|impl AutoUpdate|
 |`AutoUpdate.new`|fn|pub|1081-1093|pub fn new() -> Self|
 |`AutoUpdate.for_testing`|fn|pub|1107-1128|pub fn for_testing(transport: Arc<dyn UpdateTransport>, p...|
 |`AutoUpdate.resolve_home`|fn|priv|1131-1139|fn resolve_home(&self) -> Option<PathBuf>|
 |`AutoUpdate.resolve_exe`|fn|priv|1142-1147|fn resolve_exe(&self) -> io::Result<PathBuf>|
 |`AutoUpdate.resolve_restart_mode`|fn|priv|1150-1152|fn resolve_restart_mode(&self) -> RestartMode|
-|`AutoUpdate.handle_post_restart_marker`|fn|priv|1159-1224|fn handle_post_restart_marker(&self, context: &ServiceCon...|
-|`AutoUpdate.perform_update_cycle`|fn|priv|1229-1521|fn perform_update_cycle(&self, context: &ServiceContext, ...|
-|`AutoUpdate`|impl|priv|1524-1529|impl Default for AutoUpdate|
-|`AutoUpdate.default`|fn|priv|1526-1528|fn default() -> Self|
-|`record_transient_error`|fn|priv|1532-1545|fn record_transient_error(telemetry: &mut AutoUpdateTelem...|
-|`record_failed_version`|fn|priv|1548-1562|fn record_failed_version(telemetry: &mut AutoUpdateTeleme...|
-|`AutoUpdate`|impl|priv|1564-1687|impl Service for AutoUpdate|
-|`AutoUpdate.run`|fn|priv|1576-1686|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`AutoUpdate.handle_post_restart_marker`|fn|priv|1162-1234|fn handle_post_restart_marker(&self, context: &ServiceCon...|
+|`AutoUpdate.perform_update_cycle`|fn|priv|1239-1531|fn perform_update_cycle(&self, context: &ServiceContext, ...|
+|`AutoUpdate`|impl|priv|1534-1539|impl Default for AutoUpdate|
+|`AutoUpdate.default`|fn|priv|1536-1538|fn default() -> Self|
+|`record_transient_error`|fn|priv|1542-1555|fn record_transient_error(telemetry: &mut AutoUpdateTelem...|
+|`record_failed_version`|fn|priv|1558-1572|fn record_failed_version(telemetry: &mut AutoUpdateTeleme...|
+|`AutoUpdate`|impl|priv|1574-1697|impl Service for AutoUpdate|
+|`AutoUpdate.run`|fn|priv|1586-1696|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
 
 
 ---
@@ -2338,7 +2346,7 @@ shared with another active subsystem. Complexity: O(endpoints).
 
 ---
 
-# capture.rs | Rust | 436L | 17 symbols | 14 imports | 106 comments
+# capture.rs | Rust | 505L | 18 symbols | 14 imports | 116 comments
 > Path: `src/eastronsdmmonitor/service/capture.rs`
 
 ## Imports
@@ -2443,18 +2451,30 @@ Complexity: O(records of dirty shards).
 - @param stop Cooperative stop token observed between shard files.
 - @return `Ok(())` when all dirty shards committed cleanly.
 - @exception io::Error `Interrupted` on cooperative stop, or I/O error.
-- @satisfies DES-114 DES-133 REQ-093
+- @satisfies DES-114 DES-133 REQ-092 REQ-093
 
-### fn `fn publish_shared(context: &ServiceContext, meters: &[ConfiguredMeter], errors: &BTreeMap<Device, String>,)` `priv` (L271-279)
+### fn `fn purge_expired_on_disk(context: &ServiceContext, data_dir: &Path, months: u16, phase: &str,) -> bool` `priv` (L277-317)
+- @brief Run `History::expire` and immediately checkpoint on disk when retention removed or dirtied shards (REQ-092).
+- @details Logs purged sample/shard counts under `DebugSection::History` and flushes
+dirty/emptied shards via `checkpoint_shared` without waiting for `capture:save-seconds`.
+Complexity: O(shards + records of dirtied shards).
+- @param context Execution context holding the shared history, stop token, and logger.
+- @param data_dir Active history directory path.
+- @param months Effective `capture:retention-months` window.
+- @param phase Descriptive phase label (`startup` or `reload`) for debug/error logs.
+- @return `true` when interrupted by `context.stop`, `false` otherwise.
+- @satisfies REQ-092 REQ-093
+
+### fn `fn publish_shared(context: &ServiceContext, meters: &[ConfiguredMeter], errors: &BTreeMap<Device, String>,)` `priv` (L323-331)
 - @brief Publish the REST projection from the shared `RwLock<History>` under a brief read lock (DES-133).
 - @param context Execution context holding the board.
 - @param meters Configured meters in order (with optional labels).
 - @param errors Last acquisition error per device.
 
-### impl `impl Service for Capture` `priv` (L281-436)
+### impl `impl Service for Capture` `priv` (L333-505)
 - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
 - @details Sequence: resolve `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`,
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L296-435)
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L348-504)
   - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
   - @details Sequence: resolve `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`,
 REQ-098), load committed shards into the shared `ServiceBoard::history`
@@ -2487,14 +2507,15 @@ malformed history directory, an invalid configuration, or a failed final commit.
 |`acquire`|fn|priv|153-170|fn acquire(device: Device, bus: &ModbusBus, stop: &StopTo...|
 |`publish`|fn|priv|187-231|fn publish(context: &ServiceContext, meters: &[Configured...|
 |`checkpoint_shared`|fn|priv|243-265|fn checkpoint_shared(shared: &RwLock<History>, dir: &Path...|
-|`publish_shared`|fn|priv|271-279|fn publish_shared(context: &ServiceContext, meters: &[Con...|
-|`Capture`|impl|priv|281-436|impl Service for Capture|
-|`Capture.run`|fn|priv|296-435|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`purge_expired_on_disk`|fn|priv|277-317|fn purge_expired_on_disk(context: &ServiceContext, data_d...|
+|`publish_shared`|fn|priv|323-331|fn publish_shared(context: &ServiceContext, meters: &[Con...|
+|`Capture`|impl|priv|333-505|impl Service for Capture|
+|`Capture.run`|fn|priv|348-504|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
 
 
 ---
 
-# history.rs | Rust | 952L | 45 symbols | 10 imports | 235 comments
+# history.rs | Rust | 993L | 48 symbols | 10 imports | 249 comments
 > Path: `src/eastronsdmmonitor/service/history.rs`
 
 ## Imports
@@ -2543,11 +2564,21 @@ use std::path::{Path, PathBuf};
 - @brief Index of `Imported active energy` (kWh raw -> x1000 Wh) inside `METRICS`.
 - const `const TOTAL_ACTIVE_ENERGY_IDX: usize = 12;` `priv` (L76)
 - @brief Index of `Total active energy` (kWh raw -> x1000 Wh) inside `METRICS`.
-### struct `pub struct DirtyShardSnapshot` `#[derive(Debug, Clone)]` (L80-87)
+### struct `pub struct ExpireStats` `#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]` (L83-90)
+- @brief Number of expired raw reading samples removed from memory.
+- @brief Number of shards newly marked dirty for rewrite or disk deletion.
+
+### impl `impl ExpireStats` `priv` (L92-100)
+- @brief Report whether expiry removed samples or marked any shard dirty for disk purge.
+- @return `true` when at least one sample expired or one shard became dirty.
+- @satisfies REQ-092
+- fn `pub fn any_changed(&self) -> bool` (L97-99)
+
+### struct `pub struct DirtyShardSnapshot` `#[derive(Debug, Clone)]` (L104-111)
 - @brief Device key of the shard.
 - @brief UTC day number of the shard.
 
-### fn `fn days_from_civil(year: i64, month: u32, day: u32) -> i64` `priv` (L96-106)
+### fn `fn days_from_civil(year: i64, month: u32, day: u32) -> i64` `priv` (L120-130)
 - @brief Convert a UTC civil date `(year, month, day)` into days since Unix epoch 1970-01-01.
 - @details Howard Hinnant's `days_from_civil` inverse of `civil_from_days`. Complexity: O(1).
 - @param year Proleptic Gregorian year.
@@ -2556,13 +2587,13 @@ use std::path::{Path, PathBuf};
 - @return Signed day count since 1970-01-01.
 - @satisfies REQ-116
 
-### fn `fn month_start_epoch(month_idx: i64) -> i64` `priv` (L112-116)
+### fn `fn month_start_epoch(month_idx: i64) -> i64` `priv` (L136-140)
 - @brief Compute the UTC epoch start (`YYYY-MM-01T00:00:00Z`) for a zero-based month index.
 - @details `month_idx == 0` corresponds to `0000-01-01T00:00:00Z`. Complexity: O(1).
 - @param month_idx Linear month index `year * 12 + (month - 1)`.
 - @return UTC epoch seconds of the first instant of that month.
 
-### fn `fn build_month_buckets(from_epoch: i64, to_epoch: i64) -> Vec<(i64, i64)>` `priv` (L126-141)
+### fn `fn build_month_buckets(from_epoch: i64, to_epoch: i64) -> Vec<(i64, i64)>` `priv` (L150-165)
 - @brief Build UTC calendar-month `[start, end)` bucket intervals covering `[from_epoch, to_epoch)` (REQ-116).
 - @details Uses exact UTC month lengths (28..=31 days including leap years) and clamps the
 number of buckets to at most `MAX_HISTORY_BUCKETS`, retaining the latest months.
@@ -2572,7 +2603,7 @@ Complexity: O(buckets).
 - @return Non-empty ordered vector of `(start_epoch, end_epoch)` UTC calendar-month spans.
 - @satisfies REQ-116
 
-### fn `pub fn cutoff(now: i64, months: u16) -> i64` (L152-168)
+### fn `pub fn cutoff(now: i64, months: u16) -> i64` (L176-192)
 - @brief Compute the retention cutoff `months` calendar months before `now`.
 - @details Subtracts whole UTC calendar months from the civil date of `now`, clamping the day
 to the last day of the target month (March 31 minus one month yields February 28
@@ -2583,32 +2614,36 @@ is located by binary search over day numbers, so no month-length table exists
 - @param months Retention width in calendar months.
 - @return Epoch seconds of the first instant still inside the window.
 
-### struct `struct Shard` `priv` `#[derive(Default, Debug)]` (L174-179)
+### struct `struct Shard` `priv` `#[derive(Default, Debug)]` (L198-203)
 - @brief Chronologically ordered samples of the day.
 - @brief In-memory content differs from the committed checkpoint.
 
-### struct `pub struct History(BTreeMap<(Device, i64), Shard>)` `#[derive(Default, Debug)]` (L185-756)
+### struct `pub struct History(BTreeMap<(Device, i64), Shard>)` `#[derive(Default, Debug)]` (L209-797)
 - @brief Load every committed shard checkpoint of one directory.
-- fn `pub fn load(dir: &Path, stop: &StopToken) -> io::Result<Self>` (L202-255)
-- fn `pub fn insert(&mut self, device: Device, sample: Sample)` (L262-270)
+- fn `pub fn load(dir: &Path, stop: &StopToken) -> io::Result<Self>` (L226-279)
+- fn `pub fn insert(&mut self, device: Device, sample: Sample)` (L286-294)
   - @brief Insert one acquired sample into its device/day shard.
   - @details Keeps the shard chronologically ordered (binary search, insert after equal
 epochs) and marks it dirty. Complexity: O(log records) plus the shift.
   - @param device Device that produced the sample.
   - @param sample Epoch and values to retain.
-- fn `pub fn expire(&mut self, cutoff: i64)` (L277-286)
-  - @brief Drop every sample older than the retention cutoff.
-  - @details Only shards of days at or before the cutoff day can hold expired samples; each
-touched shard is marked dirty so the next `save` rewrites or deletes its file
-(REQ-092). Complexity: O(discarded samples).
+- fn `pub fn expire(&mut self, cutoff: i64) -> ExpireStats` (L305-327)
+  - @brief Drop every sample older than the retention cutoff and mark expired shards dirty (REQ-092).
+  - @details Only shards of days at or before the cutoff day can hold expired samples.
+Every shard losing samples, as well as any already-empty clean shard whose
+day is at or before `cutoff.div_euclid(DAY)`, is marked dirty so the next
+checkpoint atomically rewrites partial shards and deletes emptied or
+zero-byte expired `.v1` files. Complexity: O(shards + discarded samples).
   - @param cutoff First retained instant, as produced by `cutoff`.
-- fn `pub fn latest(&self, device: Device) -> Option<&Sample>` (L293-298)
+  - @return `ExpireStats` counting removed samples, dirtied shards, and emptied shards.
+  - @satisfies REQ-092
+- fn `pub fn latest(&self, device: Device) -> Option<&Sample>` (L334-339)
   - @brief Latest retained sample of one device.
   - @details Reverse scan over the day shards of `device`; `None` before the first successful
 acquisition or after full expiry. Complexity: O(days of the device).
   - @param device Device to look up.
   - @return The newest sample, or `None` when nothing is retained.
-- fn `pub fn save(&mut self, dir: &Path, stop: &StopToken) -> io::Result<()>` (L314-336)
+- fn `pub fn save(&mut self, dir: &Path, stop: &StopToken) -> io::Result<()>` (L355-377)
   - @brief Checkpoint every dirty shard, observing the stop token between two shards.
   - @details Periodic checkpoint of the capture loop: creates the directory on demand,
 streams each dirty shard to a `.pending` sibling, fsyncs it, and renames it
@@ -2623,7 +2658,7 @@ Complexity: O(records of dirty shards).
   - @exception io::Error `Interrupted` on a requested stop; on directory creation,
 staging write, fsync, rename, or removal failure.
   - @satisfies DES-114 REQ-093
-- fn `pub fn commit(&mut self, dir: &Path) -> io::Result<()>` (L346-348)
+- fn `pub fn commit(&mut self, dir: &Path) -> io::Result<()>` (L387-389)
   - @brief Final checkpoint of a run: commit every dirty shard regardless of any stop.
   - @details Equal to `save` with a token that is never stopped, so the last
 checkpoint of the capture runner always completes (REQ-093); its
@@ -2632,25 +2667,25 @@ Complexity: O(records of dirty shards).
   - @param dir History directory.
   - @return `Ok(())` after every dirty shard is committed.
   - @exception io::Error On directory creation, staging write, fsync, rename, or removal failure.
-- fn `pub fn snapshot_dirty_shards(&self) -> Vec<DirtyShardSnapshot>` (L355-365)
-- fn `pub fn mark_snapshots_clean(&mut self, committed: &[DirtyShardSnapshot])` (L373-385)
+- fn `pub fn snapshot_dirty_shards(&self) -> Vec<DirtyShardSnapshot>` (L396-406)
+- fn `pub fn mark_snapshots_clean(&mut self, committed: &[DirtyShardSnapshot])` (L414-426)
   - @brief Mark previously checkpointed shards clean if untouched by concurrent inserts (DES-133).
   - @details Compares row count and latest sample epoch against the committed snapshot so
 any sample inserted while disk I/O was running remains dirty for the next save.
 Complexity: O(committed shards).
   - @param committed Snapshots successfully written to disk.
   - @satisfies DES-133
-- fn `pub fn available_range(&self) -> (Option<i64>, Option<i64>)` (L392-404)
-- fn `pub fn select_bucket_seconds(from_epoch: i64, to_epoch: i64, requested: Option<i64>) -> i64` (L418-441)
-- fn `pub fn query_consumption(&self, from_epoch: i64, to_epoch: i64, requested_bucket_seconds: Option<i64>, configured_devices: &[Device],) -> Value` (L453-469)
-- fn `pub fn query_consumption_with_labels(&self, from_epoch: i64, to_epoch: i64, requested_bucket_seconds: Option<i64>, configured_meters: &[ConfiguredMeter],) -> Value` (L481-493)
-- fn `pub fn query_consumption_with_bucket(&self, from_epoch: i64, to_epoch: i64, requested_bucket: BucketRequest, configured_meters: &[ConfiguredMeter],) -> Value` (L510-755)
+- fn `pub fn available_range(&self) -> (Option<i64>, Option<i64>)` (L433-445)
+- fn `pub fn select_bucket_seconds(from_epoch: i64, to_epoch: i64, requested: Option<i64>) -> i64` (L459-482)
+- fn `pub fn query_consumption(&self, from_epoch: i64, to_epoch: i64, requested_bucket_seconds: Option<i64>, configured_devices: &[Device],) -> Value` (L494-510)
+- fn `pub fn query_consumption_with_labels(&self, from_epoch: i64, to_epoch: i64, requested_bucket_seconds: Option<i64>, configured_meters: &[ConfiguredMeter],) -> Value` (L522-534)
+- fn `pub fn query_consumption_with_bucket(&self, from_epoch: i64, to_epoch: i64, requested_bucket: BucketRequest, configured_meters: &[ConfiguredMeter],) -> Value` (L551-796)
 
-### impl `impl History` `priv` (L187-756)
+### impl `impl History` `priv` (L211-797)
 - @brief Load every committed shard checkpoint of one directory.
 - @details A missing directory yields an empty history; any other read failure, a file
 
-### fn `pub fn write_dirty_snapshots(dir: &Path, snapshots: &[DirtyShardSnapshot], stop: &StopToken,) -> (Vec<DirtyShardSnapshot>, Option<io::Error>)` (L767-796)
+### fn `pub fn write_dirty_snapshots(dir: &Path, snapshots: &[DirtyShardSnapshot], stop: &StopToken,) -> (Vec<DirtyShardSnapshot>, Option<io::Error>)` (L808-837)
 - @brief Write detached dirty shard snapshots to disk without holding any `History` lock (DES-133).
 - @details Observes `stop` between shard files; returns the subset of snapshots that
 succeeded before completion or interruption so the caller can mark only those clean.
@@ -2659,43 +2694,43 @@ Complexity: O(records of snapshots).
 - @param snapshots Detached snapshots produced by `History::snapshot_dirty_shards`.
 - @param stop Cooperative stop token.
 - @return `(committed_snapshots, optional_io_error)`.
-- @satisfies DES-114 DES-133 REQ-093
+- @satisfies DES-114 DES-133 REQ-092 REQ-093
 
-### struct `struct PrevSample` `priv` `#[derive(Debug, Clone, Copy)]` (L800-811)
+### struct `struct PrevSample` `priv` `#[derive(Debug, Clone, Copy)]` (L841-852)
 - @brief Sample UTC epoch seconds.
 - @brief Active power in Watts (zero when unavailable).
 
-### struct `struct BucketAcc` `priv` `#[derive(Debug, Default, Clone)]` (L815-840)
+### struct `struct BucketAcc` `priv` `#[derive(Debug, Default, Clone)]` (L856-881)
 - @brief Carried-over imported energy (kWh) from the sample immediately preceding this bucket.
 - @brief First imported energy (kWh) inside this bucket.
 
-### struct `struct BucketResult` `priv` `#[derive(Debug, Default, Clone, Copy)]` (L844-853)
+### struct `struct BucketResult` `priv` `#[derive(Debug, Default, Clone, Copy)]` (L885-894)
 - @brief Bucket energy consumption in Watt-hours (Wh).
 - @brief Mean active power in Watts (W).
 
-### impl `impl BucketAcc` `priv` (L855-901)
+### impl `impl BucketAcc` `priv` (L896-942)
 - @brief Finalize energy (counter delta or power-integration fallback) and power statistics (REQ-116).
 - @param bucket_seconds Width of the bucket in seconds.
 - @return Finalized `BucketResult`.
-- fn `fn finalize(&self, bucket_seconds: i64) -> BucketResult` `priv` (L859-900)
+- fn `fn finalize(&self, bucket_seconds: i64) -> BucketResult` `priv` (L900-941)
   - @brief Finalize energy (counter delta or power-integration fallback) and power statistics (REQ-116).
   - @param bucket_seconds Width of the bucket in seconds.
   - @return Finalized `BucketResult`.
 
-### fn `fn finite_f64(value: f32) -> Option<f64>` `priv` (L904-906)
+### fn `fn finite_f64(value: f32) -> Option<f64>` `priv` (L945-947)
 - @brief Convert a finite `f32` measurement to `Some(f64)`, or `None` for NaN/Inf.
 
-### fn `fn round2(value: f64) -> f64` `priv` (L909-911)
+### fn `fn round2(value: f64) -> f64` `priv` (L950-952)
 - @brief Round a float to two decimal places for compact JSON output.
 
-### fn `fn checkpoint_rows(path: &Path, rows: &[Sample]) -> io::Result<()>` `priv` (L918-930)
+### fn `fn checkpoint_rows(path: &Path, rows: &[Sample]) -> io::Result<()>` `priv` (L959-971)
 - @brief Stream one slice of samples to a staging sibling, fsync it, and rename it over the checkpoint.
 - @param path Committed checkpoint path.
 - @param rows Ordered samples to write.
 - @return `Ok(())` after the atomic rename.
 - @exception io::Error On staging creation, write, flush, fsync, or rename failure.
 
-### fn `fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>` `priv` (L940-952)
+### fn `fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>` `priv` (L981-993)
 - @brief Stream one shard to a staging sibling, fsync it, and rename it over the checkpoint.
 - @details `File::create` truncates any leftover staging file; the rename is atomic within the
 directory, so a reader of `path` observes either the previous or the new content.
@@ -2722,37 +2757,40 @@ Complexity: O(records).
 |`ACTIVE_POWER_IDX`|const|priv|70||
 |`IMPORTED_ACTIVE_ENERGY_IDX`|const|priv|73||
 |`TOTAL_ACTIVE_ENERGY_IDX`|const|priv|76||
-|`DirtyShardSnapshot`|struct|pub|80-87|pub struct DirtyShardSnapshot|
-|`days_from_civil`|fn|priv|96-106|fn days_from_civil(year: i64, month: u32, day: u32) -> i64|
-|`month_start_epoch`|fn|priv|112-116|fn month_start_epoch(month_idx: i64) -> i64|
-|`build_month_buckets`|fn|priv|126-141|fn build_month_buckets(from_epoch: i64, to_epoch: i64) ->...|
-|`cutoff`|fn|pub|152-168|pub fn cutoff(now: i64, months: u16) -> i64|
-|`Shard`|struct|priv|174-179|struct Shard|
-|`History`|struct|pub|185-756|pub struct History(BTreeMap<(Device, i64), Shard>)|
-|`History`|impl|priv|187-756|impl History|
-|`History.load`|fn|pub|202-255|pub fn load(dir: &Path, stop: &StopToken) -> io::Result<S...|
-|`History.insert`|fn|pub|262-270|pub fn insert(&mut self, device: Device, sample: Sample)|
-|`History.expire`|fn|pub|277-286|pub fn expire(&mut self, cutoff: i64)|
-|`History.latest`|fn|pub|293-298|pub fn latest(&self, device: Device) -> Option<&Sample>|
-|`History.save`|fn|pub|314-336|pub fn save(&mut self, dir: &Path, stop: &StopToken) -> i...|
-|`History.commit`|fn|pub|346-348|pub fn commit(&mut self, dir: &Path) -> io::Result<()>|
-|`History.snapshot_dirty_shards`|fn|pub|355-365|pub fn snapshot_dirty_shards(&self) -> Vec<DirtyShardSnap...|
-|`History.mark_snapshots_clean`|fn|pub|373-385|pub fn mark_snapshots_clean(&mut self, committed: &[Dirty...|
-|`History.available_range`|fn|pub|392-404|pub fn available_range(&self) -> (Option<i64>, Option<i64>)|
-|`History.select_bucket_seconds`|fn|pub|418-441|pub fn select_bucket_seconds(from_epoch: i64, to_epoch: i...|
-|`History.query_consumption`|fn|pub|453-469|pub fn query_consumption(&self, from_epoch: i64, to_epoch...|
-|`History.query_consumption_with_labels`|fn|pub|481-493|pub fn query_consumption_with_labels(&self, from_epoch: i...|
-|`History.query_consumption_with_bucket`|fn|pub|510-755|pub fn query_consumption_with_bucket(&self, from_epoch: i...|
-|`write_dirty_snapshots`|fn|pub|767-796|pub fn write_dirty_snapshots(dir: &Path, snapshots: &[Dir...|
-|`PrevSample`|struct|priv|800-811|struct PrevSample|
-|`BucketAcc`|struct|priv|815-840|struct BucketAcc|
-|`BucketResult`|struct|priv|844-853|struct BucketResult|
-|`BucketAcc`|impl|priv|855-901|impl BucketAcc|
-|`BucketAcc.finalize`|fn|priv|859-900|fn finalize(&self, bucket_seconds: i64) -> BucketResult|
-|`finite_f64`|fn|priv|904-906|fn finite_f64(value: f32) -> Option<f64>|
-|`round2`|fn|priv|909-911|fn round2(value: f64) -> f64|
-|`checkpoint_rows`|fn|priv|918-930|fn checkpoint_rows(path: &Path, rows: &[Sample]) -> io::R...|
-|`checkpoint`|fn|priv|940-952|fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>|
+|`ExpireStats`|struct|pub|83-90|pub struct ExpireStats|
+|`ExpireStats`|impl|priv|92-100|impl ExpireStats|
+|`ExpireStats.any_changed`|fn|pub|97-99|pub fn any_changed(&self) -> bool|
+|`DirtyShardSnapshot`|struct|pub|104-111|pub struct DirtyShardSnapshot|
+|`days_from_civil`|fn|priv|120-130|fn days_from_civil(year: i64, month: u32, day: u32) -> i64|
+|`month_start_epoch`|fn|priv|136-140|fn month_start_epoch(month_idx: i64) -> i64|
+|`build_month_buckets`|fn|priv|150-165|fn build_month_buckets(from_epoch: i64, to_epoch: i64) ->...|
+|`cutoff`|fn|pub|176-192|pub fn cutoff(now: i64, months: u16) -> i64|
+|`Shard`|struct|priv|198-203|struct Shard|
+|`History`|struct|pub|209-797|pub struct History(BTreeMap<(Device, i64), Shard>)|
+|`History`|impl|priv|211-797|impl History|
+|`History.load`|fn|pub|226-279|pub fn load(dir: &Path, stop: &StopToken) -> io::Result<S...|
+|`History.insert`|fn|pub|286-294|pub fn insert(&mut self, device: Device, sample: Sample)|
+|`History.expire`|fn|pub|305-327|pub fn expire(&mut self, cutoff: i64) -> ExpireStats|
+|`History.latest`|fn|pub|334-339|pub fn latest(&self, device: Device) -> Option<&Sample>|
+|`History.save`|fn|pub|355-377|pub fn save(&mut self, dir: &Path, stop: &StopToken) -> i...|
+|`History.commit`|fn|pub|387-389|pub fn commit(&mut self, dir: &Path) -> io::Result<()>|
+|`History.snapshot_dirty_shards`|fn|pub|396-406|pub fn snapshot_dirty_shards(&self) -> Vec<DirtyShardSnap...|
+|`History.mark_snapshots_clean`|fn|pub|414-426|pub fn mark_snapshots_clean(&mut self, committed: &[Dirty...|
+|`History.available_range`|fn|pub|433-445|pub fn available_range(&self) -> (Option<i64>, Option<i64>)|
+|`History.select_bucket_seconds`|fn|pub|459-482|pub fn select_bucket_seconds(from_epoch: i64, to_epoch: i...|
+|`History.query_consumption`|fn|pub|494-510|pub fn query_consumption(&self, from_epoch: i64, to_epoch...|
+|`History.query_consumption_with_labels`|fn|pub|522-534|pub fn query_consumption_with_labels(&self, from_epoch: i...|
+|`History.query_consumption_with_bucket`|fn|pub|551-796|pub fn query_consumption_with_bucket(&self, from_epoch: i...|
+|`write_dirty_snapshots`|fn|pub|808-837|pub fn write_dirty_snapshots(dir: &Path, snapshots: &[Dir...|
+|`PrevSample`|struct|priv|841-852|struct PrevSample|
+|`BucketAcc`|struct|priv|856-881|struct BucketAcc|
+|`BucketResult`|struct|priv|885-894|struct BucketResult|
+|`BucketAcc`|impl|priv|896-942|impl BucketAcc|
+|`BucketAcc.finalize`|fn|priv|900-941|fn finalize(&self, bucket_seconds: i64) -> BucketResult|
+|`finite_f64`|fn|priv|945-947|fn finite_f64(value: f32) -> Option<f64>|
+|`round2`|fn|priv|950-952|fn round2(value: f64) -> f64|
+|`checkpoint_rows`|fn|priv|959-971|fn checkpoint_rows(path: &Path, rows: &[Sample]) -> io::R...|
+|`checkpoint`|fn|priv|981-993|fn checkpoint(path: &Path, shard: &Shard) -> io::Result<()>|
 
 
 ---
@@ -4434,7 +4472,7 @@ O(1) per fetch or push event.
 
 ---
 
-# web_push.rs | Rust | 1198L | 58 symbols | 21 imports | 246 comments
+# web_push.rs | Rust | 1284L | 60 symbols | 21 imports | 270 comments
 > Path: `src/eastronsdmmonitor/service/web_push.rs`
 
 ## Imports
@@ -4464,85 +4502,85 @@ use crate::eastronsdmmonitor::version_check;
 
 ## Definitions
 
-- const `pub const WEBPUSH_FILE_NAME: &str = "webpush.json";` (L43)
+- const `pub const WEBPUSH_FILE_NAME: &str = "webpush.json";` (L44)
 - @brief File name of the persisted Web Push VAPID key and subscription store (DES-132).
-- const `pub const WEBPUSH_TIMEOUT: Duration = Duration::from_secs(6);` (L46)
+- const `pub const WEBPUSH_TIMEOUT: Duration = Duration::from_secs(6);` (L47)
 - @brief Global HTTP timeout bounding every Web Push delivery request.
-- const `pub const DEFAULT_VAPID_SUBJECT: &str = "mailto:alerts@eastronsdmmonitor.app";` (L49)
+- const `pub const DEFAULT_VAPID_SUBJECT: &str = "mailto:alerts@eastronsdmmonitor.app";` (L50)
 - @brief Default VAPID `sub` claim used when no reverse-proxy host has been observed.
-- const `pub const WEBPUSH_TTL_SECONDS: u32 = 86_400;` (L52)
+- const `pub const WEBPUSH_TTL_SECONDS: u32 = 86_400;` (L53)
 - @brief Default push message TTL in seconds (`24` hours).
-- const `const VAPID_EXPIRY_SECONDS: i64 = 43_200;` `priv` (L55)
+- const `const VAPID_EXPIRY_SECONDS: i64 = 43_200;` `priv` (L56)
 - @brief VAPID JWT validity window in seconds (`12` hours, within RFC 8292 24h cap).
-- const `const MAX_ENDPOINT_LEN: usize = 2048;` `priv` (L58)
+- const `const MAX_ENDPOINT_LEN: usize = 2048;` `priv` (L59)
 - @brief Maximum accepted subscription endpoint URL length in bytes.
-- const `const MAX_SUBSCRIPTIONS: usize = 64;` `priv` (L61)
+- const `const MAX_SUBSCRIPTIONS: usize = 64;` `priv` (L62)
 - @brief Maximum stored subscriptions retained simultaneously.
-- const `const P256_UNCOMPRESSED_LEN: usize = 65;` `priv` (L64)
+- const `const P256_UNCOMPRESSED_LEN: usize = 65;` `priv` (L65)
 - @brief Expected length in bytes of an uncompressed NIST P-256 public key (`0x04 || X || Y`).
-- const `const AUTH_SECRET_LEN: usize = 16;` `priv` (L67)
+- const `const AUTH_SECRET_LEN: usize = 16;` `priv` (L68)
 - @brief Expected length in bytes of an RFC 8291 client authentication secret.
-- const `const AES128GCM_MIN_RECORD_SIZE: u32 = 4096;` `priv` (L70)
+- const `const AES128GCM_MIN_RECORD_SIZE: u32 = 4096;` `priv` (L71)
 - @brief Default `aes128gcm` record size parameter (`rs`) written into the RFC 8188 header.
-### struct `struct FixedHkdfLen(usize)` `priv` (L73-80)
+### struct `struct FixedHkdfLen(usize)` `priv` (L74-81)
 - @brief HKDF output-length adapter implementing `ring::hkdf::KeyType`.
 - @brief Requested output length in bytes.
-- fn `fn len(&self) -> usize` `priv` (L77-79)
+- fn `fn len(&self) -> usize` `priv` (L78-80)
   - @brief Requested output length in bytes.
 
-### impl `impl hkdf::KeyType for FixedHkdfLen` `priv` (L75-80)
+### impl `impl hkdf::KeyType for FixedHkdfLen` `priv` (L76-81)
 - @brief Requested output length in bytes.
 
-### struct `pub struct PushSubscription` `#[derive(Debug, Clone, PartialEq, Eq)]` (L84-95)
+### struct `pub struct PushSubscription` `#[derive(Debug, Clone, PartialEq, Eq)]` (L85-96)
 - @brief Push service HTTPS endpoint URL.
 - @brief Base64url-encoded 65-byte uncompressed P-256 client public key.
 
-### struct `pub struct WebPushPayload` `#[derive(Debug, Clone, PartialEq, Eq)]` (L99-112)
+### struct `pub struct WebPushPayload` `#[derive(Debug, Clone, PartialEq, Eq)]` (L100-113)
 - @brief Notification title displayed by the OS.
 - @brief Notification body text.
 
-### impl `impl WebPushPayload` `priv` (L114-130)
+### impl `impl WebPushPayload` `priv` (L115-131)
 - @brief Serialize the payload into compact UTF-8 JSON bytes for RFC 8291 encryption.
 - @return Compact JSON string.
-- fn `pub fn to_json_string(&self) -> String` (L118-129)
+- fn `pub fn to_json_string(&self) -> String` (L119-130)
 
-### struct `pub struct WebPushHttpRequest` `#[derive(Debug, Clone, PartialEq, Eq)]` (L134-145)
+### struct `pub struct WebPushHttpRequest` `#[derive(Debug, Clone, PartialEq, Eq)]` (L135-146)
 - @brief Destination push service endpoint URL.
 - @brief `Authorization` header value (`vapid t=<jwt>, k=<pub>`).
 
-### enum `pub enum WebPushSendOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L149-156)
+### enum `pub enum WebPushSendOutcome` `#[derive(Debug, Clone, PartialEq, Eq)]` (L150-157)
 - @brief Push service accepted the message (`HTTP 2xx`).
 - @brief Subscription expired or unknown (`HTTP 404` or `HTTP 410`) and MUST be pruned (REQ-118).
 
-### trait `pub trait WebPushSender: Send + Sync` (L161-166)
+### trait `pub trait WebPushSender: Send + Sync` (L162-167)
 - @brief Deliver one encrypted Web Push request.
 - @param request Encrypted request and VAPID headers.
 - @return Delivery outcome classifying acceptance, `404`/`410` expiry, or error.
 
-### fn `fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome` `priv` (L165-170)
+### fn `fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome` `priv` (L166-171)
 - @brief Deliver one encrypted Web Push request.
 - @brief Blocking HTTPS Web Push sender backed by `ureq`.
 - @param request Encrypted request and VAPID headers.
 - @return Delivery outcome classifying acceptance, `404`/`410` expiry, or error.
 
-### struct `pub struct HttpWebPushSender` `#[derive(Debug, Clone)]` (L170-175)
+### struct `pub struct HttpWebPushSender` `#[derive(Debug, Clone)]` (L171-176)
 - @brief Global request timeout.
 - @brief `User-Agent` header value.
 
-### impl `impl HttpWebPushSender` `priv` (L177-187)
+### impl `impl HttpWebPushSender` `priv` (L178-188)
 - @brief Build the production Web Push HTTPS sender with `WEBPUSH_TIMEOUT`.
 - @return Configured sender.
-- fn `pub fn new() -> Self` (L181-186)
+- fn `pub fn new() -> Self` (L182-187)
 
-### impl `impl Default for HttpWebPushSender` `priv` (L189-194)
+### impl `impl Default for HttpWebPushSender` `priv` (L190-195)
 - @brief Build the default production Web Push sender.
-- fn `fn default() -> Self` `priv` (L191-193)
+- fn `fn default() -> Self` `priv` (L192-194)
   - @brief Build the default production Web Push sender.
 
-### impl `impl WebPushSender for HttpWebPushSender` `priv` (L196-235)
+### impl `impl WebPushSender for HttpWebPushSender` `priv` (L197-236)
 - @brief Submit one RFC 8291 `aes128gcm` message with RFC 8292 VAPID authorization.
 - @details Never embeds secrets or endpoints into returned error strings.
-- fn `fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome` `priv` (L203-234)
+- fn `fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome` `priv` (L204-235)
   - @brief Submit one RFC 8291 `aes128gcm` message with RFC 8292 VAPID authorization.
   - @details Never embeds secrets or endpoints into returned error strings.
 Complexity: O(body length).
@@ -4550,36 +4588,36 @@ Complexity: O(body length).
   - @return `Accepted`, `Gone(404|410)`, or `Failed(reason)`.
   - @satisfies DES-131 REQ-118 REQ-119
 
-### struct `pub struct WebPushDispatchReport` `#[derive(Debug, Clone, PartialEq, Eq)]` (L239-250)
+### struct `pub struct WebPushDispatchReport` `#[derive(Debug, Clone, PartialEq, Eq)]` (L240-251)
 - @brief Number of subscriptions that accepted the push.
 - @brief Number of expired (`404`/`410`) subscriptions pruned.
 
-### struct `struct WebPushState` `priv` (L253-272)
+### struct `struct WebPushState` `priv` (L254-273)
 - @brief Persisted and runtime state guarded inside `WebPushManager`.
 - @brief Path of `webpush.json` (or `None` for ephemeral in-memory fallback).
 - @brief Whether non-HTTPS / loopback endpoints are permitted (test-only hook).
 
-### struct `pub struct WebPushManager` (L275-280)
+### struct `pub struct WebPushManager` (L276-281)
 - @brief Thread-safe Web Push key, subscription, and delivery coordinator (DES-131, DES-132).
 - @brief Synchronized VAPID keypair, subscription list, and redacted telemetry.
 - @brief Injectable HTTP delivery backend.
 
-### impl `impl fmt::Debug for WebPushManager` `priv` (L282-293)
+### impl `impl fmt::Debug for WebPushManager` `priv` (L283-294)
 - @brief Format a redacted debug representation without exposing VAPID private keys or subscriptions (REQ-119).
 
-### fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L284-296)
+### fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L285-297)
 - @brief Format a redacted debug representation without exposing VAPID private keys or subscriptions (REQ-119).
 
-### impl `impl WebPushManager` `priv` (L296-690)
+### impl `impl WebPushManager` `priv` (L297-746)
 - @brief Resolve the canonical Web Push persistence path under a home directory (DES-132).
 - @param home User home directory.
 - @return `<home>/.config/eastronsdmmonitor/webpush.json`.
-- fn `pub fn default_store_path(home: &Path) -> PathBuf` (L301-305)
-- fn `pub fn default_for_home() -> Self` (L314-321)
-- fn `pub fn new(store_path: Option<PathBuf>, sender: Arc<dyn WebPushSender>, allow_insecure_test_endpoints: bool,) -> Self` (L333-367)
-- fn `pub fn public_key_b64(&self) -> String` (L372-377)
-- fn `pub fn subscription_count(&self) -> usize` (L382-387)
-- fn `pub fn subscribe(&self, raw_endpoint: &str, raw_p256dh: &str, raw_auth: &str, device: &str, forwarded_host: Option<&str>,) -> Result<usize, String>` (L401-435)
+- fn `pub fn default_store_path(home: &Path) -> PathBuf` (L302-306)
+- fn `pub fn default_for_home() -> Self` (L315-322)
+- fn `pub fn new(store_path: Option<PathBuf>, sender: Arc<dyn WebPushSender>, allow_insecure_test_endpoints: bool,) -> Self` (L334-368)
+- fn `pub fn public_key_b64(&self) -> String` (L373-378)
+- fn `pub fn subscription_count(&self) -> usize` (L383-388)
+- fn `pub fn subscribe(&self, raw_endpoint: &str, raw_p256dh: &str, raw_auth: &str, device: &str, forwarded_host: Option<&str>,) -> Result<usize, String>` (L402-436)
   - @brief Validate and persist one browser Web Push subscription (REQ-117, DES-132).
   - @details Deduplicates by `endpoint`, bounds total count to `MAX_SUBSCRIPTIONS`,
 derives the VAPID `sub` claim from `forwarded_host` when valid, and
@@ -4592,7 +4630,7 @@ persists `webpush.json` atomically (`0600`). Complexity: O(subscriptions).
   - @return Updated active subscription count on success.
   - @exception String On invalid endpoint, key length, or persistence failure.
   - @satisfies DES-132 REQ-117
-- fn `pub fn unsubscribe(&self, endpoint: &str) -> Result<(bool, usize), String>` (L444-464)
+- fn `pub fn unsubscribe(&self, endpoint: &str) -> Result<(bool, usize), String>` (L445-465)
   - @brief Remove an existing push subscription matching `endpoint` (REQ-117).
   - @details Persists the updated store atomically when a removal occurs.
 Complexity: O(subscriptions).
@@ -4600,7 +4638,7 @@ Complexity: O(subscriptions).
   - @return `(removed, remaining_count)`.
   - @exception String On empty endpoint or persistence failure.
   - @satisfies DES-132 REQ-117
-- fn `pub fn send_alert(&self, transition: AlertTransition, threshold_watts: u16, logger: &SyslogLogger,) -> Option<WebPushDispatchReport>` (L474-504)
+- fn `pub fn send_alert(&self, transition: AlertTransition, threshold_watts: u16, logger: &SyslogLogger,) -> Option<WebPushDispatchReport>` (L475-505)
   - @brief Dispatch a Web Push notification for a confirmed alert transition (REQ-118).
   - @details Fires independently of Pushover configuration; no-op for `AlertTransition::None`.
 Complexity: O(subscriptions).
@@ -4609,13 +4647,27 @@ Complexity: O(subscriptions).
   - @param logger Logger receiving notices/warnings (never logging endpoints or keys, REQ-119).
   - @return Dispatch report, or `None` when `transition` is `AlertTransition::None`.
   - @satisfies REQ-118 REQ-119
-- fn `pub fn send_test(&self, target_endpoint: Option<&str>, forwarded_host: Option<&str>,) -> WebPushDispatchReport` (L511-539)
+- fn `pub fn send_update_notification(&self, from_version: &str, to_version: &str, target: &str, restart_mode: &str, logger: &SyslogLogger,) -> WebPushDispatchReport` (L520-560)
+  - @brief Dispatch a post-restart auto-update Web Push notification to all active subscribers (PRJ-015, REQ-143).
+  - @details Fires independently of Pushover configuration with urgency `normal`,
+pruning `404`/`410` expired subscriptions via `dispatch_payload` and
+logging strictly redacted diagnostics on `DebugSection::Update`, notice,
+and warning without exposing endpoints or cryptographic secrets (REQ-119).
+Complexity: O(subscriptions x payload size).
+  - @param from_version Previous running version string before the update.
+  - @param to_version Verified running version string after restart.
+  - @param target Installed release target triple.
+  - @param restart_mode Restart mode (`systemd` or `exec`).
+  - @param logger Logger receiving debug, notice, and warning records.
+  - @return Dispatch summary report.
+  - @satisfies PRJ-015 REQ-119 REQ-143
+- fn `pub fn send_test(&self, target_endpoint: Option<&str>, forwarded_host: Option<&str>,) -> WebPushDispatchReport` (L567-595)
   - @brief Dispatch a test Web Push notification to one or all active subscribers (REQ-117).
   - @param target_endpoint Optional specific endpoint; `None` broadcasts to every subscriber.
   - @param forwarded_host Optional proxy host refreshing the VAPID `sub` claim.
   - @return Dispatch summary report.
   - @satisfies REQ-117 REQ-118
-- fn `pub fn dispatch_payload(&self, payload: &WebPushPayload, target_endpoint: Option<&str>, urgency: &'static str,) -> WebPushDispatchReport` (L550-663)
+- fn `pub fn dispatch_payload(&self, payload: &WebPushPayload, target_endpoint: Option<&str>, urgency: &'static str,) -> WebPushDispatchReport` (L606-719)
   - @brief Encrypt and dispatch `payload` to matching subscriptions, pruning `404`/`410` entries (REQ-118).
   - @details Releases the state mutex before performing any blocking HTTP I/O so
 `/api/status` and concurrent subscriptions never stall behind network calls.
@@ -4625,17 +4677,19 @@ Complexity: O(subscriptions x payload size).
   - @param urgency Push urgency header value (`high` or `normal`).
   - @return Summary of sent, pruned, failed, and remaining subscriptions.
   - @satisfies DES-131 REQ-118 REQ-119
-- fn `pub fn status_json(&self) -> Value` (L672-689)
+- fn `pub fn status_json(&self) -> Value` (L728-745)
 
-### fn `pub fn format_alert_payload(transition: AlertTransition, threshold_watts: u16,) -> Option<WebPushPayload>` `#[must_use]` (L697-732)
+### fn `pub fn format_alert_payload(transition: AlertTransition, threshold_watts: u16,) -> Option<WebPushPayload>` `#[must_use]` (L753-788)
 
-### fn `pub fn generate_vapid_keypair() -> Result<(String, String), String>` (L738-752)
+### fn `pub fn format_update_payload(from_version: &str, to_version: &str, target: &str, restart_mode: &str, at_epoch: i64,) -> WebPushPayload` `#[must_use]` (L801-818)
+
+### fn `pub fn generate_vapid_keypair() -> Result<(String, String), String>` (L824-838)
 - @brief Generate a fresh NIST P-256 VAPID keypair in safe Rust (DES-131).
 - @return `(pkcs8_der_b64url, uncompressed_public_key_65b_b64url)`.
 - @exception String On CSPRNG or keypair failure.
 - @satisfies DES-131
 
-### fn `pub fn sign_vapid_jwt(audience: &str, subject: &str, now_epoch: i64, pkcs8_b64: &str,) -> Result<String, String>` (L764-788)
+### fn `pub fn sign_vapid_jwt(audience: &str, subject: &str, now_epoch: i64, pkcs8_b64: &str,) -> Result<String, String>` (L850-874)
 - @brief Sign an RFC 8292 VAPID ES256 JWT token for one push endpoint audience (DES-131).
 - @details Uses `ECDSA_P256_SHA256_FIXED_SIGNING` producing the exact 64-byte
 IEEE P1363 `(r || s)` signature mandated by JWS ES256. Complexity: O(1).
@@ -4647,7 +4701,7 @@ IEEE P1363 `(r || s)` signature mandated by JWS ES256. Complexity: O(1).
 - @exception String On key decoding or signing failure.
 - @satisfies DES-131
 
-### fn `pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u8], auth_secret: &[u8],) -> Result<Vec<u8>, String>` (L804-878)
+### fn `pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u8], auth_secret: &[u8],) -> Result<Vec<u8>, String>` (L890-964)
 - @brief Encrypt a UTF-8 Web Push payload according to RFC 8291 (`aes128gcm`) and RFC 8188 (DES-131).
 - @details Performs ephemeral P-256 ECDH with the client's `p256dh` public key,
 derives `IKM` via HKDF-SHA256 with `auth_secret` and
@@ -4663,7 +4717,7 @@ with AES-128-GCM, and prepends the 86-byte `aes128gcm` header
 - @exception String On invalid key lengths, ECDH failure, or AEAD failure.
 - @satisfies DES-131
 
-### fn `fn build_http_request(subscription: &PushSubscription, plaintext: &[u8], pkcs8_b64: &str, public_b64: &str, subject: &str, now_epoch: i64, urgency: &'static str,) -> Result<WebPushHttpRequest, String>` `priv` (L890-913)
+### fn `fn build_http_request(subscription: &PushSubscription, plaintext: &[u8], pkcs8_b64: &str, public_b64: &str, subject: &str, now_epoch: i64, urgency: &'static str,) -> Result<WebPushHttpRequest, String>` `priv` (L976-999)
 - @brief Build a ready-to-send encrypted `WebPushHttpRequest` for one subscription.
 - @param subscription Validated client subscription.
 - @param plaintext UTF-8 JSON payload bytes.
@@ -4675,7 +4729,7 @@ with AES-128-GCM, and prepends the 86-byte `aes128gcm` header
 - @return Complete encrypted HTTP request.
 - @exception String On origin parsing, key decoding, signing, or encryption failure.
 
-### fn `pub fn validate_subscription(raw_endpoint: &str, raw_p256dh: &str, raw_auth: &str, device: &str, allow_insecure_test_endpoints: bool,) -> Result<PushSubscription, String>` (L924-979)
+### fn `pub fn validate_subscription(raw_endpoint: &str, raw_p256dh: &str, raw_auth: &str, device: &str, allow_insecure_test_endpoints: bool,) -> Result<PushSubscription, String>` (L1010-1065)
 - @brief Validate and normalize a client subscription submission (REQ-117).
 - @param raw_endpoint Push service URL.
 - @param raw_p256dh Client P-256 public key string.
@@ -4686,39 +4740,39 @@ with AES-128-GCM, and prepends the 86-byte `aes128gcm` header
 - @exception String On any validation failure.
 - @satisfies REQ-117
 
-### fn `pub fn extract_origin(endpoint: &str) -> Result<String, String>` (L985-994)
+### fn `pub fn extract_origin(endpoint: &str) -> Result<String, String>` (L1071-1080)
 - @brief Extract the `scheme://authority` origin of a push endpoint for the VAPID `aud` claim.
 - @param endpoint Validated push URL.
 - @return Origin string without path or query.
 - @exception String When the URL lacks a scheme or host.
 
-### fn `pub fn derive_vapid_subject(raw_host: Option<&str>) -> Option<String>` `#[must_use]` (L1000-1010)
+### fn `pub fn derive_vapid_subject(raw_host: Option<&str>) -> Option<String>` `#[must_use]` (L1086-1096)
 
-### fn `fn extract_host_from_authority(authority: &str) -> Result<&str, String>` `priv` (L1016-1031)
+### fn `fn extract_host_from_authority(authority: &str) -> Result<&str, String>` `priv` (L1102-1117)
 - @brief Extract the bare host (without optional `:port` or IPv6 brackets) from an authority string.
 - @param authority Authority slice `host[:port]` or `[ipv6][:port]`.
 - @return Lowercase host slice.
 - @exception String On malformed brackets or empty host.
 
-### fn `fn is_private_or_loopback_host(host: &str) -> bool` `priv` (L1036-1066)
+### fn `fn is_private_or_loopback_host(host: &str) -> bool` `priv` (L1122-1152)
 - @brief Report whether `host` targets loopback, link-local, or private network space.
 - @param host Bare hostname or IP literal.
 - @return `true` when `host` must be rejected for production Web Push endpoints.
 
-### fn `fn decode_base64_any(input: &str) -> Result<Vec<u8>, base64::DecodeError>` `priv` (L1072-1077)
+### fn `fn decode_base64_any(input: &str) -> Result<Vec<u8>, base64::DecodeError>` `priv` (L1158-1163)
 - @brief Decode base64url (padded or unpadded) or standard base64 bytes.
 - @param input Encoded string.
 - @return Decoded raw bytes.
 - @exception base64::DecodeError When none of the base64 alphabets match.
 
-### fn `fn load_store(path: &Path, allow_insecure_test_endpoints: bool) -> Result<WebPushState, String>` `priv` (L1084-1145)
+### fn `fn load_store(path: &Path, allow_insecure_test_endpoints: bool) -> Result<WebPushState, String>` `priv` (L1170-1231)
 - @brief Load persisted VAPID keys and subscriptions from `path`.
 - @param path Path to `webpush.json`.
 - @param allow_insecure_test_endpoints Validation flag for test mode.
 - @return Loaded `WebPushState`.
 - @exception String On read, parse, or key validation failure.
 
-### fn `fn save_store(path: &Path, state: &WebPushState) -> Result<(), String>` `priv` (L1156-1198)
+### fn `fn save_store(path: &Path, state: &WebPushState) -> Result<(), String>` `priv` (L1242-1284)
 - @brief Atomically persist VAPID keys and subscriptions with `0600` permissions (DES-132).
 - @details Creates parent directories if needed, writes a sibling temporary file
 with mode `0600`, fsyncs it, and renames it atomically over `path`.
@@ -4732,64 +4786,66 @@ Complexity: O(store size).
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`WEBPUSH_FILE_NAME`|const|pub|43||
-|`WEBPUSH_TIMEOUT`|const|pub|46||
-|`DEFAULT_VAPID_SUBJECT`|const|pub|49||
-|`WEBPUSH_TTL_SECONDS`|const|pub|52||
-|`VAPID_EXPIRY_SECONDS`|const|priv|55||
-|`MAX_ENDPOINT_LEN`|const|priv|58||
-|`MAX_SUBSCRIPTIONS`|const|priv|61||
-|`P256_UNCOMPRESSED_LEN`|const|priv|64||
-|`AUTH_SECRET_LEN`|const|priv|67||
-|`AES128GCM_MIN_RECORD_SIZE`|const|priv|70||
-|`FixedHkdfLen`|struct|priv|73-80|struct FixedHkdfLen(usize)|
-|`FixedHkdfLen`|impl|priv|75-80|impl hkdf::KeyType for FixedHkdfLen|
-|`FixedHkdfLen.len`|fn|priv|77-79|fn len(&self) -> usize|
-|`PushSubscription`|struct|pub|84-95|pub struct PushSubscription|
-|`WebPushPayload`|struct|pub|99-112|pub struct WebPushPayload|
-|`WebPushPayload`|impl|priv|114-130|impl WebPushPayload|
-|`WebPushPayload.to_json_string`|fn|pub|118-129|pub fn to_json_string(&self) -> String|
-|`WebPushHttpRequest`|struct|pub|134-145|pub struct WebPushHttpRequest|
-|`WebPushSendOutcome`|enum|pub|149-156|pub enum WebPushSendOutcome|
-|`WebPushSender`|trait|pub|161-166|pub trait WebPushSender: Send + Sync|
-|`send`|fn|priv|165-170|fn send(&self, request: &WebPushHttpRequest) -> WebPushSe...|
-|`HttpWebPushSender`|struct|pub|170-175|pub struct HttpWebPushSender|
-|`HttpWebPushSender`|impl|priv|177-187|impl HttpWebPushSender|
-|`HttpWebPushSender.new`|fn|pub|181-186|pub fn new() -> Self|
-|`HttpWebPushSender`|impl|priv|189-194|impl Default for HttpWebPushSender|
-|`HttpWebPushSender.default`|fn|priv|191-193|fn default() -> Self|
-|`HttpWebPushSender`|impl|priv|196-235|impl WebPushSender for HttpWebPushSender|
-|`HttpWebPushSender.send`|fn|priv|203-234|fn send(&self, request: &WebPushHttpRequest) -> WebPushSe...|
-|`WebPushDispatchReport`|struct|pub|239-250|pub struct WebPushDispatchReport|
-|`WebPushState`|struct|priv|253-272|struct WebPushState|
-|`WebPushManager`|struct|pub|275-280|pub struct WebPushManager|
-|`WebPushManager`|impl|priv|282-293|impl fmt::Debug for WebPushManager|
-|`fmt`|fn|priv|284-296|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
-|`WebPushManager`|impl|priv|296-690|impl WebPushManager|
-|`WebPushManager.default_store_path`|fn|pub|301-305|pub fn default_store_path(home: &Path) -> PathBuf|
-|`WebPushManager.default_for_home`|fn|pub|314-321|pub fn default_for_home() -> Self|
-|`WebPushManager.new`|fn|pub|333-367|pub fn new(store_path: Option<PathBuf>, sender: Arc<dyn W...|
-|`WebPushManager.public_key_b64`|fn|pub|372-377|pub fn public_key_b64(&self) -> String|
-|`WebPushManager.subscription_count`|fn|pub|382-387|pub fn subscription_count(&self) -> usize|
-|`WebPushManager.subscribe`|fn|pub|401-435|pub fn subscribe(&self, raw_endpoint: &str, raw_p256dh: &...|
-|`WebPushManager.unsubscribe`|fn|pub|444-464|pub fn unsubscribe(&self, endpoint: &str) -> Result<(bool...|
-|`WebPushManager.send_alert`|fn|pub|474-504|pub fn send_alert(&self, transition: AlertTransition, thr...|
-|`WebPushManager.send_test`|fn|pub|511-539|pub fn send_test(&self, target_endpoint: Option<&str>, fo...|
-|`WebPushManager.dispatch_payload`|fn|pub|550-663|pub fn dispatch_payload(&self, payload: &WebPushPayload, ...|
-|`WebPushManager.status_json`|fn|pub|672-689|pub fn status_json(&self) -> Value|
-|`format_alert_payload`|fn|pub|697-732|pub fn format_alert_payload(transition: AlertTransition, ...|
-|`generate_vapid_keypair`|fn|pub|738-752|pub fn generate_vapid_keypair() -> Result<(String, String...|
-|`sign_vapid_jwt`|fn|pub|764-788|pub fn sign_vapid_jwt(audience: &str, subject: &str, now_...|
-|`encrypt_aes128gcm`|fn|pub|804-878|pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u...|
-|`build_http_request`|fn|priv|890-913|fn build_http_request(subscription: &PushSubscription, pl...|
-|`validate_subscription`|fn|pub|924-979|pub fn validate_subscription(raw_endpoint: &str, raw_p256...|
-|`extract_origin`|fn|pub|985-994|pub fn extract_origin(endpoint: &str) -> Result<String, S...|
-|`derive_vapid_subject`|fn|pub|1000-1010|pub fn derive_vapid_subject(raw_host: Option<&str>) -> Op...|
-|`extract_host_from_authority`|fn|priv|1016-1031|fn extract_host_from_authority(authority: &str) -> Result...|
-|`is_private_or_loopback_host`|fn|priv|1036-1066|fn is_private_or_loopback_host(host: &str) -> bool|
-|`decode_base64_any`|fn|priv|1072-1077|fn decode_base64_any(input: &str) -> Result<Vec<u8>, base...|
-|`load_store`|fn|priv|1084-1145|fn load_store(path: &Path, allow_insecure_test_endpoints:...|
-|`save_store`|fn|priv|1156-1198|fn save_store(path: &Path, state: &WebPushState) -> Resul...|
+|`WEBPUSH_FILE_NAME`|const|pub|44||
+|`WEBPUSH_TIMEOUT`|const|pub|47||
+|`DEFAULT_VAPID_SUBJECT`|const|pub|50||
+|`WEBPUSH_TTL_SECONDS`|const|pub|53||
+|`VAPID_EXPIRY_SECONDS`|const|priv|56||
+|`MAX_ENDPOINT_LEN`|const|priv|59||
+|`MAX_SUBSCRIPTIONS`|const|priv|62||
+|`P256_UNCOMPRESSED_LEN`|const|priv|65||
+|`AUTH_SECRET_LEN`|const|priv|68||
+|`AES128GCM_MIN_RECORD_SIZE`|const|priv|71||
+|`FixedHkdfLen`|struct|priv|74-81|struct FixedHkdfLen(usize)|
+|`FixedHkdfLen`|impl|priv|76-81|impl hkdf::KeyType for FixedHkdfLen|
+|`FixedHkdfLen.len`|fn|priv|78-80|fn len(&self) -> usize|
+|`PushSubscription`|struct|pub|85-96|pub struct PushSubscription|
+|`WebPushPayload`|struct|pub|100-113|pub struct WebPushPayload|
+|`WebPushPayload`|impl|priv|115-131|impl WebPushPayload|
+|`WebPushPayload.to_json_string`|fn|pub|119-130|pub fn to_json_string(&self) -> String|
+|`WebPushHttpRequest`|struct|pub|135-146|pub struct WebPushHttpRequest|
+|`WebPushSendOutcome`|enum|pub|150-157|pub enum WebPushSendOutcome|
+|`WebPushSender`|trait|pub|162-167|pub trait WebPushSender: Send + Sync|
+|`send`|fn|priv|166-171|fn send(&self, request: &WebPushHttpRequest) -> WebPushSe...|
+|`HttpWebPushSender`|struct|pub|171-176|pub struct HttpWebPushSender|
+|`HttpWebPushSender`|impl|priv|178-188|impl HttpWebPushSender|
+|`HttpWebPushSender.new`|fn|pub|182-187|pub fn new() -> Self|
+|`HttpWebPushSender`|impl|priv|190-195|impl Default for HttpWebPushSender|
+|`HttpWebPushSender.default`|fn|priv|192-194|fn default() -> Self|
+|`HttpWebPushSender`|impl|priv|197-236|impl WebPushSender for HttpWebPushSender|
+|`HttpWebPushSender.send`|fn|priv|204-235|fn send(&self, request: &WebPushHttpRequest) -> WebPushSe...|
+|`WebPushDispatchReport`|struct|pub|240-251|pub struct WebPushDispatchReport|
+|`WebPushState`|struct|priv|254-273|struct WebPushState|
+|`WebPushManager`|struct|pub|276-281|pub struct WebPushManager|
+|`WebPushManager`|impl|priv|283-294|impl fmt::Debug for WebPushManager|
+|`fmt`|fn|priv|285-297|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
+|`WebPushManager`|impl|priv|297-746|impl WebPushManager|
+|`WebPushManager.default_store_path`|fn|pub|302-306|pub fn default_store_path(home: &Path) -> PathBuf|
+|`WebPushManager.default_for_home`|fn|pub|315-322|pub fn default_for_home() -> Self|
+|`WebPushManager.new`|fn|pub|334-368|pub fn new(store_path: Option<PathBuf>, sender: Arc<dyn W...|
+|`WebPushManager.public_key_b64`|fn|pub|373-378|pub fn public_key_b64(&self) -> String|
+|`WebPushManager.subscription_count`|fn|pub|383-388|pub fn subscription_count(&self) -> usize|
+|`WebPushManager.subscribe`|fn|pub|402-436|pub fn subscribe(&self, raw_endpoint: &str, raw_p256dh: &...|
+|`WebPushManager.unsubscribe`|fn|pub|445-465|pub fn unsubscribe(&self, endpoint: &str) -> Result<(bool...|
+|`WebPushManager.send_alert`|fn|pub|475-505|pub fn send_alert(&self, transition: AlertTransition, thr...|
+|`WebPushManager.send_update_notification`|fn|pub|520-560|pub fn send_update_notification(&self, from_version: &str...|
+|`WebPushManager.send_test`|fn|pub|567-595|pub fn send_test(&self, target_endpoint: Option<&str>, fo...|
+|`WebPushManager.dispatch_payload`|fn|pub|606-719|pub fn dispatch_payload(&self, payload: &WebPushPayload, ...|
+|`WebPushManager.status_json`|fn|pub|728-745|pub fn status_json(&self) -> Value|
+|`format_alert_payload`|fn|pub|753-788|pub fn format_alert_payload(transition: AlertTransition, ...|
+|`format_update_payload`|fn|pub|801-818|pub fn format_update_payload(from_version: &str, to_versi...|
+|`generate_vapid_keypair`|fn|pub|824-838|pub fn generate_vapid_keypair() -> Result<(String, String...|
+|`sign_vapid_jwt`|fn|pub|850-874|pub fn sign_vapid_jwt(audience: &str, subject: &str, now_...|
+|`encrypt_aes128gcm`|fn|pub|890-964|pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u...|
+|`build_http_request`|fn|priv|976-999|fn build_http_request(subscription: &PushSubscription, pl...|
+|`validate_subscription`|fn|pub|1010-1065|pub fn validate_subscription(raw_endpoint: &str, raw_p256...|
+|`extract_origin`|fn|pub|1071-1080|pub fn extract_origin(endpoint: &str) -> Result<String, S...|
+|`derive_vapid_subject`|fn|pub|1086-1096|pub fn derive_vapid_subject(raw_host: Option<&str>) -> Op...|
+|`extract_host_from_authority`|fn|priv|1102-1117|fn extract_host_from_authority(authority: &str) -> Result...|
+|`is_private_or_loopback_host`|fn|priv|1122-1152|fn is_private_or_loopback_host(host: &str) -> bool|
+|`decode_base64_any`|fn|priv|1158-1163|fn decode_base64_any(input: &str) -> Result<Vec<u8>, base...|
+|`load_store`|fn|priv|1170-1231|fn load_store(path: &Path, allow_insecure_test_endpoints:...|
+|`save_store`|fn|priv|1242-1284|fn save_store(path: &Path, state: &WebPushState) -> Resul...|
 
 
 ---
@@ -5344,23 +5400,24 @@ skeleton module stays a valid, testable library unit.
 | **DES-101** | `src/eastronsdmmonitor/config.rs:prune_default_values (L813)`, `src/eastronsdmmonitor/config.rs:set_value (L1489)`, `src/eastronsdmmonitor/config.rs:unset_value (L1535)`, `src/eastronsdmmonitor/config.rs:handle_set (L1719)`, `src/eastronsdmmonitor/config.rs:handle_unset (L1755)` |
 | **DES-102** | `src/eastronsdmmonitor/config_render.rs:TABLE_GLYPHS (L57)`, `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
 | **DES-111** | `src/eastronsdmmonitor/mod.rs:colors (L21)` |
-| **DES-113** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/auto_update.rs:AutoUpdate (L1076)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **DES-114** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)`, `src/eastronsdmmonitor/service/history.rs:save (L314)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L767)` |
+| **DES-113** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/auto_update.rs:AutoUpdate (L1076)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **DES-114** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
 | **DES-117** | `src/eastronsdmmonitor/service/syslog.rs:open (L159)` |
 | **DES-119** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
-| **DES-126** | `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L153)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)` |
+| **DES-126** | `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L153)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
 | **DES-127** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
 | **DES-128** | `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
 | **DES-129** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_head (L460)` |
-| **DES-131** | `src/eastronsdmmonitor/service/web_push.rs:send (L203)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L550)`, `src/eastronsdmmonitor/service/web_push.rs:generate_vapid_keypair (L738)`, `src/eastronsdmmonitor/service/web_push.rs:sign_vapid_jwt (L764)`, `src/eastronsdmmonitor/service/web_push.rs:encrypt_aes128gcm (L804)` |
-| **DES-132** | `src/eastronsdmmonitor/service/web_push.rs:subscribe (L401)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L444)`, `src/eastronsdmmonitor/service/web_push.rs:save_store (L1156)` |
-| **DES-133** | `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)`, `src/eastronsdmmonitor/service/history.rs:mark_snapshots_clean (L373)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L767)` |
+| **DES-131** | `src/eastronsdmmonitor/service/web_push.rs:send (L204)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L606)`, `src/eastronsdmmonitor/service/web_push.rs:generate_vapid_keypair (L824)`, `src/eastronsdmmonitor/service/web_push.rs:sign_vapid_jwt (L850)`, `src/eastronsdmmonitor/service/web_push.rs:encrypt_aes128gcm (L890)` |
+| **DES-132** | `src/eastronsdmmonitor/service/web_push.rs:subscribe (L402)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L445)`, `src/eastronsdmmonitor/service/web_push.rs:save_store (L1242)` |
+| **DES-133** | `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:mark_snapshots_clean (L414)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
 | **DES-135** | `src/eastronsdmmonitor/service/auto_update.rs:AutoUpdate (L1076)` |
 | **DES-136** | `src/eastronsdmmonitor/service/auto_update.rs:extract_bundle_binaries (L507)` |
 | **PRJ-003** | `src/eastronsdmmonitor/core.rs:run (L324)` |
 | **PRJ-005** | `src/eastronsdmmonitor/management.rs:print_help (L225)` |
 | **PRJ-006** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)` |
 | **PRJ-010** | `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
+| **PRJ-015** | `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1162)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L520)` |
 | **REQ-001** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/management.rs:help_entry (L109)`, `src/eastronsdmmonitor/management.rs:build_help_text (L126)`, `src/eastronsdmmonitor/management.rs:print_help (L225)` |
 | **REQ-002** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)` |
 | **REQ-003** | `src/eastronsdmmonitor/management.rs:upgrade_command (L210)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
@@ -5419,17 +5476,17 @@ skeleton module stays a valid, testable library unit.
 | **REQ-070** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L509)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L561)` |
 | **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2714)`, `src/eastronsdmmonitor/service/web/app.js:poll (L2756)` |
 | **REQ-087** | `src/eastronsdmmonitor/config.rs:parse_meters (L401)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
-| **REQ-088** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)` |
-| **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L153)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-088** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
+| **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L153)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
 | **REQ-090** | `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)` |
 | **REQ-091** | `src/eastronsdmmonitor/service/capture.rs:acquire (L153)` |
-| **REQ-092** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)` |
-| **REQ-093** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)`, `src/eastronsdmmonitor/service/history.rs:save (L314)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L767)` |
-| **REQ-094** | `src/eastronsdmmonitor/service/capture.rs:run (L296)` |
+| **REQ-092** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L277)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:ExpireStats (L92)`, `src/eastronsdmmonitor/service/history.rs:expire (L305)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
+| **REQ-093** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L277)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
+| **REQ-094** | `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
 | **REQ-095** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
 | **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1092)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2335)` |
 | **REQ-097** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2335)` |
-| **REQ-098** | `src/eastronsdmmonitor/config.rs:validate_data_dir (L434)`, `src/eastronsdmmonitor/config.rs:resolve_data_dir (L448)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L296)` |
+| **REQ-098** | `src/eastronsdmmonitor/config.rs:validate_data_dir (L434)`, `src/eastronsdmmonitor/config.rs:resolve_data_dir (L448)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
 | **REQ-099** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
 | **REQ-100** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
 | **REQ-101** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
@@ -5447,10 +5504,10 @@ skeleton module stays a valid, testable library unit.
 | **REQ-113** | `src/eastronsdmmonitor/service/syslog.rs:open (L159)` |
 | **REQ-114** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L509)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L561)` |
 | **REQ-115** | `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L1883)` |
-| **REQ-116** | `src/eastronsdmmonitor/service/history.rs:days_from_civil (L96)`, `src/eastronsdmmonitor/service/history.rs:build_month_buckets (L126)` |
-| **REQ-117** | `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2023)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2060)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2098)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L401)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L444)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L511)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L924)` |
-| **REQ-118** | `src/eastronsdmmonitor/service/web_push.rs:send (L203)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L474)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L511)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L550)` |
-| **REQ-119** | `src/eastronsdmmonitor/service/web_push.rs:send (L203)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L474)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L550)` |
+| **REQ-116** | `src/eastronsdmmonitor/service/history.rs:days_from_civil (L120)`, `src/eastronsdmmonitor/service/history.rs:build_month_buckets (L150)` |
+| **REQ-117** | `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2023)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2060)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2098)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L402)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L445)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L567)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L1010)` |
+| **REQ-118** | `src/eastronsdmmonitor/service/web_push.rs:send (L204)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L475)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L567)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L606)` |
+| **REQ-119** | `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1162)`, `src/eastronsdmmonitor/service/web_push.rs:send (L204)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L475)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L520)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L606)` |
 | **REQ-120** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:showAuthBanner (L1933)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2023)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2060)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2098)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2714)` |
 | **REQ-121** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectDeviceProfile (L431)`, `src/eastronsdmmonitor/service/web/app.js:isCompactHistoryProfile (L535)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L545)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)` |
 | **REQ-122** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L517)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L545)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1974)` |
@@ -5464,16 +5521,16 @@ skeleton module stays a valid, testable library unit.
 | **REQ-130** | `src/eastronsdmmonitor/config.rs:HTTP (L304)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L694)`, `src/eastronsdmmonitor/config.rs:validate_config (L954)` |
 | **REQ-132** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1092)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1493)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2335)` |
 | **REQ-133** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L270)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryTotals (L1445)` |
-| **REQ-134** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L694)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-135** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-136** | `src/eastronsdmmonitor/service/auto_update.rs:validate_https_url (L213)`, `src/eastronsdmmonitor/service/auto_update.rs:get_bytes (L262)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-137** | `src/eastronsdmmonitor/service/auto_update.rs:check_dir_writable (L462)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-138** | `src/eastronsdmmonitor/service/auto_update.rs:extract_bundle_binaries (L507)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-139** | `src/eastronsdmmonitor/service/auto_update.rs:smoke_test_binary (L680)`, `src/eastronsdmmonitor/service/auto_update.rs:install_staged_binaries (L746)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-140** | `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-141** | `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-142** | `src/eastronsdmmonitor/service/auto_update.rs:write_pending_update_marker (L816)`, `src/eastronsdmmonitor/service/auto_update.rs:production_restart (L1044)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
-| **REQ-143** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1576)` |
+| **REQ-134** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L694)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-135** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-136** | `src/eastronsdmmonitor/service/auto_update.rs:validate_https_url (L213)`, `src/eastronsdmmonitor/service/auto_update.rs:get_bytes (L262)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-137** | `src/eastronsdmmonitor/service/auto_update.rs:check_dir_writable (L462)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-138** | `src/eastronsdmmonitor/service/auto_update.rs:extract_bundle_binaries (L507)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-139** | `src/eastronsdmmonitor/service/auto_update.rs:smoke_test_binary (L680)`, `src/eastronsdmmonitor/service/auto_update.rs:install_staged_binaries (L746)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-140** | `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-141** | `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-142** | `src/eastronsdmmonitor/service/auto_update.rs:write_pending_update_marker (L816)`, `src/eastronsdmmonitor/service/auto_update.rs:production_restart (L1044)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
+| **REQ-143** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1162)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L520)` |
 | **REQ-144** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveEnergyBucket (L1048)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L1824)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L1883)` |
 | **REQ-145** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L270)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2420)` |
 | **TST-008** | `src/eastronsdmmonitor/config.rs:load_display (L1235)` |

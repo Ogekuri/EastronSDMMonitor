@@ -1,5 +1,5 @@
 //! @file auto_update.rs
-//! @brief `auto-update` registry slot: periodic release discovery, HTTPS allowlist, SHA-256 verification, safe extraction, pre-rename smoke-test, alert deferral, atomic replacement, restart, and post-restart Pushover notification.
+//! @brief `auto-update` registry slot: periodic release discovery, HTTPS allowlist, SHA-256 verification, safe extraction, pre-rename smoke-test, alert deferral, atomic replacement, restart, and post-restart Pushover and Web Push notifications.
 //! @details Runs as the fourth supervised service slot (`SlotId::AutoUpdate`,
 //!          DES-112, DES-113) polling `context.stop` at `TICK` resolution
 //!          (DES-114). When enabled (`auto_update:enabled == "yes"`, REQ-134),
@@ -19,10 +19,10 @@
 //!          triggers either a systemd hard restart (`INVOCATION_ID` present) or
 //!          a main-thread `exec` restart outside systemd (REQ-142). After a
 //!          restart reaches `ProcessPhase::Running`, verifies and removes the
-//!          marker and dispatches a Pushover confirmation when configured
-//!          (REQ-143). Applies exponential backoff on transient failures and
+//!          marker and dispatches Pushover (when configured) and Web Push
+//!          confirmations (REQ-143). Applies exponential backoff on transient failures and
 //!          suppresses repeated installation of failed versions (REQ-140).
-//! @satisfies PRJ-015 DES-111 DES-112 DES-113 DES-114 DES-135 DES-136 DES-137 REQ-111 REQ-112 REQ-134 REQ-135 REQ-136 REQ-137 REQ-138 REQ-139 REQ-140 REQ-141 REQ-142 REQ-143
+//! @satisfies PRJ-015 DES-111 DES-112 DES-113 DES-114 DES-135 DES-136 DES-137 REQ-111 REQ-112 REQ-119 REQ-134 REQ-135 REQ-136 REQ-137 REQ-138 REQ-139 REQ-140 REQ-141 REQ-142 REQ-143
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -1151,11 +1151,14 @@ impl AutoUpdate {
         self.restart_mode_override.unwrap_or_else(RestartMode::detect)
     }
 
-    /// @brief Process any pending post-restart update marker once `ProcessPhase::Running` is reached (REQ-143).
+    /// @brief Process any pending post-restart update marker once `ProcessPhase::Running` is reached (PRJ-015, REQ-143).
     /// @details Waits cooperatively until `ProcessPhase::Running`, reads and removes
     ///          `pending_update.json`, verifies the current version matches `to_version`
-    ///          (or is strictly greater than `from_version`), and sends Pushover when
-    ///          configured, treating delivery failures as warnings only.
+    ///          (or is strictly greater than `from_version`), dispatches Pushover when
+    ///          configured, and always dispatches Web Push to active subscribers
+    ///          independently of Pushover, treating errors on both channels as non-fatal
+    ///          warnings while preserving REQ-119 redaction.
+    /// @satisfies PRJ-015 REQ-119 REQ-143
     fn handle_post_restart_marker(
         &self,
         context: &ServiceContext,
@@ -1196,31 +1199,38 @@ impl AutoUpdate {
             context.logger.debug(DebugSection::Update, || {
                 "skipping post-update Pushover notification: credentials not configured".to_owned()
             });
-            return;
-        }
-        let now_str = version_check::human_timestamp(version_check::now_epoch());
-        let message = PushoverMessage {
-            token: settings.pushover_token.clone(),
-            user: settings.pushover_user.clone(),
-            title: format!("{now_str} *** {PROGRAM_NAME} Updated ***"),
-            message: format!(
-                "Updated from v{} to v{} ({}, restart: {})",
-                marker.from_version, self.current_version, marker.target, marker.restart_mode
-            ),
-            priority: settings.pushover_priority,
-        };
-        match self.pushover.send(&message) {
-            Ok(()) => {
-                context
-                    .logger
-                    .notice("post-update Pushover notification delivered");
+        } else {
+            let now_str = version_check::human_timestamp(version_check::now_epoch());
+            let message = PushoverMessage {
+                token: settings.pushover_token.clone(),
+                user: settings.pushover_user.clone(),
+                title: format!("{now_str} *** {PROGRAM_NAME} Updated ***"),
+                message: format!(
+                    "Updated from v{} to v{} ({}, restart: {})",
+                    marker.from_version, self.current_version, marker.target, marker.restart_mode
+                ),
+                priority: settings.pushover_priority,
+            };
+            match self.pushover.send(&message) {
+                Ok(()) => {
+                    context
+                        .logger
+                        .notice("post-update Pushover notification delivered");
+                }
+                Err(error) => {
+                    context.logger.warning(&format!(
+                        "post-update Pushover notification failed: {error}"
+                    ));
+                }
             }
-            Err(error) => {
-                context.logger.warning(&format!(
-                    "post-update Pushover notification failed: {error}"
-                ));
-            }
         }
+        let _ = context.board.web_push.send_update_notification(
+            &marker.from_version,
+            &self.current_version,
+            &marker.target,
+            &marker.restart_mode,
+            &context.logger,
+        );
     }
 
     /// @brief Execute one discovery, verification, smoke-test, replacement, and restart cycle.

@@ -30,12 +30,17 @@
 //!          - Quality checklist: deterministic, isolated, explicit expected outcomes, happy +
 //!            boundary + error coverage per UUT.
 
+use eastronsdmmonitor::service::capture::Capture;
 use eastronsdmmonitor::service::history::{
     cutoff, write_dirty_snapshots, BucketRequest, Device, History, Sample, Values,
     MAX_HISTORY_BUCKETS,
 };
 use eastronsdmmonitor::service::meter::{crc, read_metric, METRICS, TRANSACTION_TIMEOUT};
-use eastronsdmmonitor::service::supervisor::StopToken;
+use eastronsdmmonitor::service::supervisor::{
+    EffectiveConfig, ServiceBoard, StopToken, Supervisor,
+};
+use eastronsdmmonitor::service::syslog::SyslogLogger;
+use eastronsdmmonitor::service::system_metrics::SystemSampler;
 use eastronsdmmonitor::{config, version_check};
 use std::fs;
 use std::io::{self, Read, Write};
@@ -43,7 +48,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -156,6 +161,7 @@ fn test_crc16_matches_modbus_check_values() {
 ///        day to the target month, and preserves the time of day.
 /// @details expected_output = fixed civil dates rendered through `human_timestamp`;
 ///          expected_exception = none.
+/// @satisfies REQ-092 TST-058
 #[test]
 fn test_cutoff_subtracts_calendar_months() {
     let cases = [
@@ -221,9 +227,10 @@ fn test_parse_meters_accepts_ordered_entries_and_rejects_invalid_lists() {
 }
 
 /// @brief REQ-088, REQ-092, REQ-093 (TST-056): the capture schema defaults equal `5`, `300`,
-///        and `12` and the section exposes exactly four parameters.
+///        and `12` and the section exposes all five canonical parameters.
 /// @details expected_output = the `capture` section of `default_config`; expected_exception =
 ///          none.
+/// @satisfies REQ-088 REQ-092 REQ-093 REQ-098 TST-056
 #[test]
 fn test_capture_schema_defaults_match_srs() {
     let defaults = config::default_config();
@@ -252,11 +259,13 @@ fn test_capture_schema_defaults_match_srs() {
 }
 
 /// @brief REQ-092, REQ-093, REQ-094 (TST-058): shards round-trip through files, expire by the
-///        calendar-month cutoff, and delete their checkpoint once emptied.
+///        calendar-month cutoff, report `ExpireStats`, and delete emptied and zero-byte expired
+///        `.v1` shard files.
 /// @details expected_output = three shard files after the first save, a reload equal to the
 ///          in-memory history, a one-record file after partial expiry, an empty directory after
-///          full expiry, and `InvalidData` for truncated or misfiled records;
-///          expected_exception = none.
+///          full expiry, deletion of expired zero-byte `.v1` files, and `InvalidData` for
+///          truncated or misfiled records; expected_exception = none.
+/// @satisfies REQ-092 REQ-093 REQ-094 TST-058
 #[test]
 fn test_history_round_trips_expires_and_deletes_shards() {
     let sandbox = TempDir::new("history");
@@ -321,7 +330,11 @@ fn test_history_round_trips_expires_and_deletes_shards() {
         "a clean reload rewrites nothing"
     );
 
-    reloaded.expire(SAMPLE_DAY + 15);
+    let partial_stats = reloaded.expire(SAMPLE_DAY + 15);
+    assert_eq!(partial_stats.expired_samples, 1);
+    assert_eq!(partial_stats.dirty_shards, 1);
+    assert_eq!(partial_stats.emptied_shards, 0);
+    assert!(partial_stats.any_changed());
     assert_eq!(reloaded.latest(device_a), Some(&expected_a));
     reloaded.save(&dir, &running).unwrap();
     let mut bytes = Vec::new();
@@ -339,7 +352,10 @@ fn test_history_round_trips_expires_and_deletes_shards() {
         SAMPLE_DAY + 20
     );
 
-    reloaded.expire(SAMPLE_DAY + 2 * 86400);
+    let full_stats = reloaded.expire(SAMPLE_DAY + 2 * 86400);
+    assert_eq!(full_stats.expired_samples, 3);
+    assert_eq!(full_stats.dirty_shards, 3);
+    assert_eq!(full_stats.emptied_shards, 3);
     assert!(reloaded.latest(device_a).is_none());
     assert!(reloaded.latest(device_b).is_none());
     reloaded.save(&dir, &running).unwrap();
@@ -352,6 +368,26 @@ fn test_history_round_trips_expires_and_deletes_shards() {
         .unwrap()
         .latest(device_b)
         .is_none());
+
+    // Zero-byte `.v1` files on or before the cutoff day must be dirtied by `expire` and deleted.
+    let expired_empty = dir.join(shard_name("192.0.2.10:1470", 1, day - 1));
+    let retained_empty = dir.join(shard_name("192.0.2.10:1470", 1, day + 5));
+    fs::write(&expired_empty, []).unwrap();
+    fs::write(&retained_empty, []).unwrap();
+    let mut empty_loaded = History::load(&dir, &running).unwrap();
+    let empty_stats = empty_loaded.expire(SAMPLE_DAY);
+    assert_eq!(empty_stats.expired_samples, 0);
+    assert_eq!(empty_stats.dirty_shards, 1);
+    assert_eq!(empty_stats.emptied_shards, 1);
+    assert!(empty_stats.any_changed());
+    let snaps = empty_loaded.snapshot_dirty_shards();
+    assert_eq!(snaps.len(), 1);
+    let (committed, err) = write_dirty_snapshots(&dir, &snaps, &running);
+    assert!(err.is_none());
+    empty_loaded.mark_snapshots_clean(&committed);
+    assert!(!expired_empty.exists(), "expired 0-byte .v1 file must be deleted");
+    assert!(retained_empty.exists(), "future 0-byte .v1 file must stay untouched");
+    fs::remove_file(&retained_empty).unwrap();
 
     fs::write(&a_today, [0u8; 10]).unwrap();
     assert_eq!(
@@ -394,6 +430,7 @@ fn test_history_round_trips_expires_and_deletes_shards() {
 ///          committed shard exists; `save` with a stopped token returns `Interrupted`,
 ///          writes nothing, and keeps the shard dirty; `commit` then writes the shard;
 ///          expected_exception = none.
+/// @satisfies DES-114 REQ-092 REQ-093 REQ-094 TST-058
 #[test]
 fn test_history_load_and_save_abort_on_stop_while_commit_completes() {
     let sandbox = TempDir::new("history-stop");
@@ -843,4 +880,124 @@ fn test_meter_labels_parsing_validation_and_history_propagation() {
     assert_eq!(devices[1]["label"], "Main");
     assert_eq!(devices[2]["id"], "192.0.2.12:1470/5");
     assert!(devices[2]["label"].is_null());
+}
+
+/// @brief Poll until `predicate` holds or `timeout` expires.
+fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if predicate() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    predicate()
+}
+
+/// @brief REQ-092, REQ-093, REQ-094, DES-133 (TST-058): `Capture::run` immediately purges
+///        expired shards (including zero-byte `.v1` files) on disk at startup and when
+///        `capture:retention-months` shrinks on live configuration reload, without waiting
+///        for `capture:save-seconds`.
+/// @details expected_output = 18-month data shard and 18-month empty `.v1` shard are deleted
+///          on disk immediately at startup under default 12-month retention; shrinking
+///          `capture:retention-months` to `3` live immediately deletes the 6-month shard on
+///          disk while retaining the 10-day shard both on disk and in memory;
+///          expected_exception = none.
+/// @satisfies DES-133 REQ-092 REQ-093 REQ-094 TST-058
+#[test]
+fn test_capture_runner_purges_expired_shards_on_startup_and_live_retention_reload() {
+    let sandbox = TempDir::new("capture-retention-purge");
+    let data_dir = sandbox.path().join("history");
+    fs::create_dir_all(&data_dir).unwrap();
+
+    let endpoint: std::net::SocketAddr = "192.0.2.10:1470".parse().unwrap();
+    let device: Device = (endpoint, 1);
+    let now = version_check::now_epoch();
+    let old_epoch = now - 540 * DAY;
+    let empty_old_day = (now - 560 * DAY).div_euclid(DAY);
+    let mid_epoch = now - 180 * DAY;
+    let recent_epoch = now - 10 * DAY;
+
+    let mut seed = History::default();
+    seed.insert(device, (old_epoch, uniform(1.0)));
+    seed.insert(device, (mid_epoch, uniform(2.0)));
+    seed.insert(device, (recent_epoch, uniform(3.0)));
+    seed.commit(&data_dir).unwrap();
+
+    let old_path = data_dir.join(shard_name("192.0.2.10:1470", 1, old_epoch.div_euclid(DAY)));
+    let empty_old_path = data_dir.join(shard_name("192.0.2.10:1470", 1, empty_old_day));
+    let mid_path = data_dir.join(shard_name("192.0.2.10:1470", 1, mid_epoch.div_euclid(DAY)));
+    let recent_path = data_dir.join(shard_name(
+        "192.0.2.10:1470",
+        1,
+        recent_epoch.div_euclid(DAY),
+    ));
+    fs::write(&empty_old_path, []).unwrap();
+    assert!(old_path.exists());
+    assert!(empty_old_path.exists());
+    assert!(mid_path.exists());
+    assert!(recent_path.exists());
+
+    let mut schema = config::default_config();
+    schema["capture"]["devices"] = serde_json::json!("");
+    schema["capture"]["poll-seconds"] = serde_json::json!("60");
+    schema["capture"]["save-seconds"] = serde_json::json!("3600");
+    schema["capture"]["retention-months"] = serde_json::json!("12");
+    schema["capture"]["data-dir"] = serde_json::json!(data_dir.to_string_lossy().as_ref());
+
+    let board = Arc::new(ServiceBoard::new(now));
+    let config_handle = Arc::new(RwLock::new(EffectiveConfig {
+        schema: schema.clone(),
+        source_path: sandbox.path().join("config.json"),
+        loaded_at_epoch: now,
+    }));
+    let mut supervisor = Supervisor::new(
+        Arc::clone(&board),
+        Arc::new(SyslogLogger::open("eastronsdmmonitor-capture-test")),
+        Arc::clone(&config_handle),
+        Arc::new(Mutex::new(SystemSampler::new())),
+        [None, Some(Arc::new(Capture)), None, None],
+    );
+    supervisor.start_all();
+
+    // Startup purge must delete expired shards (including 0-byte `.v1`) immediately without waiting for save-seconds.
+    assert!(
+        wait_until(Duration::from_secs(3), || {
+            !old_path.exists() && !empty_old_path.exists()
+        }),
+        "startup purge must delete expired data and zero-byte shards immediately"
+    );
+    assert!(mid_path.exists(), "6-month shard must remain under 12-month retention");
+    assert!(recent_path.exists(), "10-day shard must remain under 12-month retention");
+    {
+        let hist = board.history.read().unwrap();
+        assert_eq!(hist.available_range().0, Some(mid_epoch));
+        assert_eq!(hist.available_range().1, Some(recent_epoch));
+        assert!(
+            hist.snapshot_dirty_shards().is_empty(),
+            "startup purge must mark snapshots clean"
+        );
+    }
+
+    // Live configuration reload shrinking retention-months from 12 -> 3 must purge the 6-month shard immediately.
+    {
+        let mut cfg = config_handle.write().unwrap();
+        cfg.schema["capture"]["retention-months"] = serde_json::json!("3");
+    }
+    assert!(
+        wait_until(Duration::from_secs(3), || !mid_path.exists()),
+        "live retention shrink must immediately delete newly expired shard on disk"
+    );
+    assert!(recent_path.exists(), "10-day shard must remain under 3-month retention");
+    {
+        let hist = board.history.read().unwrap();
+        assert_eq!(hist.available_range().0, Some(recent_epoch));
+        assert_eq!(hist.available_range().1, Some(recent_epoch));
+        assert!(
+            hist.snapshot_dirty_shards().is_empty(),
+            "reload purge must mark snapshots clean"
+        );
+    }
+
+    let _ = supervisor.stop_all(Duration::from_secs(5));
 }
