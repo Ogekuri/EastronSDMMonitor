@@ -1,7 +1,8 @@
 # Changelog
 
-## [0.4.1](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.1) - 2026-12-15
+## [0.4.2](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.2) - 2026-12-15
 ### 🚜  Changes
+- refine mobile chart, gauge tiles, and history totals [useReq] *(web-pwa)*
 - enforce Energy presets and fixed per-scale buckets [useReq] *(history)*
 
 ## [0.4.0](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.3.0..v0.4.0) - 2026-12-14
@@ -86,9 +87,9 @@
 - \[0.2.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 - \[0.3.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.3.0
 - \[0.4.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.0
-- \[0.4.1\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.1
+- \[0.4.2\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.2
 
 [0.2.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 [0.3.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0
 [0.4.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.3.0..v0.4.0
-[0.4.1]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.1
+[0.4.2]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.2
