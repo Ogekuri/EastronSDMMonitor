@@ -15,7 +15,7 @@
  *          `prefers-color-scheme` with reactive live updates and renders a conditional
  *          dark-theme fallback toggle (enabled by default) only when automatic detection is
  *          unavailable (REQ-128, REQ-129). Complexity: O(buckets x devices) per chart render.
- * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133
+ * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144
  */
 
 const STATUS_URL = "./api/status";
@@ -31,6 +31,10 @@ const CLOCK_INTERVAL_MS = 1000;
 const HISTORY_REFRESH_MS = 30000;
 const MIN_ZOOM_SPAN_SECONDS = 60;
 const MAX_ZOOM_SPAN_SECONDS = 366 * 86400;
+const ENERGY_MIN_PRESET_SECONDS = 3600;
+const ENERGY_MINUTE_MAX_SPAN_SECONDS = 6 * 3600;
+const ENERGY_HOUR_MAX_SPAN_SECONDS = 7 * 86400;
+const ENERGY_DAY_MAX_SPAN_SECONDS = 90 * 86400;
 const DEFAULT_THRESHOLD_WATTS = 4200;
 const WARNING_MARGIN_RATIO = 0.8;
 const GAUGE_START_DEG = -135;
@@ -995,14 +999,41 @@ function computeZoomWindow(from, to, factor, anchorRatio, minSpan) {
 }
 
 /**
- * @brief Format an epoch timestamp for X-axis labels adapted to the window span.
+ * @brief Resolve the fixed Energy (Wh) bucket parameter for a history window span (REQ-126, REQ-144).
+ * @details Maps `<= 6h` (`21600s`) to `"60"` (1 min), `> 6h..7d` (`<= 604800s`) to `"3600"` (1 hour),
+ *          `> 7d..90d` (`<= 7776000s`) to `"86400"` (1 day), and `> 90d` to `"month"` (1 UTC calendar month).
+ *          Complexity: O(1). Side effects: none.
+ * @param {number} spanSeconds Active chart window span in seconds.
+ * @return {string} Fixed `/api/history` `bucket` query value (`"60"`, `"3600"`, `"86400"`, or `"month"`).
+ * @satisfies REQ-126 REQ-144
+ */
+function resolveEnergyBucket(spanSeconds) {
+  const span = Math.max(0, Number(spanSeconds) || 0);
+  if (span <= ENERGY_MINUTE_MAX_SPAN_SECONDS) {
+    return "60";
+  }
+  if (span <= ENERGY_HOUR_MAX_SPAN_SECONDS) {
+    return "3600";
+  }
+  if (span <= ENERGY_DAY_MAX_SPAN_SECONDS) {
+    return "86400";
+  }
+  return "month";
+}
+
+/**
+ * @brief Format an epoch timestamp for X-axis labels adapted to the window span and bucket unit.
  * @param {number} epoch UTC epoch seconds.
  * @param {number} spanSeconds Total chart span in seconds.
+ * @param {string} [bucketUnit] Optional bucket unit (`"month"` or `"seconds"`).
  * @return {string} Compact label.
  */
-function formatAxisTime(epoch, spanSeconds) {
+function formatAxisTime(epoch, spanSeconds, bucketUnit) {
   const date = new Date(epoch * 1000);
   const pad = (v) => String(v).padStart(2, "0");
+  if (bucketUnit === "month") {
+    return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}`;
+  }
   if (spanSeconds <= 86400) {
     return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
@@ -1217,18 +1248,36 @@ function computeChartModel(historyData, options) {
     });
   }
 
+  const bucketUnit = historyData && historyData.bucket_unit === "month" ? "month" : "seconds";
   const from = historyData ? Number(historyData.from) || 0 : 0;
   const to = historyData ? Number(historyData.to) || 0 : 0;
   const span = Math.max(60, to - from);
   const xTicks = [];
-  const xTickCount = Math.min(6, Math.max(2, bars.length));
-  for (let i = 0; i < xTickCount; i += 1) {
-    const ratio = xTickCount > 1 ? i / (xTickCount - 1) : 0;
-    const epoch = Math.round(from + ratio * span);
-    xTicks.push({
-      x: padLeft + ratio * plotW,
-      label: formatAxisTime(epoch, span),
-    });
+  if (bucketUnit === "month" && bars.length > 0) {
+    const step = Math.max(1, Math.ceil(bars.length / 6));
+    for (let i = 0; i < bars.length; i += step) {
+      xTicks.push({
+        x: padLeft + (i + 0.5) * slotW,
+        label: formatAxisTime(bars[i].start, span, "month"),
+      });
+    }
+    const lastIdx = bars.length - 1;
+    if (lastIdx > 0 && lastIdx % step !== 0) {
+      xTicks.push({
+        x: padLeft + (lastIdx + 0.5) * slotW,
+        label: formatAxisTime(bars[lastIdx].start, span, "month"),
+      });
+    }
+  } else {
+    const xTickCount = Math.min(6, Math.max(2, bars.length));
+    for (let i = 0; i < xTickCount; i += 1) {
+      const ratio = xTickCount > 1 ? i / (xTickCount - 1) : 0;
+      const epoch = Math.round(from + ratio * span);
+      xTicks.push({
+        x: padLeft + ratio * plotW,
+        label: formatAxisTime(epoch, span, bucketUnit),
+      });
+    }
   }
 
   const thresholdLineY =
@@ -1251,6 +1300,7 @@ function computeChartModel(historyData, options) {
     from,
     to,
     bucketSeconds: historyData ? Number(historyData.bucket_seconds) || 60 : 60,
+    bucketUnit,
     visibleEnergyTotal,
     visibleDeviceTotals,
     devices,
@@ -1263,11 +1313,15 @@ function computeChartModel(historyData, options) {
 }
 
 /**
- * @brief Format a bucket duration in seconds into a concise label.
+ * @brief Format a bucket duration into a concise label.
  * @param {number} seconds Duration in seconds.
- * @return {string} Label such as `1m`, `15m`, `1h`, or `1d`.
+ * @param {string} [bucketUnit] Optional bucket unit (`"month"` or `"seconds"`).
+ * @return {string} Label such as `1m`, `15m`, `1h`, `1d`, or `1M`.
  */
-function formatBucketDuration(seconds) {
+function formatBucketDuration(seconds, bucketUnit) {
+  if (bucketUnit === "month") {
+    return "1M";
+  }
   if (seconds >= 86400) {
     return `${Math.round(seconds / 86400)}d`;
   }
@@ -1305,15 +1359,16 @@ function renderHistoryDetail(bar, model) {
       "Select or hover a bar for per-meter breakdown, or drag across the plot to zoom into a detail window.";
     return;
   }
-  const startLabel = new Date(bar.start * 1000).toLocaleString();
-  const endLabel = new Date(bar.end * 1000).toLocaleTimeString();
+  const rangeLabel = model.bucketUnit === "month"
+    ? `${formatAxisTime(bar.start, 0, "month")} (UTC)`
+    : `${new Date(bar.start * 1000).toLocaleString()} – ${new Date(bar.end * 1000).toLocaleTimeString()}`;
   const totalText = model.metric === "power" ? formatPower(bar.total) : formatEnergy(bar.total);
   const parts = bar.segments.map((seg) => {
     const valText = model.metric === "power" ? formatPower(seg.avgPowerW) : formatEnergy(seg.energyWh);
     return `${seg.displayName || seg.deviceId}: ${valText}`;
   });
   const textSpan = document.createElement("span");
-  textSpan.textContent = `${startLabel} – ${endLabel} · Total ${totalText}${parts.length ? ` (${parts.join(" | ")})` : " (no samples)"}`;
+  textSpan.textContent = `${rangeLabel} · Total ${totalText}${parts.length ? ` (${parts.join(" | ")})` : " (no samples)"}`;
 
   const nodes = [textSpan];
   if (model.bucketSeconds > MIN_ZOOM_SPAN_SECONDS && bar.end > bar.start) {
@@ -1418,7 +1473,7 @@ function renderHistoryChart() {
   const cPalette = getThemePalette().chart;
 
   if (elements.historySummary) {
-    const bucketLabel = formatBucketDuration(model.bucketSeconds);
+    const bucketLabel = formatBucketDuration(model.bucketSeconds, model.bucketUnit);
     const scaleLabel = model.scale === "log" ? "Log" : "Linear";
     const metricLabel = model.metric === "power" ? "Power" : "Energy";
     if (model.metric === "energy") {
@@ -1646,15 +1701,31 @@ function renderHistoryChart() {
 }
 
 /**
- * @brief Sync history control inputs and active button states with `appState.history`.
+ * @brief Compute the active history window span in seconds from `appState.history`.
+ * @return {number} Active window span in seconds (`>= MIN_ZOOM_SPAN_SECONDS`).
+ */
+function activeHistorySpanSeconds() {
+  if (appState.history.live) {
+    return Math.max(MIN_ZOOM_SPAN_SECONDS, Number(appState.history.windowSeconds) || 86400);
+  }
+  return Math.max(
+    MIN_ZOOM_SPAN_SECONDS,
+    (Number(appState.history.to) || 0) - (Number(appState.history.from) || 0),
+  );
+}
+
+/**
+ * @brief Sync history control inputs, preset visibility, bucket lock, and active states with `appState.history` (REQ-125, REQ-126, REQ-144).
+ * @satisfies REQ-125 REQ-126 REQ-144
  */
 function syncHistoryControls() {
+  const isEnergy = appState.history.metric === "energy";
   if (elements.historyLiveBtn) {
     elements.historyLiveBtn.className = `btn btn-live btn-sm${appState.history.live ? " active" : ""}`;
   }
   if (elements.metricEnergyBtn && elements.metricPowerBtn) {
-    elements.metricEnergyBtn.className = `seg-btn${appState.history.metric === "energy" ? " active" : ""}`;
-    elements.metricPowerBtn.className = `seg-btn${appState.history.metric === "power" ? " active" : ""}`;
+    elements.metricEnergyBtn.className = `seg-btn${isEnergy ? " active" : ""}`;
+    elements.metricPowerBtn.className = `seg-btn${!isEnergy ? " active" : ""}`;
   }
   if (elements.scaleLinearBtn && elements.scaleLogBtn) {
     elements.scaleLinearBtn.className = `seg-btn${appState.history.scale === "linear" ? " active" : ""}`;
@@ -1666,10 +1737,18 @@ function syncHistoryControls() {
   if (elements.historyToInput) {
     elements.historyToInput.value = epochToLocalInput(appState.history.to);
   }
+  if (elements.historyBucket) {
+    elements.historyBucket.disabled = isEnergy;
+    elements.historyBucket.value = isEnergy
+      ? resolveEnergyBucket(activeHistorySpanSeconds())
+      : (appState.history.bucket || "auto");
+  }
   if (elements.historyPresets && elements.historyPresets.children) {
     for (const btn of Array.from(elements.historyPresets.children)) {
       const win = Number(btn.getAttribute && btn.getAttribute("data-window"));
-      const active = appState.history.live && win === appState.history.windowSeconds;
+      const hideInEnergy = isEnergy && win > 0 && win < ENERGY_MIN_PRESET_SECONDS;
+      btn.hidden = hideInEnergy;
+      const active = !hideInEnergy && appState.history.live && win === appState.history.windowSeconds;
       btn.className = `chip${active ? " active" : ""}`;
     }
   }
@@ -1694,8 +1773,9 @@ function setHistoryWindow(from, to, live) {
 }
 
 /**
- * @brief Fetch bucketed historical consumption from `./api/history` with same-origin credentials (REQ-115, REQ-125).
+ * @brief Fetch bucketed historical consumption from `./api/history` with same-origin credentials (REQ-115, REQ-125, REQ-144).
  * @return {Promise<object|null>} Parsed history document or `null` on failure.
+ * @satisfies REQ-115 REQ-125 REQ-144
  */
 async function fetchHistory() {
   if (appState.history.live) {
@@ -1709,7 +1789,9 @@ async function fetchHistory() {
     from: String(appState.history.from),
     to: String(appState.history.to),
   });
-  if (appState.history.bucket && appState.history.bucket !== "auto") {
+  if (appState.history.metric === "energy") {
+    params.set("bucket", resolveEnergyBucket(activeHistorySpanSeconds()));
+  } else if (appState.history.bucket && appState.history.bucket !== "auto") {
     params.set("bucket", appState.history.bucket);
   }
   try {
@@ -2621,7 +2703,10 @@ function bindControls() {
   if (elements.historyPresets && elements.historyPresets.children) {
     for (const btn of Array.from(elements.historyPresets.children)) {
       on(btn, "click", () => {
-        const span = Number(btn.getAttribute("data-window")) || 86400;
+        const rawSpan = Number(btn.getAttribute("data-window")) || 86400;
+        const span = appState.history.metric === "energy"
+          ? Math.max(ENERGY_MIN_PRESET_SECONDS, rawSpan)
+          : rawSpan;
         const now = Math.floor(Date.now() / 1000);
         setHistoryWindow(now - span, now, true);
       });
@@ -2648,14 +2733,21 @@ function bindControls() {
 
   on(elements.metricEnergyBtn, "click", () => {
     appState.history.metric = "energy";
+    if (appState.history.live && appState.history.windowSeconds < ENERGY_MIN_PRESET_SECONDS) {
+      const now = Math.floor(Date.now() / 1000);
+      setHistoryWindow(now - ENERGY_MIN_PRESET_SECONDS, now, true);
+      return;
+    }
     syncHistoryControls();
     renderHistoryChart();
+    fetchHistory();
   });
 
   on(elements.metricPowerBtn, "click", () => {
     appState.history.metric = "power";
     syncHistoryControls();
     renderHistoryChart();
+    fetchHistory();
   });
 
   on(elements.scaleLinearBtn, "click", () => {
@@ -2671,6 +2763,10 @@ function bindControls() {
   });
 
   on(elements.historyBucket, "change", () => {
+    if (appState.history.metric === "energy") {
+      syncHistoryControls();
+      return;
+    }
     appState.history.bucket = elements.historyBucket.value || "auto";
     fetchHistory();
   });
@@ -2732,10 +2828,14 @@ window.EastronSDMMonitor = {
   computeGaugeModel,
   computeChartModel,
   computeZoomWindow,
+  resolveEnergyBucket,
+  formatAxisTime,
+  formatBucketDuration,
   deviceDisplayName,
   urlBase64ToUint8Array,
   renderPowerGauge,
   renderHistoryChart,
+  syncHistoryControls,
   setHistoryWindow,
   setActiveTab,
   fetchHistory,

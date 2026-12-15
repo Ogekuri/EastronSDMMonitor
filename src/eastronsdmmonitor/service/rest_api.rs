@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use crate::eastronsdmmonitor::config::{self, ConfiguredMeter};
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
+use crate::eastronsdmmonitor::service::history::BucketRequest;
 use crate::eastronsdmmonitor::service::http::{
     self, Request, Response, ALLOWED_METHODS, ALLOWED_POST_METHODS,
 };
@@ -215,6 +216,8 @@ impl RestHandler {
     }
 
     /// @brief Answer `GET /api/history` with bucketed per-meter consumption (REQ-115, REQ-116).
+    /// @details Accepts `bucket` as `"auto"` (default), an integer `>= 10` seconds, or `"month"`
+    ///          for UTC calendar-month bucketing. Complexity: O(samples in window + devices x buckets).
     /// @param request Incoming request holding optional `from`, `to`, and `bucket` query parameters.
     /// @return JSON history document or `400 Bad Request` on invalid parameters.
     /// @satisfies DES-133 REQ-087 REQ-115 REQ-116
@@ -238,16 +241,22 @@ impl RestHandler {
             return Response::bad_request_with("'from' must be strictly less than 'to'");
         }
         let requested_bucket = match request.query_param("bucket") {
-            Some(raw) if !raw.is_empty() && raw != "auto" => match raw.parse::<i64>() {
-                Ok(v) if v >= 10 => Some(v),
-                _ => return Response::bad_request_with("invalid 'bucket' parameter"),
-            },
-            _ => None,
+            Some(raw) if !raw.is_empty() && raw != "auto" => {
+                if raw == "month" {
+                    BucketRequest::Month
+                } else {
+                    match raw.parse::<i64>() {
+                        Ok(v) if v >= 10 => BucketRequest::Seconds(v),
+                        _ => return Response::bad_request_with("invalid 'bucket' parameter"),
+                    }
+                }
+            }
+            _ => BucketRequest::Auto,
         };
         let meters = self.configured_meters();
         let payload = match self.board.history.read() {
             Ok(guard) => {
-                guard.query_consumption_with_labels(from_epoch, to_epoch, requested_bucket, &meters)
+                guard.query_consumption_with_bucket(from_epoch, to_epoch, requested_bucket, &meters)
             }
             Err(_) => {
                 return Response::json_with_status(

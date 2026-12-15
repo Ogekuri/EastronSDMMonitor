@@ -1534,18 +1534,41 @@ fn test_service_bounded_post_413_proxy_delegation_history_and_push_routes() {
         assert!(!resp.body.is_empty(), "{asset_path} body non-empty");
     }
 
-    // 2. GET /api/history on HTTP_ENDPOINT returns valid bucketed JSON.
+    // 2. GET /api/history on HTTP_ENDPOINT returns valid bucketed JSON (seconds and UTC month).
     let history = http_request(HTTP_ENDPOINT, "GET", "/api/history?from=1797152400&to=1797156000&bucket=300")
         .expect("GET /api/history");
     assert_response_policy(&history, 200, Some("application/json; charset=utf-8"));
     let hdoc = history.json();
     assert_eq!(hdoc["bucket_seconds"], 300);
+    assert_eq!(hdoc["bucket_unit"], "seconds");
     assert!(hdoc["buckets"].is_array());
+
+    let monthly_history = http_request(
+        HTTP_ENDPOINT,
+        "GET",
+        "/api/history?from=1735689600&to=1767225600&bucket=month",
+    )
+    .expect("GET /api/history?bucket=month");
+    assert_response_policy(&monthly_history, 200, Some("application/json; charset=utf-8"));
+    let mdoc = monthly_history.json();
+    assert_eq!(mdoc["bucket_unit"], "month");
+    assert_eq!(mdoc["buckets"].as_array().map(Vec::len), Some(12));
+    assert_eq!(
+        mdoc["buckets"][1]["end"].as_i64().unwrap() - mdoc["buckets"][1]["start"].as_i64().unwrap(),
+        28 * 86400
+    );
 
     // Invalid history params -> 400
     let bad_history =
         http_request(HTTP_ENDPOINT, "GET", "/api/history?from=2000&to=1000").expect("bad history");
     assert_eq!(bad_history.status, 400);
+    let bad_bucket = http_request(
+        HTTP_ENDPOINT,
+        "GET",
+        "/api/history?from=1797152400&to=1797156000&bucket=week",
+    )
+    .expect("bad bucket");
+    assert_eq!(bad_bucket.status, 400);
 
     // 3. Web Push endpoints + per-route 405 Allow header.
     let vapid = http_request(HTTP_ENDPOINT, "GET", "/api/push/vapid-public-key")

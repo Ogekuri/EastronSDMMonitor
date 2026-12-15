@@ -48,6 +48,24 @@ const CLEAN_BUCKET_SECONDS: [i64; 12] = [
     10, 30, 60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400, 604800,
 ];
 
+/// @brief Nominal seconds emitted in `bucket_seconds` when `bucket_unit` is `"month"` (REQ-115).
+const NOMINAL_MONTH_SECONDS: i64 = 30 * DAY;
+
+/// @brief Caller-requested history aggregation mode (REQ-115, REQ-116).
+/// @details `Auto` picks a clean fixed duration clamped to `MAX_HISTORY_BUCKETS`;
+///          `Seconds(n)` requests a fixed duration in seconds (`>= 10`); `Month`
+///          buckets into UTC calendar months (28..=31 days).
+/// @satisfies REQ-115 REQ-116
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BucketRequest {
+    /// @brief Automatic clean fixed-duration bucket selection.
+    Auto,
+    /// @brief Fixed bucket width in seconds (`>= 10`).
+    Seconds(i64),
+    /// @brief UTC calendar-month buckets.
+    Month,
+}
+
 /// @brief Index of `Active power` (W) inside `METRICS`.
 const ACTIVE_POWER_IDX: usize = 2;
 
@@ -66,6 +84,60 @@ pub struct DirtyShardSnapshot {
     pub day: i64,
     /// @brief Ordered samples cloned while holding a brief read lock.
     pub rows: Vec<Sample>,
+}
+
+/// @brief Convert a UTC civil date `(year, month, day)` into days since Unix epoch 1970-01-01.
+/// @details Howard Hinnant's `days_from_civil` inverse of `civil_from_days`. Complexity: O(1).
+/// @param year Proleptic Gregorian year.
+/// @param month Month in `1..=12`.
+/// @param day Day of month in `1..=31`.
+/// @return Signed day count since 1970-01-01.
+/// @satisfies REQ-116
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let adjusted_year = if month <= 2 { year - 1 } else { year };
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let month_i64 = i64::from(month);
+    let day_i64 = i64::from(day);
+    let day_of_year =
+        (153 * (if month_i64 > 2 { month_i64 - 3 } else { month_i64 + 9 }) + 2) / 5 + day_i64 - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// @brief Compute the UTC epoch start (`YYYY-MM-01T00:00:00Z`) for a zero-based month index.
+/// @details `month_idx == 0` corresponds to `0000-01-01T00:00:00Z`. Complexity: O(1).
+/// @param month_idx Linear month index `year * 12 + (month - 1)`.
+/// @return UTC epoch seconds of the first instant of that month.
+fn month_start_epoch(month_idx: i64) -> i64 {
+    let year = month_idx.div_euclid(12);
+    let month = month_idx.rem_euclid(12) as u32 + 1;
+    days_from_civil(year, month, 1) * DAY
+}
+
+/// @brief Build UTC calendar-month `[start, end)` bucket intervals covering `[from_epoch, to_epoch)` (REQ-116).
+/// @details Uses exact UTC month lengths (28..=31 days including leap years) and clamps the
+///          number of buckets to at most `MAX_HISTORY_BUCKETS`, retaining the latest months.
+///          Complexity: O(buckets).
+/// @param from_epoch Inclusive UTC window start epoch seconds.
+/// @param to_epoch Exclusive UTC window end epoch seconds (`> from_epoch`).
+/// @return Non-empty ordered vector of `(start_epoch, end_epoch)` UTC calendar-month spans.
+/// @satisfies REQ-116
+fn build_month_buckets(from_epoch: i64, to_epoch: i64) -> Vec<(i64, i64)> {
+    let (start_year, start_month, _) = civil_from_days(from_epoch.div_euclid(DAY));
+    let (end_year, end_month, _) = civil_from_days((to_epoch - 1).div_euclid(DAY));
+    let mut start_idx = start_year * 12 + i64::from(start_month) - 1;
+    let end_idx = (end_year * 12 + i64::from(end_month) - 1).max(start_idx);
+    let max_buckets = MAX_HISTORY_BUCKETS as i64;
+    if end_idx - start_idx + 1 > max_buckets {
+        start_idx = end_idx - max_buckets + 1;
+    }
+    let count = (end_idx - start_idx + 1) as usize;
+    let mut ranges = Vec::with_capacity(count);
+    for idx in start_idx..=end_idx {
+        ranges.push((month_start_epoch(idx), month_start_epoch(idx + 1)));
+    }
+    ranges
 }
 
 /// @brief Compute the retention cutoff `months` calendar months before `now`.
@@ -332,10 +404,11 @@ impl History {
     }
 
     /// @brief Select a clean bucket duration in seconds clamped to `MAX_HISTORY_BUCKETS` (REQ-116).
-    /// @details Honors `requested` when positive and resulting bucket count does not exceed
-    ///          `MAX_HISTORY_BUCKETS`; otherwise picks the smallest duration from
-    ///          `CLEAN_BUCKET_SECONDS` (or whole-day multiple) keeping aligned bucket count
-    ///          within `MAX_HISTORY_BUCKETS`. Complexity: O(1).
+    /// @details Honors `requested` when `>= 10` and the window span fits within
+    ///          `MAX_HISTORY_BUCKETS` buckets (including unaligned 6h/60s windows fitting
+    ///          in 360 buckets); otherwise picks the smallest duration from
+    ///          `CLEAN_BUCKET_SECONDS` (or whole-day multiple) fitting within
+    ///          `MAX_HISTORY_BUCKETS`. Complexity: O(1).
     /// @param from_epoch Window start epoch seconds.
     /// @param to_epoch Window end epoch seconds (`> from_epoch`).
     /// @param requested Optional caller-requested bucket size in seconds.
@@ -344,13 +417,13 @@ impl History {
     #[must_use]
     pub fn select_bucket_seconds(from_epoch: i64, to_epoch: i64, requested: Option<i64>) -> i64 {
         let max_buckets = MAX_HISTORY_BUCKETS as i64;
+        let span = (to_epoch - from_epoch).max(1);
         let fits = |bucket: i64| -> bool {
             if bucket < 10 {
                 return false;
             }
-            let aligned_start = from_epoch.div_euclid(bucket) * bucket;
-            let count = (to_epoch - aligned_start + bucket - 1).div_euclid(bucket);
-            count <= max_buckets
+            let min_buckets = (span + bucket - 1).div_euclid(bucket);
+            min_buckets <= max_buckets
         };
         if let Some(req) = requested {
             if fits(req) {
@@ -362,8 +435,8 @@ impl History {
                 return candidate;
             }
         }
-        let span = (to_epoch - from_epoch).max(DAY);
-        let days = ((span + max_buckets - 1) / max_buckets + DAY - 1) / DAY;
+        let clamped_span = span.max(DAY);
+        let days = ((clamped_span + max_buckets - 1) / max_buckets + DAY - 1) / DAY;
         (days.max(1) * DAY).max(604_800)
     }
 
@@ -396,11 +469,8 @@ impl History {
     }
 
     /// @brief Aggregate time-bucketed per-meter energy and power consumption with optional meter labels (REQ-087, REQ-115, REQ-116).
-    /// @details Uses monotonic positive deltas of `Imported active energy` (falling back to
-    ///          `Total active energy`) per bucket and falls back to active-power integration
-    ///          when coarse counter resolution yields zero delta despite positive active power
-    ///          samples. Propagates configured optional `label` (JSON string or `null`) into
-    ///          each `devices[]` record. Complexity: O(samples in window + devices x buckets).
+    /// @details Delegates to `query_consumption_with_bucket` converting `Option<i64>` into
+    ///          `BucketRequest::Seconds` or `BucketRequest::Auto`. Complexity: O(samples in window + devices x buckets).
     /// @param from_epoch Inclusive UTC start epoch seconds.
     /// @param to_epoch Exclusive/inclusive UTC end epoch seconds.
     /// @param requested_bucket_seconds Optional requested bucket width in seconds.
@@ -415,15 +485,71 @@ impl History {
         requested_bucket_seconds: Option<i64>,
         configured_meters: &[ConfiguredMeter],
     ) -> Value {
+        let bucket_request = match requested_bucket_seconds {
+            Some(seconds) => BucketRequest::Seconds(seconds),
+            None => BucketRequest::Auto,
+        };
+        self.query_consumption_with_bucket(from_epoch, to_epoch, bucket_request, configured_meters)
+    }
+
+    /// @brief Aggregate time-bucketed per-meter energy and power consumption for fixed or UTC-month buckets (REQ-087, REQ-115, REQ-116).
+    /// @details Supports automatic/fixed second buckets (aligning the grid end upward when an
+    ///          unaligned span such as 6h/60s would otherwise cross 361 aligned buckets) and
+    ///          exact UTC calendar-month buckets (`BucketRequest::Month`, 28..=31 days). Uses
+    ///          monotonic positive deltas of `Imported active energy` (falling back to
+    ///          `Total active energy`) per bucket and falls back to active-power integration
+    ///          across adjacent bucket boundaries when coarse counter resolution yields zero
+    ///          delta despite positive active power. Complexity: O(samples in window + devices x buckets).
+    /// @param from_epoch Inclusive UTC start epoch seconds.
+    /// @param to_epoch Exclusive/inclusive UTC end epoch seconds.
+    /// @param requested_bucket Caller bucket mode (`Auto`, `Seconds(n)`, or `Month`).
+    /// @param configured_meters Ordered list of configured meters with optional labels.
+    /// @return JSON document matching the `GET /api/history` schema including `bucket_unit`.
+    /// @satisfies REQ-087 REQ-115 REQ-116
+    #[must_use]
+    pub fn query_consumption_with_bucket(
+        &self,
+        from_epoch: i64,
+        to_epoch: i64,
+        requested_bucket: BucketRequest,
+        configured_meters: &[ConfiguredMeter],
+    ) -> Value {
         let (available_from, available_to) = self.available_range();
         let effective_to = to_epoch.max(from_epoch + 60);
-        let bucket_seconds =
-            Self::select_bucket_seconds(from_epoch, effective_to, requested_bucket_seconds);
-        let grid_start = from_epoch.div_euclid(bucket_seconds) * bucket_seconds;
-        let bucket_count = (((effective_to - grid_start) + bucket_seconds - 1)
-            .div_euclid(bucket_seconds))
-        .clamp(1, MAX_HISTORY_BUCKETS as i64) as usize;
-        let grid_end = grid_start + (bucket_count as i64) * bucket_seconds;
+        let (bucket_ranges, bucket_seconds, bucket_unit) = match requested_bucket {
+            BucketRequest::Month => {
+                let ranges = build_month_buckets(from_epoch, effective_to);
+                (ranges, NOMINAL_MONTH_SECONDS, "month")
+            }
+            BucketRequest::Auto | BucketRequest::Seconds(_) => {
+                let req = match requested_bucket {
+                    BucketRequest::Seconds(v) => Some(v),
+                    BucketRequest::Auto | BucketRequest::Month => None,
+                };
+                let bucket_sec = Self::select_bucket_seconds(from_epoch, effective_to, req);
+                let aligned_start = from_epoch.div_euclid(bucket_sec) * bucket_sec;
+                let aligned_end =
+                    ((effective_to + bucket_sec - 1).div_euclid(bucket_sec)) * bucket_sec;
+                let aligned_count = (aligned_end - aligned_start).div_euclid(bucket_sec);
+                let (grid_start, bucket_count) = if aligned_count <= MAX_HISTORY_BUCKETS as i64 {
+                    (aligned_start, aligned_count.max(1) as usize)
+                } else {
+                    let count = MAX_HISTORY_BUCKETS;
+                    (aligned_end - (count as i64) * bucket_sec, count)
+                };
+                let ranges: Vec<(i64, i64)> = (0..bucket_count)
+                    .map(|idx| {
+                        let start = grid_start + (idx as i64) * bucket_sec;
+                        (start, start + bucket_sec)
+                    })
+                    .collect();
+                (ranges, bucket_sec, "seconds")
+            }
+        };
+
+        let bucket_count = bucket_ranges.len();
+        let grid_start = bucket_ranges[0].0;
+        let grid_end = bucket_ranges[bucket_count - 1].1;
 
         let mut meters: Vec<ConfiguredMeter> = configured_meters.to_vec();
         for &(device, _) in self.0.keys() {
@@ -436,7 +562,10 @@ impl History {
             }
         }
 
-        let start_day = (grid_start - bucket_seconds).div_euclid(DAY);
+        let lookback_seconds = bucket_seconds.min(DAY);
+        let carry_max_gap = bucket_seconds.saturating_mul(2).clamp(600, DAY);
+        let integration_max_gap = bucket_seconds.clamp(600, DAY);
+        let start_day = (grid_start - lookback_seconds).div_euclid(DAY);
         let end_day = grid_end.div_euclid(DAY);
 
         // Per-device bucket accumulation.
@@ -448,7 +577,8 @@ impl History {
             let device = (meter.socket, meter.unit);
             let device_id = format!("{}/{}", device.0, device.1);
             let mut accs = vec![BucketAcc::default(); bucket_count];
-            let mut prev_sample: Option<(i64, f64, Option<f64>, Option<f64>)> = None;
+            let mut prev_sample: Option<PrevSample> = None;
+            let mut bucket_cursor = 0usize;
 
             for (_, shard) in self.0.range((device, start_day)..=(device, end_day)) {
                 for &(epoch, values) in &shard.rows {
@@ -460,24 +590,68 @@ impl History {
                     let tot_kwh = finite_f64(values[TOTAL_ACTIVE_ENERGY_IDX]);
 
                     if epoch < grid_start {
-                        if grid_start - epoch <= bucket_seconds.max(300) * 2 {
-                            prev_sample = Some((epoch, power_w.unwrap_or(0.0), imp_kwh, tot_kwh));
+                        if grid_start - epoch <= carry_max_gap {
+                            prev_sample = Some(PrevSample {
+                                epoch,
+                                power_w: power_w.unwrap_or(0.0),
+                                imported_kwh: imp_kwh,
+                                total_kwh: tot_kwh,
+                                bucket_idx: None,
+                            });
                         }
                         continue;
                     }
 
-                    let idx = ((epoch - grid_start) / bucket_seconds) as usize;
+                    let idx = if bucket_unit == "seconds" {
+                        ((epoch - grid_start) / bucket_seconds) as usize
+                    } else {
+                        if bucket_cursor < bucket_count && epoch < bucket_ranges[bucket_cursor].0 {
+                            bucket_cursor =
+                                bucket_ranges.partition_point(|&(_, end)| end <= epoch);
+                        }
+                        while bucket_cursor < bucket_count && epoch >= bucket_ranges[bucket_cursor].1
+                        {
+                            bucket_cursor += 1;
+                        }
+                        bucket_cursor
+                    };
                     if idx >= bucket_count {
                         continue;
                     }
+
+                    if let Some(p) = power_w {
+                        if let Some(prev) = prev_sample {
+                            let dt = epoch - prev.epoch;
+                            if dt > 0 && dt <= integration_max_gap {
+                                let avg_p = ((prev.power_w + p) * 0.5).max(0.0);
+                                if let Some(prev_idx) = prev.bucket_idx {
+                                    if prev_idx + 1 == idx {
+                                        let boundary = bucket_ranges[prev_idx].1;
+                                        let tail_dt = (boundary - prev.epoch).max(0) as f64;
+                                        if tail_dt > 0.0 {
+                                            accs[prev_idx].integrated_wh +=
+                                                avg_p * (tail_dt / 3600.0);
+                                            accs[prev_idx].integrated_seconds += tail_dt;
+                                        }
+                                    }
+                                }
+                                let bucket_start_t = bucket_ranges[idx].0;
+                                let eff_start = prev.epoch.max(bucket_start_t);
+                                let eff_dt = (epoch - eff_start).max(0) as f64;
+                                accs[idx].integrated_wh += avg_p * (eff_dt / 3600.0);
+                                accs[idx].integrated_seconds += eff_dt;
+                            }
+                        }
+                    }
+
                     let acc = &mut accs[idx];
                     acc.samples += 1;
 
                     if acc.samples == 1 {
-                        if let Some((prev_t, _, prev_imp, prev_tot)) = prev_sample {
-                            if epoch - prev_t <= bucket_seconds.max(300) * 2 {
-                                acc.carry_imported_kwh = prev_imp;
-                                acc.carry_total_kwh = prev_tot;
+                        if let Some(prev) = prev_sample {
+                            if epoch - prev.epoch <= carry_max_gap {
+                                acc.carry_imported_kwh = prev.imported_kwh;
+                                acc.carry_total_kwh = prev.total_kwh;
                             }
                         }
                     }
@@ -500,28 +674,22 @@ impl History {
                         if p > acc.peak_power_w {
                             acc.peak_power_w = p;
                         }
-                        if let Some((prev_t, prev_p, _, _)) = prev_sample {
-                            let dt = epoch - prev_t;
-                            if dt > 0 && dt <= bucket_seconds.max(600) {
-                                // Clip integration interval to the current bucket span.
-                                let bucket_start_t = grid_start + (idx as i64) * bucket_seconds;
-                                let eff_start = prev_t.max(bucket_start_t);
-                                let eff_dt = (epoch - eff_start).max(0) as f64;
-                                let avg_p = ((prev_p + p) * 0.5).max(0.0);
-                                acc.integrated_wh += avg_p * (eff_dt / 3600.0);
-                                acc.integrated_seconds += eff_dt;
-                            }
-                        }
                     }
 
-                    prev_sample = Some((epoch, power_w.unwrap_or(0.0), imp_kwh, tot_kwh));
+                    prev_sample = Some(PrevSample {
+                        epoch,
+                        power_w: power_w.unwrap_or(0.0),
+                        imported_kwh: imp_kwh,
+                        total_kwh: tot_kwh,
+                        bucket_idx: Some(idx),
+                    });
                 }
             }
 
             let mut results = Vec::with_capacity(bucket_count);
             let mut device_total_wh = 0.0_f64;
-            for acc in &accs {
-                let result = acc.finalize(bucket_seconds);
+            for (acc, &(b_start, b_end)) in accs.iter().zip(&bucket_ranges) {
+                let result = acc.finalize(b_end - b_start);
                 device_total_wh += result.energy_wh;
                 results.push(result);
             }
@@ -543,9 +711,7 @@ impl History {
             .collect();
 
         let mut buckets_json = Vec::with_capacity(bucket_count);
-        for idx in 0..bucket_count {
-            let start = grid_start + (idx as i64) * bucket_seconds;
-            let end = start + bucket_seconds;
+        for (idx, &(start, end)) in bucket_ranges.iter().enumerate() {
             let mut by_device = serde_json::Map::new();
             let mut total_energy_wh = 0.0_f64;
             let mut total_avg_power_w = 0.0_f64;
@@ -579,6 +745,7 @@ impl History {
             "from": grid_start,
             "to": grid_end,
             "bucket_seconds": bucket_seconds,
+            "bucket_unit": bucket_unit,
             "available_from": available_from,
             "available_to": available_to,
             "total_energy_wh": round2(grand_total_wh),
@@ -626,6 +793,21 @@ pub fn write_dirty_snapshots(
         }
     }
     (committed, None)
+}
+
+/// @brief Preceding sample retained across bucket boundaries during aggregation.
+#[derive(Debug, Clone, Copy)]
+struct PrevSample {
+    /// @brief Sample UTC epoch seconds.
+    epoch: i64,
+    /// @brief Active power in Watts (zero when unavailable).
+    power_w: f64,
+    /// @brief Imported active energy counter in kWh, if finite.
+    imported_kwh: Option<f64>,
+    /// @brief Total active energy counter in kWh, if finite.
+    total_kwh: Option<f64>,
+    /// @brief Index of the bucket containing this sample, or `None` when prior to `grid_start`.
+    bucket_idx: Option<usize>,
 }
 
 /// @brief Per-bucket running accumulator for one device during `query_consumption`.

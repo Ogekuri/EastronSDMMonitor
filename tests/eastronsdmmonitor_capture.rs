@@ -31,7 +31,8 @@
 //!            boundary + error coverage per UUT.
 
 use eastronsdmmonitor::service::history::{
-    cutoff, write_dirty_snapshots, Device, History, Sample, Values, MAX_HISTORY_BUCKETS,
+    cutoff, write_dirty_snapshots, BucketRequest, Device, History, Sample, Values,
+    MAX_HISTORY_BUCKETS,
 };
 use eastronsdmmonitor::service::meter::{crc, read_metric, METRICS, TRANSACTION_TIMEOUT};
 use eastronsdmmonitor::service::supervisor::StopToken;
@@ -544,10 +545,10 @@ fn test_read_metric_validates_replies_over_loopback() {
 ///        embedded status application executed under Node renders units, placeholders, totals,
 ///        reverse-proxy relative URLs, multi-device profiles, pressure gauge, stacked history
 ///        chart, and automatic light/dark theming with conditional dark-theme fallback.
-/// @details expected_output = `node --test --test-reporter=tap` exits `0` with seventeen passing
+/// @details expected_output = `node --test --test-reporter=tap` exits `0` with eighteen passing
 ///          subtests and no failing line; expected_exception = none. Installed-only condition:
 ///          Node absent prints `SKIP:` and returns.
-/// @satisfies REQ-077 REQ-096 REQ-097 REQ-110 REQ-115 REQ-117 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075
+/// @satisfies REQ-077 REQ-096 REQ-097 REQ-110 REQ-115 REQ-117 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075
 #[test]
 fn test_status_application_node_suite_renders_cached_meters() {
     let node = match optional_tool("node") {
@@ -572,7 +573,7 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 17\n"), "{stdout}");
+    assert!(stdout.contains("# pass 18\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
 }
@@ -647,6 +648,154 @@ fn test_history_query_consumption_deltas_power_fallback_and_360_clamp() {
     assert!(history.snapshot_dirty_shards().is_empty());
     let reloaded = History::load(sandbox.path(), &StopToken::new()).unwrap();
     assert_eq!(reloaded.latest(meter_a).map(|s| s.0), Some(SAMPLE_DAY + 240));
+}
+
+/// @brief REQ-115, REQ-116 (TST-067): UTC calendar-month bucketing spans exact 28..=31 day months
+///        (leap and non-leap years) clamped to 360 buckets, and unaligned 6h/60s queries fit in
+///        360 one-minute buckets without degrading to 5m.
+/// @details expected_output = `BucketRequest::Month` across 2024-01..2025-03 emits exact leap
+///          (29d) and non-leap (28d) February spans with `bucket_unit == "month"` and accurate
+///          per-month energy summation; 40-year month query clamps to `MAX_HISTORY_BUCKETS`;
+///          unaligned 6h window with `Some(60)` yields `bucket_seconds == 60`, `bucket_unit == "seconds"`,
+///          and 360 one-minute buckets covering the live minute; cross-bucket power integration
+///          preserves boundary energy; expected_exception = none.
+/// @satisfies REQ-115 REQ-116 TST-067
+#[test]
+fn test_history_query_month_buckets_and_unaligned_6h_60s_fit() {
+    let endpoint: std::net::SocketAddr = "192.0.2.10:1470".parse().unwrap();
+    let meter_a: Device = (endpoint, 1);
+    let meter_b: Device = (endpoint, 2);
+    let meters = [
+        config::ConfiguredMeter {
+            socket: endpoint,
+            unit: 1,
+            label: Some("Main".to_owned()),
+        },
+        config::ConfiguredMeter {
+            socket: endpoint,
+            unit: 2,
+            label: Some("Aux".to_owned()),
+        },
+    ];
+    let make_values = |power_w: f32, imported_kwh: f32| -> Values {
+        let mut vals = [f32::NAN; METRICS.len()];
+        vals[2] = power_w;
+        vals[8] = imported_kwh;
+        vals[12] = imported_kwh;
+        vals
+    };
+
+    // UTC epoch anchors:
+    // 2024-01-01T00:00:00Z = 1704067200 (leap year 2024: Jan=31d, Feb=29d, Mar=31d, Apr=30d)
+    // 2025-01-01T00:00:00Z = 1735689600 (non-leap 2025: Jan=31d, Feb=28d, Mar=31d)
+    const JAN_2024: i64 = 1_704_067_200;
+    const FEB_2024: i64 = JAN_2024 + 31 * DAY;
+    const MAR_2024: i64 = FEB_2024 + 29 * DAY;
+    const APR_2024: i64 = MAR_2024 + 31 * DAY;
+    const MAY_2024: i64 = APR_2024 + 30 * DAY;
+    const JAN_2025: i64 = 1_735_689_600;
+    const FEB_2025: i64 = JAN_2025 + 31 * DAY;
+    const MAR_2025: i64 = FEB_2025 + 28 * DAY;
+
+    let mut history = History::default();
+    // Jan 2024: counter rises 100.000 -> 102.500 kWh (+2500 Wh), with boundary carry at Jan 31 23:59:55.
+    history.insert(meter_a, (JAN_2024 + 3600, make_values(500.0, 100.0)));
+    history.insert(meter_a, (FEB_2024 - 5, make_values(500.0, 102.5)));
+    // Feb 2024 (29d leap): counter rises from carried 102.5 -> 104.0 kWh (+1500 Wh) across boundary.
+    history.insert(meter_a, (FEB_2024 + 5, make_values(600.0, 102.6)));
+    history.insert(meter_a, (FEB_2024 + 10 * DAY, make_values(600.0, 104.0)));
+    // Mar 2024: isolated samples (gap > 1 day from Feb 11, so no stale carry) -> 110.0 -> 113.2 kWh (+3200 Wh).
+    history.insert(meter_a, (MAR_2024 + 100, make_values(400.0, 110.0)));
+    history.insert(meter_a, (MAR_2024 + 20 * DAY, make_values(400.0, 113.2)));
+
+    // Query Jan..Apr 2024 (4 exact UTC months).
+    let doc_2024 =
+        history.query_consumption_with_bucket(JAN_2024 + 60, MAY_2024, BucketRequest::Month, &meters);
+    assert_eq!(doc_2024["bucket_unit"], "month");
+    assert_eq!(doc_2024["bucket_seconds"], 30 * DAY);
+    assert_eq!(doc_2024["from"], JAN_2024);
+    assert_eq!(doc_2024["to"], MAY_2024);
+    let buckets_2024 = doc_2024["buckets"].as_array().expect("2024 month buckets");
+    assert_eq!(buckets_2024.len(), 4);
+    assert_eq!(buckets_2024[0]["start"], JAN_2024);
+    assert_eq!(buckets_2024[0]["end"], FEB_2024);
+    assert_eq!(buckets_2024[1]["start"], FEB_2024);
+    assert_eq!(buckets_2024[1]["end"], MAR_2024); // 29-day leap February
+    assert_eq!(buckets_2024[2]["start"], MAR_2024);
+    assert_eq!(buckets_2024[2]["end"], APR_2024);
+    assert_eq!(buckets_2024[3]["start"], APR_2024);
+    assert_eq!(buckets_2024[3]["end"], MAY_2024); // 30-day April
+    assert_eq!(
+        buckets_2024[0]["by_device"]["192.0.2.10:1470/1"]["energy_wh"],
+        2500.0
+    );
+    assert_eq!(
+        buckets_2024[1]["by_device"]["192.0.2.10:1470/1"]["energy_wh"],
+        1500.0
+    );
+    assert_eq!(
+        buckets_2024[2]["by_device"]["192.0.2.10:1470/1"]["energy_wh"],
+        3200.0
+    );
+    assert_eq!(doc_2024["total_energy_wh"], 7200.0);
+
+    // Non-leap February 2025 has 28 days.
+    let doc_2025 =
+        history.query_consumption_with_bucket(JAN_2025, MAR_2025, BucketRequest::Month, &meters);
+    let buckets_2025 = doc_2025["buckets"].as_array().expect("2025 month buckets");
+    assert_eq!(buckets_2025.len(), 2);
+    assert_eq!(
+        buckets_2025[1]["end"].as_i64().unwrap() - buckets_2025[1]["start"].as_i64().unwrap(),
+        28 * DAY
+    );
+
+    // 40-year monthly request clamps cleanly to MAX_HISTORY_BUCKETS (360 months).
+    let clamped_months = history.query_consumption_with_bucket(
+        JAN_2025 - 40 * 365 * DAY,
+        MAR_2025,
+        BucketRequest::Month,
+        &meters,
+    );
+    assert_eq!(
+        clamped_months["buckets"].as_array().unwrap().len(),
+        MAX_HISTORY_BUCKETS
+    );
+
+    // Unaligned 6h window (21600s) requesting 60s buckets MUST stay at 60s with 360 buckets
+    // aligned upward at the live end instead of degrading to 300s.
+    let unaligned_from = SAMPLE_DAY + 25;
+    let unaligned_to = unaligned_from + 6 * 3600;
+    let last_bucket_start = ((unaligned_to + 59).div_euclid(60) - 1) * 60;
+    // Straddle the boundary before the last minute with coarse counter (power-integration fallback)
+    // to verify cross-bucket continuity without losing the tail interval.
+    history.insert(meter_b, (last_bucket_start - 30, make_values(3600.0, 1.0)));
+    history.insert(meter_b, (last_bucket_start - 10, make_values(3600.0, 1.0)));
+    history.insert(meter_b, (last_bucket_start + 10, make_values(3600.0, 1.0)));
+
+    let six_h_doc = history.query_consumption_with_bucket(
+        unaligned_from,
+        unaligned_to,
+        BucketRequest::Seconds(60),
+        &meters,
+    );
+    assert_eq!(six_h_doc["bucket_unit"], "seconds");
+    assert_eq!(six_h_doc["bucket_seconds"], 60);
+    let six_h_buckets = six_h_doc["buckets"].as_array().expect("6h buckets");
+    assert_eq!(six_h_buckets.len(), MAX_HISTORY_BUCKETS);
+    let last_bucket = six_h_buckets.last().unwrap();
+    let prev_bucket = &six_h_buckets[MAX_HISTORY_BUCKETS - 2];
+    assert_eq!(last_bucket["start"], last_bucket_start);
+    assert_eq!(last_bucket["end"], last_bucket_start + 60);
+    // Prev bucket integrated [t-30, t-10] (20s) + tail [t-10, t] (10s) = 30s at 3600 W -> 30.0 Wh.
+    assert_eq!(
+        prev_bucket["by_device"]["192.0.2.10:1470/2"]["energy_wh"],
+        30.0
+    );
+    // Last bucket integrated [t, t+10] (10s) at 3600 W -> 10.0 Wh.
+    assert_eq!(
+        last_bucket["by_device"]["192.0.2.10:1470/2"]["energy_wh"],
+        10.0
+    );
 }
 
 /// @brief REQ-087, REQ-115 (TST-075): optional meter labels parse, validate, trim,

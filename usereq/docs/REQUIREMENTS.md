@@ -442,8 +442,8 @@ Options:
 - **REQ-112**: MUST emit `LOG_DEBUG` diagnostic records only for enabled sections when `logging:debug` equals `yes`, apply changes live on `SIGHUP`, and emit no debug logs when disabled.
 - **REQ-113**: MUST preserve the `openlog(3)` identity string in memory for the full lifetime of `SyslogLogger` until `closelog(3)` executes on drop.
 - **REQ-114**: MUST parse bounded HTTP POST request bodies up to 16384 bytes within connection timeout and inspect `Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto` headers for proxy compatibility.
-- **REQ-115**: MUST serve `GET /api/history` with optional `from`, `to`, and `bucket` parameters returning per-meter labels, time-bucketed stacked energy (`Wh`), average power (`W`), peak power (`W`), and bounds.
-- **REQ-116**: MUST auto-select clean history bucket durations clamped to at most 360 buckets and fall back to active-power integration when coarse energy counters yield zero delta.
+- **REQ-115**: MUST serve `GET /api/history` with optional `from`, `to`, and `bucket` (`auto`, seconds `>= 10`, or `month`) returning labels, bucket unit, stacked energy (`Wh`), average/peak power (`W`), and bounds.
+- **REQ-116**: MUST auto-select clean durations or UTC calendar-month buckets clamped to at most 360 buckets, fit 6h/60s windows within 360 buckets, and fall back to power integration on zero energy deltas.
 - **REQ-117**: MUST expose `GET /api/push/vapid-public-key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and `POST /api/push/test` endpoints with strict HTTPS subscription validation and test notification dispatch.
 - **REQ-118**: MUST dispatch Web Push notifications on alert arming and disarming transitions independently of Pushover configuration, pruning `404` and `410` expired subscriptions without failing the alerting runner.
 - **REQ-119**: MUST never expose VAPID private keys, subscription endpoints, `p256dh` keys, or `auth` secrets in `/api/status` responses or debug logs.
@@ -452,8 +452,8 @@ Options:
 - **REQ-122**: MUST provide iOS PWA metadata (`viewport-fit=cover`, `apple-mobile-web-app-capable`, `black-translucent` status bar, opaque `apple-touch-icon` assets), web manifest, safe-area padding, and an iOS Safari Home-Screen install guide.
 - **REQ-123**: MUST register a relative-scope Service Worker precaching app-shell assets while bypassing `/api/*` cache, rendering OS push notifications with app badges, focusing windows on click, and handling subscription renewal.
 - **REQ-124**: MUST render a 270-degree analog pressure-gauge SVG power dial with green normal arc, yellow warning margin arc (80% to 100% threshold), red alert zone, setpoint marker, needle, and peak-hold.
-- **REQ-125**: MUST render an interactive per-meter stacked vertical bar chart displaying historical consumption over a variable time window with presets, custom `from`/`to` pickers, pan controls, and live mode.
-- **REQ-126**: MUST display Power (`W`) as the first and default active chart tab before Energy (`Wh`), supporting linear/logarithmic scales, bucket granularities, and clickable per-meter legend filters.
+- **REQ-125**: MUST render an interactive stacked bar chart with presets (omitting `15m` in Energy mode and promoting active `15m` to `1h`), custom `from`/`to` pickers, pan controls, and live mode.
+- **REQ-126**: MUST display Power (`W`) first before Energy (`Wh`), supporting linear/logarithmic scales, clickable legend filters, selectable Power buckets, and fixed Energy summation intervals per time scale.
 - **REQ-127**: MUST support interactive detail zoom on the historical chart via zoom buttons, pointer/touch drag brush selection, mouse wheel zoom, and bucket tap inspection with high-resolution refetch.
 - **REQ-128**: MUST automatically detect browser light or dark `prefers-color-scheme`, react live to preference changes, and synchronize CSS theme tokens, SVG gauge and chart palettes, `color-scheme`, and `theme-color` metadata.
 - **REQ-129**: MUST display a dark-theme toggle flag only when automatic `prefers-color-scheme` detection is unavailable, defaulting to dark enabled and persisting manual changes in `localStorage` on a best-effort basis.
@@ -471,6 +471,7 @@ Options:
 - **REQ-141**: MUST defer applying an update and restarting while the alerting phase is not `normal`, resuming automatically once alerting returns to `normal`.
 - **REQ-142**: MUST write `$HOME/.cache/eastronsdmmonitor/pending_update.json` atomically before restarting via hard restart under systemd (`INVOCATION_ID` present) or safe `exec` re-invocation after clean shutdown outside systemd.
 - **REQ-143**: MUST verify and remove `pending_update.json` after startup reaches `Running` and send a Pushover notification using `auto_update:pushover-priority` when Pushover credentials are configured, treating send errors as warnings.
+- **REQ-144**: MUST sum Energy (`Wh`) bars into fixed intervals by window span: 1 minute (`<= 6h`), 1 hour (`> 6h..7d`), 1 day (`> 7d..90d`), and 1 UTC calendar month (`> 90d`).
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -536,11 +537,11 @@ Options:
 - **TST-064**: MUST verify REQ-109 and REQ-110 through the REST status document: Pushover secret redaction in `application.configuration` and full alerting/hysteresis visibility in `application.alerting`.
 - **TST-065**: MUST verify REQ-098, REQ-111, REQ-112, and REQ-113 in isolation: `capture:data-dir` path resolution and hot-reload, debug section bitmask parsing and filtering, and safe syslog open/log/drop lifecycle.
 - **TST-066**: MUST verify REQ-114, REQ-068 to REQ-070, REQ-076, and DES-130 over loopback sockets: bounded POST parsing, oversize `413` rejection, MIME/cache headers, embedded icons, and same-origin `/api/*` delegation.
-- **TST-067**: MUST verify REQ-115, REQ-116, and DES-133 by querying bucketed consumption across multiple meters, verifying energy counter deltas, power-integration fallback, and 360-bucket clamping.
+- **TST-067**: MUST verify REQ-115, REQ-116, and DES-133 across multiple meters: energy counter deltas, power-integration fallback, 360-bucket clamping, 6h/60s unaligned fit, and UTC calendar-month bucketing.
 - **TST-068**: MUST verify DES-131, DES-132, and REQ-117 to REQ-119 with mocked push transport: RFC 8292 JWT, RFC 8291 `aes128gcm` encryption, atomic `0600` persistence, `410` pruning, and status redaction.
 - **TST-069**: MUST verify REQ-120 to REQ-123 under Node with a stub DOM: relative proxy URLs, `401`/`403` prompt, desktop/tablet/iPadOS/iPhone detection, iOS install guide, and Web Push controls.
 - **TST-070**: MUST verify REQ-124 under Node by validating analog pressure-gauge geometry, green/yellow/red zone boundaries, needle angle clamping, over-range indicator, and peak-hold tracking.
-- **TST-071**: MUST verify REQ-125 to REQ-127 under Node by validating stacked bar chart window presets, linear/logarithmic scaling, energy/power switching, legend filtering, and brush/button zoom transitions.
+- **TST-071**: MUST verify REQ-125 to REQ-127 and REQ-144 under Node: presets (Energy `15m` hiding and `1h` promotion), fixed Energy buckets, linear/log scaling, tab switching, legend filtering, and zoom.
 - **TST-072**: MUST verify DES-134 and end-to-end rendering across desktop, tablet, and iPhone viewports: valid icon dimensions, manifest schema, zero console errors, and working gauge/chart interactions.
 - **TST-073**: MUST verify REQ-128 and REQ-129 under Node with a stub DOM: automatic dark/light detection hiding the flag, reactive listeners, missing `matchMedia` dark fallback, manual toggle with `localStorage`, and themed SVG output.
 - **TST-074**: MUST verify CTN-015, REQ-130, and REQ-131: CLI round-trip on `http`, host/port validation, rejection of removed `rest` section, custom `http-server` bind, and live `SIGHUP` rebind.

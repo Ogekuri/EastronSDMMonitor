@@ -12,13 +12,14 @@
  *          Energy/Power metric switching, Linear/Log scaling, legend filtering, zoom math,
  *          automatic light/dark theme detection with reactive listeners and conditional dark-theme
  *          fallback toggle, and PWA manifest/icon integrity. Complexity: O(number of test scenarios).
- * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073
+ * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-144 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073
  */
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { URL } = require("node:url");
 const vm = require("node:vm");
 
 const WEB_DIR = path.join(
@@ -160,6 +161,28 @@ function createDocument() {
         }
         if (id === "meta-color-scheme") {
           el.setAttribute("content", "dark light");
+        }
+        if (id === "history-bucket") {
+          el.value = "auto";
+        }
+        if (id === "history-presets") {
+          const presets = [
+            ["900", "15m"],
+            ["3600", "1h"],
+            ["21600", "6h"],
+            ["86400", "24h"],
+            ["604800", "7d"],
+            ["2592000", "30d"],
+            ["7776000", "90d"],
+            ["31536000", "1y"],
+          ];
+          for (const [windowSeconds, label] of presets) {
+            const btn = new Element("button");
+            btn.className = windowSeconds === "86400" ? "chip active" : "chip";
+            btn.setAttribute("data-window", windowSeconds);
+            btn.textContent = label;
+            el.appendChild(btn);
+          }
         }
         byId.set(id, el);
       }
@@ -890,7 +913,7 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
   assert.match(HTML_SOURCE, /id="push-ios-guide-btn"/);
   assert.match(HTML_SOURCE, /src="\.\/app\.js"/);
 
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v4"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v5"/);
   assert.match(SW_SOURCE, /"\.\/apple-touch-icon\.png"/, "Service Worker precaches root apple-touch-icon.png");
   assert.match(SW_SOURCE, /"\.\/icons\/apple-touch-icon-180\.png"/, "Service Worker precaches 180x180 apple-touch-icon");
   assert.match(SW_SOURCE, /\/api\//, "Service Worker bypasses /api/* cache");
@@ -1269,13 +1292,13 @@ test("Service Worker init awaits ready, prefetches VAPID key, and preserves user
 
 // @satisfies REQ-096 REQ-123 REQ-126 REQ-132 REQ-133 TST-075
 test("Power (W) is default active tab, meter labels render in cards/legend/detail, and Wh mode shows visible-series window sum", async () => {
-  // HTML tab order: Power (W) first and active, Energy (Wh) second; SW cache bumped to v4.
+  // HTML tab order: Power (W) first and active, Energy (Wh) second; SW cache bumped to v5.
   const powerIdx = HTML_SOURCE.indexOf('id="metric-power"');
   const energyIdx = HTML_SOURCE.indexOf('id="metric-energy"');
   assert.ok(powerIdx > 0 && energyIdx > powerIdx, "Power (W) button precedes Energy (Wh)");
   assert.match(HTML_SOURCE, /id="metric-power"[^>]*class="seg-btn active"/);
   assert.doesNotMatch(HTML_SOURCE, /id="metric-energy"[^>]*class="seg-btn active"/);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v4"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v5"/);
 
   const LABELED_METERS = {
     devices: [
@@ -1522,4 +1545,157 @@ test("live /api/status meter label additions, renames, and removals override sta
   assert.match(legendAfterPoll3[1], /^HouseFeed \(1[,.]?100 W\)$/);
   assert.equal(legendAfterPoll3[2], "AuxMeter (—)");
   assert.equal(legendAfterPoll3[3], "HistoricalOnly (—)");
+});
+
+// @satisfies REQ-115 REQ-125 REQ-126 REQ-144 TST-071
+test("Energy (Wh) mode hides 15m preset, promotes active 15m to 1h, locks fixed per-scale buckets, and formats monthly bars", async () => {
+  assert.match(CSS_SOURCE, /\.chip\[hidden\]\s*\{[^}]*display:\s*none;/s, "CSS hides hidden preset chips");
+  assert.match(HTML_SOURCE, /<option\s+value="month">1 month<\/option>/, "HTML includes 1 month bucket option");
+
+  const MONTHLY_HISTORY = {
+    from: 1735689600,
+    to: 1743465600,
+    bucket_seconds: 2592000,
+    bucket_unit: "month",
+    available_from: 1735689600,
+    available_to: 1743465600,
+    total_energy_wh: 4200,
+    devices: [
+      { id: "192.0.2.10:1470/1", label: "UPS", index: 0, total_energy_wh: 4200 },
+    ],
+    buckets: [
+      {
+        start: 1735689600, // 2025-01-01T00:00:00Z
+        end: 1738368000,   // 2025-02-01T00:00:00Z
+        total_energy_wh: 1500,
+        total_avg_power_w: 200,
+        total_peak_power_w: 300,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 1500, avg_power_w: 200, peak_power_w: 300, samples: 10 },
+        },
+      },
+      {
+        start: 1738368000, // 2025-02-01T00:00:00Z
+        end: 1740787200,   // 2025-03-01T00:00:00Z
+        total_energy_wh: 1200,
+        total_avg_power_w: 180,
+        total_peak_power_w: 280,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 1200, avg_power_w: 180, peak_power_w: 280, samples: 10 },
+        },
+      },
+      {
+        start: 1740787200, // 2025-03-01T00:00:00Z
+        end: 1743465600,   // 2025-04-01T00:00:00Z
+        total_energy_wh: 1500,
+        total_avg_power_w: 210,
+        total_peak_power_w: 310,
+        by_device: {
+          "192.0.2.10:1470/1": { energy_wh: 1500, avg_power_w: 210, peak_power_w: 310, samples: 10 },
+        },
+      },
+    ],
+  };
+
+  const app = loadApplication([statusWith(TWO_METERS)], { historyResponse: MONTHLY_HISTORY });
+  await settled();
+
+  // Pure helper mapping across all preset spans and boundaries (REQ-144).
+  const { resolveEnergyBucket, computeChartModel, formatBucketDuration } = app.api;
+  assert.equal(resolveEnergyBucket(900), "60");
+  assert.equal(resolveEnergyBucket(3600), "60");
+  assert.equal(resolveEnergyBucket(21600), "60");
+  assert.equal(resolveEnergyBucket(21601), "3600");
+  assert.equal(resolveEnergyBucket(86400), "3600");
+  assert.equal(resolveEnergyBucket(604800), "3600");
+  assert.equal(resolveEnergyBucket(604801), "86400");
+  assert.equal(resolveEnergyBucket(2592000), "86400");
+  assert.equal(resolveEnergyBucket(7776000), "86400");
+  assert.equal(resolveEnergyBucket(7776001), "month");
+  assert.equal(resolveEnergyBucket(31536000), "month");
+  assert.equal(formatBucketDuration(2592000, "month"), "1M");
+
+  const presets = app.document.getElementById("history-presets").children;
+  const presetByWindow = new Map(presets.map((btn) => [btn.getAttribute("data-window"), btn]));
+  const bucketSelect = app.document.getElementById("history-bucket");
+  const metricEnergyBtn = app.document.getElementById("metric-energy");
+  const metricPowerBtn = app.document.getElementById("metric-power");
+
+  const lastHistoryBucketParam = () => {
+    const historyReqs = app.requests.filter((req) => req.url.startsWith("./api/history"));
+    assert.ok(historyReqs.length > 0, "expected at least one /api/history request");
+    const lastUrl = new URL(historyReqs[historyReqs.length - 1].url, "https://example.test/");
+    return lastUrl.searchParams.get("bucket");
+  };
+
+  // In Power (W) mode: 15m preset is visible and #history-bucket is enabled.
+  assert.equal(app.api.appState.history.metric, "power");
+  assert.equal(presetByWindow.get("900").hidden, false);
+  assert.equal(bucketSelect.disabled, false);
+
+  // Select manual bucket 300s and 15m preset in Power mode.
+  bucketSelect.value = "300";
+  bucketSelect.dispatch("change");
+  await settled();
+  assert.equal(lastHistoryBucketParam(), "300");
+
+  presetByWindow.get("900").dispatch("click");
+  await settled();
+  assert.equal(app.api.appState.history.windowSeconds, 900);
+  assert.equal(lastHistoryBucketParam(), "300");
+
+  // Switch to Energy (Wh) while on 15m -> hides 15m, promotes live window to 1h (3600s),
+  // locks #history-bucket to "60", and refetches with bucket=60.
+  metricEnergyBtn.dispatch("click");
+  await settled();
+  assert.equal(app.api.appState.history.metric, "energy");
+  assert.equal(presetByWindow.get("900").hidden, true);
+  assert.equal(app.api.appState.history.windowSeconds, 3600);
+  assert.equal(bucketSelect.disabled, true);
+  assert.equal(bucketSelect.value, "60");
+  assert.equal(lastHistoryBucketParam(), "60");
+
+  // Every Energy preset sends its exact fixed summation interval.
+  const expectedByPreset = [
+    ["3600", "60"],
+    ["21600", "60"],
+    ["86400", "3600"],
+    ["604800", "3600"],
+    ["2592000", "86400"],
+    ["7776000", "86400"],
+    ["31536000", "month"],
+  ];
+  for (const [windowSeconds, expectedBucket] of expectedByPreset) {
+    presetByWindow.get(windowSeconds).dispatch("click");
+    await settled();
+    assert.equal(bucketSelect.disabled, true, `bucket select locked on ${windowSeconds}`);
+    assert.equal(bucketSelect.value, expectedBucket, `bucket select value on ${windowSeconds}`);
+    assert.equal(lastHistoryBucketParam(), expectedBucket, `history bucket query on ${windowSeconds}`);
+  }
+
+  // Monthly chart model formats UTC YYYY-MM X-axis ticks, summary "1M", and detail UTC month label.
+  const monthModel = computeChartModel(MONTHLY_HISTORY, {
+    metric: "energy",
+    scale: "linear",
+    hiddenDevices: new Set(),
+    thresholdWatts: 4200,
+  });
+  assert.equal(monthModel.bucketUnit, "month");
+  assert.deepEqual(
+    Array.from(monthModel.xTicks, (t) => t.label),
+    ["2025-01", "2025-02", "2025-03"],
+  );
+  assert.match(app.document.getElementById("history-summary").textContent, /3 buckets \(1M\)/);
+  app.api.appState.history.selectedBucketIndex = 1;
+  app.api.renderHistoryChart();
+  assert.match(app.document.getElementById("history-detail").textContent, /^2025-02 \(UTC\) · Total 1\.20 kWh/);
+
+  // Switch back to Power (W): unhides 15m, re-enables #history-bucket with saved "300", and refetches.
+  metricPowerBtn.dispatch("click");
+  await settled();
+  assert.equal(app.api.appState.history.metric, "power");
+  assert.equal(presetByWindow.get("900").hidden, false);
+  assert.equal(bucketSelect.disabled, false);
+  assert.equal(bucketSelect.value, "300");
+  assert.equal(lastHistoryBucketParam(), "300");
 });
