@@ -139,17 +139,19 @@ fn resolve_home_dir() -> Option<PathBuf> {
 }
 
 /// @brief Acquire the full metric sweep of one device over the shared per-endpoint Modbus bus.
-/// @details Reads every metric in `METRICS` order through `ModbusBus::read_metric`,
-///          observing `stop` between transactions so an alerting coil write on the
-///          same gateway can interleave between individual frames without waiting
-///          for a whole sweep (REQ-089, DES-126). Complexity: O(metrics) per device.
+/// @details Reads every metric in `METRICS` order through `ModbusBus::read_metric_with_stop`,
+///          observing `stop` between transactions and across any bounded single retry so an
+///          alerting coil write on the same gateway can interleave between individual frames
+///          (REQ-089, DES-126) and a single transient FC04 failure recovers without discarding
+///          metrics already acquired in the current sweep (REQ-089, DES-114). Complexity:
+///          O(metrics) per device.
 /// @param device Endpoint and unit to read.
 /// @param bus Shared Modbus RTU bus owning the single TCP session per endpoint.
 /// @param stop Cooperative stop token of the runner.
 /// @param logger Logger receiving `DebugSection::Modbus` traces.
 /// @return Raw values in `METRICS` order; NaN marks an unavailable quantity.
-/// @exception io::Error `Interrupted` on a requested stop, or the first transaction failure.
-/// @satisfies DES-126 REQ-089 REQ-091
+/// @exception io::Error `Interrupted` on a requested stop, or the first unrecovered failure.
+/// @satisfies DES-114 DES-126 REQ-089 REQ-091
 fn acquire(
     device: Device,
     bus: &ModbusBus,
@@ -162,7 +164,7 @@ fn acquire(
         if stop.is_stopped() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        if let Some(raw) = bus.read_metric(endpoint, unit, metric.0, logger)? {
+        if let Some(raw) = bus.read_metric_with_stop(endpoint, unit, metric.0, stop, logger)? {
             *value = raw;
         }
     }

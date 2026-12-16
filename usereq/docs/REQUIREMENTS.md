@@ -416,7 +416,7 @@ Options:
 
 - **REQ-087**: MUST accept a configurable list of meters formatted as `IP:port/unit` or `IP:port/unit=Label` with unit 1–247 and optional trimmed printable labels up to 64 characters without commas or control characters.
 - **REQ-088**: MUST poll configured meters at a configurable interval defaulting to five seconds.
-- **REQ-089**: MUST serialize all Modbus RTU transactions across meter polling and physical alarm control on a single persistent TCP stream per endpoint and reconnect after transport or framing failure.
+- **REQ-089**: MUST serialize meter and alarm Modbus RTU transactions on one persistent TCP stream per endpoint, disconnecting and reconnecting on transport or framing failure, retrying failed FC04 reads once after a stop-aware settle pause.
 - **REQ-090**: MUST decode finite big-endian binary32 register pairs only after validating unit, function, length and CRC16.
 - **REQ-091**: MUST collect voltage, current, active/apparent/reactive power, power factor, phase angle, frequency, and imported/exported/total active and reactive energies where supported.
 - **REQ-092**: MUST retain readings for `capture:retention-months` (`1..65535`, default `12` UTC months), automatically purging expired samples in memory and on disk by atomically rewriting partial shards and deleting emptied or expired `.v1` files.
@@ -536,7 +536,7 @@ Options:
 - **TST-056**: MUST verify REQ-087, REQ-088, REQ-098, REQ-103, REQ-106, and REQ-111 in isolation: meter/device list parsing, directory path validation, and schema defaults across `capture`, `alerting`, and `logging`.
 - **TST-057**: MUST verify REQ-090 by driving the metric reader over a loopback stream with valid, fragmented, exception, corrupted, foreign-unit, non-finite, and silent replies.
 - **TST-058**: MUST verify REQ-092, REQ-093, and REQ-094 with temp dirs: shard round trip, calendar-month cutoff, partial expiry, empty expired `.v1` deletion, and automatic startup and reload disk purge.
-- **TST-059**: MUST verify REQ-089, REQ-091, REQ-095, REQ-097, and REQ-098 through the running service against a scripted two-unit gateway sharing one TCP session, including default `~/.cache/eastronsdmmonitor` storage and restore after restart.
+- **TST-059**: MUST verify REQ-089, REQ-091, REQ-095, REQ-097, and REQ-098 against a scripted two-unit shared-TCP gateway: mid-sweep FC04 retry recovery, persistent failure, stop cancellation, default `~/.cache/eastronsdmmonitor` storage, and restart restore.
 - **TST-060**: MUST verify REQ-096, REQ-097, REQ-077, and REQ-110 by executing the embedded status application under Node with a stub DOM against cached REST documents: units, placeholders, totals, alerting states (including hysteresis), and no acquisition request.
 - **TST-061**: MUST verify REQ-099 to REQ-102 in isolation by driving the alerting state machine across `normal`, `arming`, `armed`, and `disarming` transitions, transient spikes, unavailable readings, and zero hysteresis.
 - **TST-062**: MUST verify REQ-103 to REQ-105 with a mocked Pushover transport: armed and disarmed payloads, priority `2` emergency parameters, skipped send when user or token is empty, and non-fatal delivery error handling.

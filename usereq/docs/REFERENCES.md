@@ -2234,7 +2234,7 @@ Complexity: O(process lifetime).
 
 ---
 
-# bus.rs | Rust | 248L | 16 symbols | 8 imports | 73 comments
+# bus.rs | Rust | 379L | 22 symbols | 9 imports | 117 comments
 > Path: `src/eastronsdmmonitor/service/bus.rs`
 
 ## Imports
@@ -2246,25 +2246,40 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use super::meter::{self, COIL_OFF, COIL_ON};
+use super::supervisor::StopToken;
 use super::syslog::{DebugSection, SyslogLogger};
 ```
 
 ## Definitions
 
-- const `pub const CONNECT_TIMEOUT: Duration = Duration::from_millis(650);` (L26)
+- const `pub const CONNECT_TIMEOUT: Duration = Duration::from_millis(650);` (L30)
 - @brief Connection timeout for establishing one TCP-to-RS485 gateway session.
-- const `pub const WRITE_TIMEOUT: Duration = Duration::from_millis(150);` (L29)
+- const `pub const WRITE_TIMEOUT: Duration = Duration::from_millis(150);` (L33)
 - @brief Write timeout for transmitting one Modbus RTU request frame.
-- const `pub const TURNAROUND_DELAY: Duration = Duration::from_millis(20);` (L32)
+- const `pub const TURNAROUND_DELAY: Duration = Duration::from_millis(20);` (L36)
 - @brief Minimum half-duplex RS-485 turn-around silence between consecutive frames on one bus.
-### struct `struct EndpointSession` `priv` `#[derive(Debug, Default)]` (L36-41)
+- const `pub const FC04_MAX_ATTEMPTS: usize = 2;` (L39)
+- @brief Total attempts (one initial plus one bounded retry) for a meter `0x04` read (REQ-089).
+- const `pub const RETRY_SETTLE_DELAY: Duration = Duration::from_millis(50);` (L42)
+- @brief RS-485 bus settle silence observed between dropping a failed session and retrying `0x04`.
+- const `const RETRY_SETTLE_SLICE: Duration = Duration::from_millis(10);` `priv` (L45)
+- @brief Polling slice used while waiting `RETRY_SETTLE_DELAY` so stops cancel promptly (DES-114).
+### fn `fn wait_retry_settle(stop: &StopToken) -> bool` `priv` (L53-63)
+- @brief Wait for `RETRY_SETTLE_DELAY` while observing `stop` so shutdown stays responsive.
+- @details Sleeps in short `RETRY_SETTLE_SLICE` increments until the settle deadline elapses
+or `stop` becomes active. Complexity: O(RETRY_SETTLE_DELAY / RETRY_SETTLE_SLICE).
+- @param stop Cooperative stop token checked before and during the settle pause.
+- @return `true` when the full settle pause elapsed; `false` when cancelled by `stop`.
+- @satisfies DES-114 REQ-089
+
+### struct `struct EndpointSession` `priv` `#[derive(Debug, Default)]` (L67-72)
 - @brief Active persistent TCP stream, or `None` when disconnected.
 - @brief Monotonic timestamp of the end of the previous transaction on this bus.
 
-### impl `impl EndpointSession` `priv` (L43-88)
+### impl `impl EndpointSession` `priv` (L74-121)
 - @brief Ensure an open TCP stream to `endpoint` exists, connecting lazily when absent.
 - @details Applies `CONNECT_TIMEOUT`, `WRITE_TIMEOUT`, and `TCP_NODELAY`.
-- fn `fn ensure_connected(&mut self, endpoint: SocketAddr, logger: &SyslogLogger,) -> io::Result<&mut TcpStream>` `priv` (L51-69)
+- fn `fn ensure_connected(&mut self, endpoint: SocketAddr, logger: &SyslogLogger,) -> io::Result<&mut TcpStream>` `priv` (L82-100)
   - @brief Ensure an open TCP stream to `endpoint` exists, connecting lazily when absent.
   - @details Applies `CONNECT_TIMEOUT`, `WRITE_TIMEOUT`, and `TCP_NODELAY`.
 Complexity: O(1) when already connected.
@@ -2272,29 +2287,29 @@ Complexity: O(1) when already connected.
   - @param logger Logger receiving `DebugSection::Modbus` connection traces.
   - @return Mutable reference to the live TCP stream.
   - @exception io::Error When connection or socket configuration fails.
-- fn `fn wait_turnaround(&self)` `priv` (L74-81)
-- fn `fn disconnect(&mut self)` `priv` (L84-87)
-  - @brief Drop the active TCP stream after a framing or transport error.
+- fn `fn wait_turnaround(&self)` `priv` (L105-112)
+- fn `fn disconnect(&mut self)` `priv` (L117-120)
 
-### struct `pub struct ModbusBus` `#[derive(Debug, Default)]` (L94-97)
+### struct `pub struct ModbusBus` `#[derive(Debug, Default)]` (L127-130)
 - @brief Map from gateway socket address to its serialized session lock.
 
-### impl `impl ModbusBus` `priv` (L99-248)
+### impl `impl ModbusBus` `priv` (L132-379)
 - @brief Build an empty Modbus bus pool.
 - @return Pool with no open sessions.
-- fn `pub fn new() -> Self` (L103-105)
-- fn `fn endpoint_session(&self, endpoint: SocketAddr) -> io::Result<Arc<Mutex<EndpointSession>>>` `priv` (L112-121)
+- fn `pub fn new() -> Self` (L136-138)
+- fn `fn endpoint_session(&self, endpoint: SocketAddr) -> io::Result<Arc<Mutex<EndpointSession>>>` `priv` (L145-154)
   - @brief Look up or create the per-endpoint session lock without holding the outer lock across I/O.
   - @details Complexity: O(log endpoints).
   - @param endpoint Gateway socket address.
   - @return Shared session mutex for `endpoint`.
   - @exception io::Error When the outer pool mutex is poisoned.
-- fn `pub fn read_metric(&self, endpoint: SocketAddr, unit: u8, register: u16, logger: &SyslogLogger,) -> io::Result<Option<f32>>` (L135-173)
-  - @brief Execute one Modbus RTU input-register read (`0x04`) on the shared endpoint session.
-  - @details Serializes with any concurrent meter or alarm transaction targeting the
-same `endpoint`, connects lazily, enforces `TURNAROUND_DELAY`, and
-disconnects the session on any transport or framing error (REQ-089).
-Complexity: O(log endpoints) plus one RTU transaction.
+- fn `fn read_metric_once(&self, endpoint: SocketAddr, unit: u8, register: u16, logger: &SyslogLogger,) -> io::Result<Option<f32>>` `priv` (L169-209)
+  - @brief Execute a single Modbus RTU input-register read (`0x04`) attempt on the shared endpoint session.
+  - @details Acquires the per-endpoint mutex, enforces `TURNAROUND_DELAY`, connects lazily,
+runs `meter::read_metric`, and disconnects the session on any transport or
+framing failure while keeping the session open on `Ok(Some(_))` and `Ok(None)`
+(valid exception `0x84` or non-finite value, REQ-090). Complexity: O(log endpoints)
+plus one RTU transaction.
   - @param endpoint Gateway TCP socket address.
   - @param unit Modbus slave unit address (1..=247).
   - @param register Input-register address of the quantity.
@@ -2302,7 +2317,38 @@ Complexity: O(log endpoints) plus one RTU transaction.
   - @return `Ok(Some(value))` on finite reading, `Ok(None)` on exception/NaN, or `Err`.
   - @exception io::Error On connect, timeout, framing, CRC, or lock error.
   - @satisfies DES-126 REQ-089 REQ-090 REQ-112
-- fn `pub fn write_single_coil(&self, endpoint: SocketAddr, unit: u8, coil: u16, active: bool, logger: &SyslogLogger,) -> io::Result<()>` (L188-228)
+- fn `pub fn read_metric_with_stop(&self, endpoint: SocketAddr, unit: u8, register: u16, stop: &StopToken, logger: &SyslogLogger,) -> io::Result<Option<f32>>` (L228-282)
+  - @brief Execute one Modbus RTU input-register read (`0x04`) with bounded stop-aware retry.
+  - @details Serializes with any concurrent meter or alarm transaction targeting `endpoint`
+(DES-126). On a transport or framing failure, disconnects the broken session,
+checks `stop`, waits `RETRY_SETTLE_DELAY` in stop-responsive slices (DES-114),
+reconnects lazily, and retries once (`FC04_MAX_ATTEMPTS = 2`, REQ-089). Valid
+Modbus exception replies (`0x84`) and non-finite payloads return `Ok(None)`
+immediately without disconnecting or retrying (REQ-090). Retry events are logged
+under `DebugSection::Modbus` (REQ-112). Complexity: O(log endpoints) plus at
+most `FC04_MAX_ATTEMPTS` RTU transactions.
+  - @param endpoint Gateway TCP socket address.
+  - @param unit Modbus slave unit address (1..=247).
+  - @param register Input-register address of the quantity.
+  - @param stop Cooperative stop token cancelling pending retries promptly (DES-114).
+  - @param logger Logger receiving `DebugSection::Modbus` diagnostic traces.
+  - @return `Ok(Some(value))` on finite reading, `Ok(None)` on exception/NaN, or `Err`.
+  - @exception io::Error `Interrupted` when cancelled by `stop`, or the final attempt's error.
+  - @satisfies DES-114 DES-126 REQ-089 REQ-090 REQ-112
+- fn `pub fn read_metric(&self, endpoint: SocketAddr, unit: u8, register: u16, logger: &SyslogLogger,) -> io::Result<Option<f32>>` (L296-304)
+  - @brief Execute one Modbus RTU input-register read (`0x04`) on the shared endpoint session.
+  - @details Delegates to `ModbusBus::read_metric_with_stop` with a non-stopped token so
+direct callers inherit bounded single-retry recovery (REQ-089) while preserving
+single-stream serialization (DES-126) and `Ok(None)` exception handling (REQ-090).
+Complexity: O(log endpoints) plus at most `FC04_MAX_ATTEMPTS` RTU transactions.
+  - @param endpoint Gateway TCP socket address.
+  - @param unit Modbus slave unit address (1..=247).
+  - @param register Input-register address of the quantity.
+  - @param logger Logger receiving `DebugSection::Modbus` diagnostic traces.
+  - @return `Ok(Some(value))` on finite reading, `Ok(None)` on exception/NaN, or `Err`.
+  - @exception io::Error On connect, timeout, framing, CRC, or lock error across all attempts.
+  - @satisfies DES-126 REQ-089 REQ-090 REQ-112
+- fn `pub fn write_single_coil(&self, endpoint: SocketAddr, unit: u8, coil: u16, active: bool, logger: &SyslogLogger,) -> io::Result<()>` (L319-359)
   - @brief Execute one Modbus RTU single-coil write (`0x05`) on the shared endpoint session.
   - @details Shares the exact TCP stream used by meter polling when `endpoint` matches
 a meter gateway (REQ-089, REQ-107, REQ-108). Disconnects the session on any
@@ -2316,37 +2362,43 @@ Complexity: O(log endpoints) plus one RTU transaction.
   - @return `Ok(())` when the alarm device confirmed the coil write.
   - @exception io::Error On connect, timeout, framing, echo, CRC, or lock error.
   - @satisfies DES-126 REQ-089 REQ-107 REQ-108 REQ-112
-- fn `pub fn retain_endpoints(&self, active_endpoints: &[SocketAddr])` (L234-238)
+- fn `pub fn retain_endpoints(&self, active_endpoints: &[SocketAddr])` (L365-369)
   - @brief Retain only endpoints currently referenced by capture or alerting configuration.
   - @details Closes sessions of removed gateways without disturbing endpoints still
 shared with another active subsystem. Complexity: O(endpoints).
   - @param active_endpoints Slice of endpoints that must stay open.
-- fn `pub fn close_all(&self)` (L243-247)
+- fn `pub fn close_all(&self)` (L374-378)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`CONNECT_TIMEOUT`|const|pub|26||
-|`WRITE_TIMEOUT`|const|pub|29||
-|`TURNAROUND_DELAY`|const|pub|32||
-|`EndpointSession`|struct|priv|36-41|struct EndpointSession|
-|`EndpointSession`|impl|priv|43-88|impl EndpointSession|
-|`EndpointSession.ensure_connected`|fn|priv|51-69|fn ensure_connected(&mut self, endpoint: SocketAddr, logg...|
-|`EndpointSession.wait_turnaround`|fn|priv|74-81|fn wait_turnaround(&self)|
-|`EndpointSession.disconnect`|fn|priv|84-87|fn disconnect(&mut self)|
-|`ModbusBus`|struct|pub|94-97|pub struct ModbusBus|
-|`ModbusBus`|impl|priv|99-248|impl ModbusBus|
-|`ModbusBus.new`|fn|pub|103-105|pub fn new() -> Self|
-|`ModbusBus.endpoint_session`|fn|priv|112-121|fn endpoint_session(&self, endpoint: SocketAddr) -> io::R...|
-|`ModbusBus.read_metric`|fn|pub|135-173|pub fn read_metric(&self, endpoint: SocketAddr, unit: u8,...|
-|`ModbusBus.write_single_coil`|fn|pub|188-228|pub fn write_single_coil(&self, endpoint: SocketAddr, uni...|
-|`ModbusBus.retain_endpoints`|fn|pub|234-238|pub fn retain_endpoints(&self, active_endpoints: &[Socket...|
-|`ModbusBus.close_all`|fn|pub|243-247|pub fn close_all(&self)|
+|`CONNECT_TIMEOUT`|const|pub|30||
+|`WRITE_TIMEOUT`|const|pub|33||
+|`TURNAROUND_DELAY`|const|pub|36||
+|`FC04_MAX_ATTEMPTS`|const|pub|39||
+|`RETRY_SETTLE_DELAY`|const|pub|42||
+|`RETRY_SETTLE_SLICE`|const|priv|45||
+|`wait_retry_settle`|fn|priv|53-63|fn wait_retry_settle(stop: &StopToken) -> bool|
+|`EndpointSession`|struct|priv|67-72|struct EndpointSession|
+|`EndpointSession`|impl|priv|74-121|impl EndpointSession|
+|`EndpointSession.ensure_connected`|fn|priv|82-100|fn ensure_connected(&mut self, endpoint: SocketAddr, logg...|
+|`EndpointSession.wait_turnaround`|fn|priv|105-112|fn wait_turnaround(&self)|
+|`EndpointSession.disconnect`|fn|priv|117-120|fn disconnect(&mut self)|
+|`ModbusBus`|struct|pub|127-130|pub struct ModbusBus|
+|`ModbusBus`|impl|priv|132-379|impl ModbusBus|
+|`ModbusBus.new`|fn|pub|136-138|pub fn new() -> Self|
+|`ModbusBus.endpoint_session`|fn|priv|145-154|fn endpoint_session(&self, endpoint: SocketAddr) -> io::R...|
+|`ModbusBus.read_metric_once`|fn|priv|169-209|fn read_metric_once(&self, endpoint: SocketAddr, unit: u8...|
+|`ModbusBus.read_metric_with_stop`|fn|pub|228-282|pub fn read_metric_with_stop(&self, endpoint: SocketAddr,...|
+|`ModbusBus.read_metric`|fn|pub|296-304|pub fn read_metric(&self, endpoint: SocketAddr, unit: u8,...|
+|`ModbusBus.write_single_coil`|fn|pub|319-359|pub fn write_single_coil(&self, endpoint: SocketAddr, uni...|
+|`ModbusBus.retain_endpoints`|fn|pub|365-369|pub fn retain_endpoints(&self, active_endpoints: &[Socket...|
+|`ModbusBus.close_all`|fn|pub|374-378|pub fn close_all(&self)|
 
 
 ---
 
-# capture.rs | Rust | 505L | 18 symbols | 14 imports | 116 comments
+# capture.rs | Rust | 507L | 18 symbols | 14 imports | 118 comments
 > Path: `src/eastronsdmmonitor/service/capture.rs`
 
 ## Imports
@@ -2410,21 +2462,23 @@ yields `ServiceError::Failure`. Complexity: O(number of devices).
 - @details Matches `lifecycle.rs`, `pid_file.rs`, and `core.rs`. Complexity: O(1).
 - @return Resolved home directory path, or `None` when unavailable.
 
-### fn `fn acquire(device: Device, bus: &ModbusBus, stop: &StopToken, logger: &SyslogLogger,) -> io::Result<Values>` `priv` (L153-170)
+### fn `fn acquire(device: Device, bus: &ModbusBus, stop: &StopToken, logger: &SyslogLogger,) -> io::Result<Values>` `priv` (L155-172)
 - @brief Acquire the full metric sweep of one device over the shared per-endpoint Modbus bus.
-- @details Reads every metric in `METRICS` order through `ModbusBus::read_metric`,
-observing `stop` between transactions so an alerting coil write on the
-same gateway can interleave between individual frames without waiting
-for a whole sweep (REQ-089, DES-126). Complexity: O(metrics) per device.
+- @details Reads every metric in `METRICS` order through `ModbusBus::read_metric_with_stop`,
+observing `stop` between transactions and across any bounded single retry so an
+alerting coil write on the same gateway can interleave between individual frames
+(REQ-089, DES-126) and a single transient FC04 failure recovers without discarding
+metrics already acquired in the current sweep (REQ-089, DES-114). Complexity:
+O(metrics) per device.
 - @param device Endpoint and unit to read.
 - @param bus Shared Modbus RTU bus owning the single TCP session per endpoint.
 - @param stop Cooperative stop token of the runner.
 - @param logger Logger receiving `DebugSection::Modbus` traces.
 - @return Raw values in `METRICS` order; NaN marks an unavailable quantity.
-- @exception io::Error `Interrupted` on a requested stop, or the first transaction failure.
-- @satisfies DES-126 REQ-089 REQ-091
+- @exception io::Error `Interrupted` on a requested stop, or the first unrecovered failure.
+- @satisfies DES-114 DES-126 REQ-089 REQ-091
 
-### fn `fn publish(context: &ServiceContext, meters: &[ConfiguredMeter], history: &History, errors: &BTreeMap<Device, String>,)` `priv` (L187-231)
+### fn `fn publish(context: &ServiceContext, meters: &[ConfiguredMeter], history: &History, errors: &BTreeMap<Device, String>,)` `priv` (L189-233)
 - @brief Publish the REST projection of the retained readings and combined active power on the shared board.
 - @details One row per configured device in configuration order: `id` (`endpoint/unit`),
 `label` (optional configured string or JSON `null`),
@@ -2441,7 +2495,7 @@ active power without re-parsing JSON (REQ-099). Complexity: O(devices x metrics)
 - @param errors Last acquisition error per device.
 - @satisfies REQ-087 REQ-095 REQ-097 REQ-099
 
-### fn `fn checkpoint_shared(shared: &RwLock<History>, dir: &Path, stop: &StopToken,) -> io::Result<()>` `priv` (L243-265)
+### fn `fn checkpoint_shared(shared: &RwLock<History>, dir: &Path, stop: &StopToken,) -> io::Result<()>` `priv` (L245-267)
 - @brief Checkpoint dirty shards from the shared `RwLock<History>` without holding any lock across disk I/O (DES-133).
 - @details Takes a brief read lock to clone dirty shards, writes/fsyncs them lock-free,
 then takes a brief write lock to mark committed snapshots clean.
@@ -2453,7 +2507,7 @@ Complexity: O(records of dirty shards).
 - @exception io::Error `Interrupted` on cooperative stop, or I/O error.
 - @satisfies DES-114 DES-133 REQ-092 REQ-093
 
-### fn `fn purge_expired_on_disk(context: &ServiceContext, data_dir: &Path, months: u16, phase: &str,) -> bool` `priv` (L277-317)
+### fn `fn purge_expired_on_disk(context: &ServiceContext, data_dir: &Path, months: u16, phase: &str,) -> bool` `priv` (L279-319)
 - @brief Run `History::expire` and immediately checkpoint on disk when retention removed or dirtied shards (REQ-092).
 - @details Logs purged sample/shard counts under `DebugSection::History` and flushes
 dirty/emptied shards via `checkpoint_shared` without waiting for `capture:save-seconds`.
@@ -2465,16 +2519,16 @@ Complexity: O(shards + records of dirtied shards).
 - @return `true` when interrupted by `context.stop`, `false` otherwise.
 - @satisfies REQ-092 REQ-093
 
-### fn `fn publish_shared(context: &ServiceContext, meters: &[ConfiguredMeter], errors: &BTreeMap<Device, String>,)` `priv` (L323-331)
+### fn `fn publish_shared(context: &ServiceContext, meters: &[ConfiguredMeter], errors: &BTreeMap<Device, String>,)` `priv` (L325-333)
 - @brief Publish the REST projection from the shared `RwLock<History>` under a brief read lock (DES-133).
 - @param context Execution context holding the board.
 - @param meters Configured meters in order (with optional labels).
 - @param errors Last acquisition error per device.
 
-### impl `impl Service for Capture` `priv` (L333-505)
+### impl `impl Service for Capture` `priv` (L335-507)
 - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
 - @details Sequence: resolve `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`,
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L348-504)
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L350-506)
   - @brief Restore, expire, poll, publish, and checkpoint until the stop token is set.
   - @details Sequence: resolve `capture:data-dir` (default `$HOME/.cache/eastronsdmmonitor`,
 REQ-098), load committed shards into the shared `ServiceBoard::history`
@@ -2504,13 +2558,13 @@ malformed history directory, an invalid configuration, or a failed final commit.
 |`Settings.load`|fn|priv|83-116|fn load(context: &ServiceContext, home: &Path) -> Result<...|
 |`Settings.active_endpoints`|fn|priv|120-128|fn active_endpoints(&self) -> Vec<SocketAddr>|
 |`resolve_home_dir`|fn|priv|134-139|fn resolve_home_dir() -> Option<PathBuf>|
-|`acquire`|fn|priv|153-170|fn acquire(device: Device, bus: &ModbusBus, stop: &StopTo...|
-|`publish`|fn|priv|187-231|fn publish(context: &ServiceContext, meters: &[Configured...|
-|`checkpoint_shared`|fn|priv|243-265|fn checkpoint_shared(shared: &RwLock<History>, dir: &Path...|
-|`purge_expired_on_disk`|fn|priv|277-317|fn purge_expired_on_disk(context: &ServiceContext, data_d...|
-|`publish_shared`|fn|priv|323-331|fn publish_shared(context: &ServiceContext, meters: &[Con...|
-|`Capture`|impl|priv|333-505|impl Service for Capture|
-|`Capture.run`|fn|priv|348-504|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`acquire`|fn|priv|155-172|fn acquire(device: Device, bus: &ModbusBus, stop: &StopTo...|
+|`publish`|fn|priv|189-233|fn publish(context: &ServiceContext, meters: &[Configured...|
+|`checkpoint_shared`|fn|priv|245-267|fn checkpoint_shared(shared: &RwLock<History>, dir: &Path...|
+|`purge_expired_on_disk`|fn|priv|279-319|fn purge_expired_on_disk(context: &ServiceContext, data_d...|
+|`publish_shared`|fn|priv|325-333|fn publish_shared(context: &ServiceContext, meters: &[Con...|
+|`Capture`|impl|priv|335-507|impl Service for Capture|
+|`Capture.run`|fn|priv|350-506|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
 
 
 ---
@@ -5498,16 +5552,16 @@ skeleton module stays a valid, testable library unit.
 | **DES-102** | `src/eastronsdmmonitor/config_render.rs:TABLE_GLYPHS (L57)`, `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
 | **DES-111** | `src/eastronsdmmonitor/mod.rs:colors (L21)` |
 | **DES-113** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/auto_update.rs:AutoUpdate (L1076)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
-| **DES-114** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
+| **DES-114** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)`, `src/eastronsdmmonitor/service/bus.rs:wait_retry_settle (L53)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
 | **DES-117** | `src/eastronsdmmonitor/service/syslog.rs:open (L159)` |
 | **DES-119** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
-| **DES-126** | `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L153)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
+| **DES-126** | `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)` |
 | **DES-127** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
 | **DES-128** | `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
 | **DES-129** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_head (L460)` |
 | **DES-131** | `src/eastronsdmmonitor/service/web_push.rs:send (L204)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L606)`, `src/eastronsdmmonitor/service/web_push.rs:generate_vapid_keypair (L824)`, `src/eastronsdmmonitor/service/web_push.rs:sign_vapid_jwt (L850)`, `src/eastronsdmmonitor/service/web_push.rs:encrypt_aes128gcm (L890)` |
 | **DES-132** | `src/eastronsdmmonitor/service/web_push.rs:subscribe (L402)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L445)`, `src/eastronsdmmonitor/service/web_push.rs:save_store (L1242)` |
-| **DES-133** | `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:mark_snapshots_clean (L414)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
+| **DES-133** | `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs:mark_snapshots_clean (L414)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
 | **DES-135** | `src/eastronsdmmonitor/service/auto_update.rs:AutoUpdate (L1076)` |
 | **DES-136** | `src/eastronsdmmonitor/service/auto_update.rs:extract_bundle_binaries (L507)` |
 | **PRJ-003** | `src/eastronsdmmonitor/core.rs:run (L324)` |
@@ -5572,19 +5626,19 @@ skeleton module stays a valid, testable library unit.
 | **REQ-069** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2910)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
 | **REQ-070** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L509)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L561)` |
 | **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2910)`, `src/eastronsdmmonitor/service/web/app.js:poll (L2952)` |
-| **REQ-087** | `src/eastronsdmmonitor/config.rs:parse_meters (L401)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
-| **REQ-088** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
-| **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L153)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
-| **REQ-090** | `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)` |
-| **REQ-091** | `src/eastronsdmmonitor/service/capture.rs:acquire (L153)` |
-| **REQ-092** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L277)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:ExpireStats (L92)`, `src/eastronsdmmonitor/service/history.rs:expire (L305)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
-| **REQ-093** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L277)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
-| **REQ-094** | `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
-| **REQ-095** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
+| **REQ-087** | `src/eastronsdmmonitor/config.rs:parse_meters (L401)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:publish (L189)` |
+| **REQ-088** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)` |
+| **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/bus.rs:wait_retry_settle (L53)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-090** | `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)` |
+| **REQ-091** | `src/eastronsdmmonitor/service/capture.rs:acquire (L155)` |
+| **REQ-092** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L279)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs:ExpireStats (L92)`, `src/eastronsdmmonitor/service/history.rs:expire (L305)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
+| **REQ-093** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L279)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
+| **REQ-094** | `src/eastronsdmmonitor/service/capture.rs:run (L350)` |
+| **REQ-095** | `src/eastronsdmmonitor/service/capture.rs:publish (L189)` |
 | **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1288)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2531)` |
-| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2531)` |
-| **REQ-098** | `src/eastronsdmmonitor/config.rs:validate_data_dir (L434)`, `src/eastronsdmmonitor/config.rs:resolve_data_dir (L448)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
-| **REQ-099** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
+| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs:publish (L189)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2531)` |
+| **REQ-098** | `src/eastronsdmmonitor/config.rs:validate_data_dir (L434)`, `src/eastronsdmmonitor/config.rs:resolve_data_dir (L448)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)` |
+| **REQ-099** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/capture.rs:publish (L189)` |
 | **REQ-100** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
 | **REQ-101** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
 | **REQ-102** | `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
@@ -5592,12 +5646,12 @@ skeleton module stays a valid, testable library unit.
 | **REQ-104** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/pushover.rs:send (L143)` |
 | **REQ-105** | `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/pushover.rs:send (L143)` |
 | **REQ-106** | `src/eastronsdmmonitor/config.rs:parse_device (L413)`, `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
-| **REQ-107** | `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
-| **REQ-108** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-107** | `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-108** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
 | **REQ-109** | `src/eastronsdmmonitor/config.rs:redact_sensitive_config (L508)`, `src/eastronsdmmonitor/service/alerting.rs:publish (L570)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
 | **REQ-110** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L713)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2170)`, `src/eastronsdmmonitor/service/web/app.js:renderAlerting (L2723)` |
 | **REQ-111** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L477)`, `src/eastronsdmmonitor/config.rs:LOGGING (L637)` |
-| **REQ-112** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L477)`, `src/eastronsdmmonitor/config.rs:LOGGING (L637)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
+| **REQ-112** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L477)`, `src/eastronsdmmonitor/config.rs:LOGGING (L637)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
 | **REQ-113** | `src/eastronsdmmonitor/service/syslog.rs:open (L159)` |
 | **REQ-114** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L509)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L561)` |
 | **REQ-115** | `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1308)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L2079)` |

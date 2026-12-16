@@ -8,9 +8,12 @@
 //!          while devices sharing one TCP-to-RS485 converter strictly interleave
 //!          complete frames with a half-duplex turn-around gap (`TURNAROUND_DELAY`).
 //!          Any transport or framing error discards the broken session so the next
-//!          transaction reconnects cleanly. Complexity: O(log endpoints) lock lookup
-//!          plus O(1) per Modbus transaction.
-//! @satisfies DES-126 REQ-089 REQ-107 REQ-108 REQ-112
+//!          transaction reconnects cleanly; meter `0x04` reads perform one bounded,
+//!          stop-aware retry after a brief RS-485 settle pause (`RETRY_SETTLE_DELAY`)
+//!          so a single transient glitch does not abort an entire sweep (REQ-089,
+//!          DES-114). Complexity: O(log endpoints) lock lookup plus O(1) per Modbus
+//!          transaction.
+//! @satisfies DES-114 DES-126 REQ-089 REQ-107 REQ-108 REQ-112
 
 use std::collections::BTreeMap;
 use std::io;
@@ -20,6 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::meter::{self, COIL_OFF, COIL_ON};
+use super::supervisor::StopToken;
 use super::syslog::{DebugSection, SyslogLogger};
 
 /// @brief Connection timeout for establishing one TCP-to-RS485 gateway session.
@@ -30,6 +34,33 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_millis(150);
 
 /// @brief Minimum half-duplex RS-485 turn-around silence between consecutive frames on one bus.
 pub const TURNAROUND_DELAY: Duration = Duration::from_millis(20);
+
+/// @brief Total attempts (one initial plus one bounded retry) for a meter `0x04` read (REQ-089).
+pub const FC04_MAX_ATTEMPTS: usize = 2;
+
+/// @brief RS-485 bus settle silence observed between dropping a failed session and retrying `0x04`.
+pub const RETRY_SETTLE_DELAY: Duration = Duration::from_millis(50);
+
+/// @brief Polling slice used while waiting `RETRY_SETTLE_DELAY` so stops cancel promptly (DES-114).
+const RETRY_SETTLE_SLICE: Duration = Duration::from_millis(10);
+
+/// @brief Wait for `RETRY_SETTLE_DELAY` while observing `stop` so shutdown stays responsive.
+/// @details Sleeps in short `RETRY_SETTLE_SLICE` increments until the settle deadline elapses
+///          or `stop` becomes active. Complexity: O(RETRY_SETTLE_DELAY / RETRY_SETTLE_SLICE).
+/// @param stop Cooperative stop token checked before and during the settle pause.
+/// @return `true` when the full settle pause elapsed; `false` when cancelled by `stop`.
+/// @satisfies DES-114 REQ-089
+fn wait_retry_settle(stop: &StopToken) -> bool {
+    let deadline = Instant::now() + RETRY_SETTLE_DELAY;
+    while !stop.is_stopped() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
+        }
+        thread::sleep(remaining.min(RETRY_SETTLE_SLICE));
+    }
+    false
+}
 
 /// @brief Mutable persistent TCP session of one RS-485 gateway endpoint.
 #[derive(Debug, Default)]
@@ -81,9 +112,11 @@ impl EndpointSession {
     }
 
     /// @brief Drop the active TCP stream after a framing or transport error.
+    /// @details Records `last_activity` so any immediate concurrent transaction on the same
+    ///          gateway still observes `TURNAROUND_DELAY` before transmitting.
     fn disconnect(&mut self) {
         self.stream = None;
-        self.last_activity = None;
+        self.last_activity = Some(Instant::now());
     }
 }
 
@@ -120,11 +153,12 @@ impl ModbusBus {
         ))
     }
 
-    /// @brief Execute one Modbus RTU input-register read (`0x04`) on the shared endpoint session.
-    /// @details Serializes with any concurrent meter or alarm transaction targeting the
-    ///          same `endpoint`, connects lazily, enforces `TURNAROUND_DELAY`, and
-    ///          disconnects the session on any transport or framing error (REQ-089).
-    ///          Complexity: O(log endpoints) plus one RTU transaction.
+    /// @brief Execute a single Modbus RTU input-register read (`0x04`) attempt on the shared endpoint session.
+    /// @details Acquires the per-endpoint mutex, enforces `TURNAROUND_DELAY`, connects lazily,
+    ///          runs `meter::read_metric`, and disconnects the session on any transport or
+    ///          framing failure while keeping the session open on `Ok(Some(_))` and `Ok(None)`
+    ///          (valid exception `0x84` or non-finite value, REQ-090). Complexity: O(log endpoints)
+    ///          plus one RTU transaction.
     /// @param endpoint Gateway TCP socket address.
     /// @param unit Modbus slave unit address (1..=247).
     /// @param register Input-register address of the quantity.
@@ -132,7 +166,7 @@ impl ModbusBus {
     /// @return `Ok(Some(value))` on finite reading, `Ok(None)` on exception/NaN, or `Err`.
     /// @exception io::Error On connect, timeout, framing, CRC, or lock error.
     /// @satisfies DES-126 REQ-089 REQ-090 REQ-112
-    pub fn read_metric(
+    fn read_metric_once(
         &self,
         endpoint: SocketAddr,
         unit: u8,
@@ -164,12 +198,109 @@ impl ModbusBus {
             }
             Err(error) => {
                 logger.debug(DebugSection::Modbus, || {
-                    format!("FC04 {endpoint}/{unit} reg {register:#06x} failed ({error}); dropping session")
+                    format!(
+                        "FC04 {endpoint}/{unit} reg {register:#06x} failed ({error}); dropping session"
+                    )
                 });
                 session.disconnect();
                 Err(error)
             }
         }
+    }
+
+    /// @brief Execute one Modbus RTU input-register read (`0x04`) with bounded stop-aware retry.
+    /// @details Serializes with any concurrent meter or alarm transaction targeting `endpoint`
+    ///          (DES-126). On a transport or framing failure, disconnects the broken session,
+    ///          checks `stop`, waits `RETRY_SETTLE_DELAY` in stop-responsive slices (DES-114),
+    ///          reconnects lazily, and retries once (`FC04_MAX_ATTEMPTS = 2`, REQ-089). Valid
+    ///          Modbus exception replies (`0x84`) and non-finite payloads return `Ok(None)`
+    ///          immediately without disconnecting or retrying (REQ-090). Retry events are logged
+    ///          under `DebugSection::Modbus` (REQ-112). Complexity: O(log endpoints) plus at
+    ///          most `FC04_MAX_ATTEMPTS` RTU transactions.
+    /// @param endpoint Gateway TCP socket address.
+    /// @param unit Modbus slave unit address (1..=247).
+    /// @param register Input-register address of the quantity.
+    /// @param stop Cooperative stop token cancelling pending retries promptly (DES-114).
+    /// @param logger Logger receiving `DebugSection::Modbus` diagnostic traces.
+    /// @return `Ok(Some(value))` on finite reading, `Ok(None)` on exception/NaN, or `Err`.
+    /// @exception io::Error `Interrupted` when cancelled by `stop`, or the final attempt's error.
+    /// @satisfies DES-114 DES-126 REQ-089 REQ-090 REQ-112
+    pub fn read_metric_with_stop(
+        &self,
+        endpoint: SocketAddr,
+        unit: u8,
+        register: u16,
+        stop: &StopToken,
+        logger: &SyslogLogger,
+    ) -> io::Result<Option<f32>> {
+        for attempt in 1..=FC04_MAX_ATTEMPTS {
+            if stop.is_stopped() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            match self.read_metric_once(endpoint, unit, register, logger) {
+                Ok(value) => {
+                    if attempt > 1 {
+                        logger.debug(DebugSection::Modbus, || {
+                            format!(
+                                "FC04 {endpoint}/{unit} reg {register:#06x} recovered on attempt {attempt}/{FC04_MAX_ATTEMPTS}"
+                            )
+                        });
+                    }
+                    return Ok(value);
+                }
+                Err(error) => {
+                    if attempt == FC04_MAX_ATTEMPTS {
+                        return Err(error);
+                    }
+                    if stop.is_stopped() {
+                        logger.debug(DebugSection::Modbus, || {
+                            format!(
+                                "FC04 {endpoint}/{unit} reg {register:#06x} retry cancelled by stop request"
+                            )
+                        });
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    logger.debug(DebugSection::Modbus, || {
+                        format!(
+                            "FC04 {endpoint}/{unit} reg {register:#06x} retrying once ({}/{FC04_MAX_ATTEMPTS}) after {} ms settle pause (cause: {error})",
+                            attempt + 1,
+                            RETRY_SETTLE_DELAY.as_millis()
+                        )
+                    });
+                    if !wait_retry_settle(stop) {
+                        logger.debug(DebugSection::Modbus, || {
+                            format!(
+                                "FC04 {endpoint}/{unit} reg {register:#06x} retry cancelled during settle pause"
+                            )
+                        });
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                }
+            }
+        }
+        Err(io::Error::other("modbus FC04 retry loop exhausted"))
+    }
+
+    /// @brief Execute one Modbus RTU input-register read (`0x04`) on the shared endpoint session.
+    /// @details Delegates to `ModbusBus::read_metric_with_stop` with a non-stopped token so
+    ///          direct callers inherit bounded single-retry recovery (REQ-089) while preserving
+    ///          single-stream serialization (DES-126) and `Ok(None)` exception handling (REQ-090).
+    ///          Complexity: O(log endpoints) plus at most `FC04_MAX_ATTEMPTS` RTU transactions.
+    /// @param endpoint Gateway TCP socket address.
+    /// @param unit Modbus slave unit address (1..=247).
+    /// @param register Input-register address of the quantity.
+    /// @param logger Logger receiving `DebugSection::Modbus` diagnostic traces.
+    /// @return `Ok(Some(value))` on finite reading, `Ok(None)` on exception/NaN, or `Err`.
+    /// @exception io::Error On connect, timeout, framing, CRC, or lock error across all attempts.
+    /// @satisfies DES-126 REQ-089 REQ-090 REQ-112
+    pub fn read_metric(
+        &self,
+        endpoint: SocketAddr,
+        unit: u8,
+        register: u16,
+        logger: &SyslogLogger,
+    ) -> io::Result<Option<f32>> {
+        self.read_metric_with_stop(endpoint, unit, register, &StopToken::new(), logger)
     }
 
     /// @brief Execute one Modbus RTU single-coil write (`0x05`) on the shared endpoint session.

@@ -1,5 +1,5 @@
 //! @file eastronsdmmonitor_capture.rs
-//! @brief HDT integration suite (Generator mode) covering TST-056 to TST-058 and TST-060 for the `data-capture-monitoring` slot of `eastronsdmmonitor`.
+//! @brief HDT integration suite (Generator mode) covering TST-056 to TST-060 for the `data-capture-monitoring` slot of `eastronsdmmonitor`.
 //! @details HDT static-analysis artifact (Generator mode, section 7.1):
 //!          - UUTs and levels: L0 = `service::meter::crc`, `service::history::cutoff`,
 //!            `config::parse_meters`, `config::default_config`, `service::history::History`
@@ -30,16 +30,19 @@
 //!          - Quality checklist: deterministic, isolated, explicit expected outcomes, happy +
 //!            boundary + error coverage per UUT.
 
+use eastronsdmmonitor::service::bus::{ModbusBus, FC04_MAX_ATTEMPTS, RETRY_SETTLE_DELAY};
 use eastronsdmmonitor::service::capture::Capture;
 use eastronsdmmonitor::service::history::{
     cutoff, write_dirty_snapshots, BucketRequest, Device, History, Sample, Values,
     MAX_HISTORY_BUCKETS,
 };
+use eastronsdmmonitor::service::http::{Handler, Request};
 use eastronsdmmonitor::service::meter::{crc, read_metric, METRICS, TRANSACTION_TIMEOUT};
+use eastronsdmmonitor::service::rest_api::{RestHandler, STATUS_PATH};
 use eastronsdmmonitor::service::supervisor::{
     EffectiveConfig, ServiceBoard, StopToken, Supervisor,
 };
-use eastronsdmmonitor::service::syslog::SyslogLogger;
+use eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use eastronsdmmonitor::service::system_metrics::SystemSampler;
 use eastronsdmmonitor::{config, version_check};
 use std::fs;
@@ -1002,4 +1005,544 @@ fn test_capture_runner_purges_expired_shards_on_startup_and_live_retention_reloa
     }
 
     let _ = supervisor.stop_all(Duration::from_secs(5));
+}
+
+/// @brief Build a valid Modbus RTU FC04 9-byte reply carrying big-endian binary32 `value`.
+/// @param unit Modbus slave address.
+/// @param value Metric value encoded as IEEE-754 big-endian binary32.
+/// @return Complete 9-byte RTU frame including CRC16.
+fn fc04_value_frame(unit: u8, value: f32) -> Vec<u8> {
+    let bytes = value.to_be_bytes();
+    frame(&[unit, 4, 4, bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+/// @brief Wait for the client side of a loopback socket to close (EOF) within a bounded timeout.
+/// @param peer Accepted server-side stream expected to be dropped by `ModbusBus::disconnect`.
+fn wait_peer_eof(peer: &mut TcpStream) {
+    let mut drain = [0u8; 16];
+    let n = peer.read(&mut drain).expect("wait for client disconnect");
+    assert_eq!(n, 0, "expected client to disconnect after framing/timeout failure");
+}
+
+/// @brief Query the in-process `RestHandler` for `/api/status` and parse the JSON document.
+/// @param handler Shared REST handler bound to the test `ServiceBoard`.
+/// @return Parsed `/api/status` JSON document.
+fn query_status_json(handler: &RestHandler) -> serde_json::Value {
+    let response = handler.handle(&Request {
+        method: "GET".into(),
+        target: STATUS_PATH.into(),
+        headers: Vec::new(),
+        body: Vec::new(),
+    });
+    assert_eq!(response.status, 200);
+    serde_json::from_slice(&response.body).expect("valid /api/status JSON")
+}
+
+/// @brief REQ-089, REQ-090, REQ-112, DES-114, DES-126 (TST-059): `ModbusBus::read_metric_with_stop`
+///        recovers from a transient corrupted frame and a transient silent timeout by disconnecting,
+///        observing `RETRY_SETTLE_DELAY`, reconnecting, and retrying once, while valid exception
+///        `0x84` and non-finite `NaN` replies return `Ok(None)` without disconnecting or retrying.
+/// @details expected_output = corrupted CRC on reg 6 triggers disconnect + settle + reconnect +
+///          retry returning `Ok(Some(1.25))`; silent timeout on reg 12 triggers disconnect + settle
+///          + reconnect + retry returning `Ok(Some(500.0))`; exception `0x84` on reg 36 and `NaN`
+///          on reg 72 return `Ok(None)` and subsequent reads reuse the exact same TCP session
+///          (total accepted connections == 3); expected_exception = none.
+/// @satisfies DES-114 DES-126 REQ-089 REQ-090 REQ-112 TST-059
+#[test]
+fn test_modbus_bus_retries_once_on_transient_failure_and_keeps_session_on_exception() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicU32::new(0));
+    let server_connections = Arc::clone(&connections);
+
+    let server = thread::spawn(move || {
+        // Connection 1: reg 0 succeeds, reg 6 returns corrupted CRC -> client disconnects.
+        let (mut peer1, _) = listener.accept().unwrap();
+        server_connections.fetch_add(1, Ordering::SeqCst);
+        peer1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        expect_request(&mut peer1, &[1, 4, 0, 0, 0, 2]);
+        peer1.write_all(&fc04_value_frame(1, 230.0)).unwrap();
+        expect_request(&mut peer1, &[1, 4, 0, 6, 0, 2]);
+        let mut bad = fc04_value_frame(1, 1.25);
+        bad[8] ^= 0xff;
+        peer1.write_all(&bad).unwrap();
+        wait_peer_eof(&mut peer1);
+        drop(peer1);
+
+        // Connection 2: retried reg 6 succeeds, reg 12 stays silent -> client times out and disconnects.
+        let (mut peer2, _) = listener.accept().unwrap();
+        server_connections.fetch_add(1, Ordering::SeqCst);
+        peer2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        expect_request(&mut peer2, &[1, 4, 0, 6, 0, 2]);
+        peer2.write_all(&fc04_value_frame(1, 1.25)).unwrap();
+        expect_request(&mut peer2, &[1, 4, 0, 12, 0, 2]);
+        wait_peer_eof(&mut peer2);
+        drop(peer2);
+
+        // Connection 3: retried reg 12 succeeds; reg 36 exception 0x84, reg 70 valid, reg 72 NaN,
+        // and reg 74 valid all stay on the SAME persistent TCP connection without reconnecting.
+        let (mut peer3, _) = listener.accept().unwrap();
+        server_connections.fetch_add(1, Ordering::SeqCst);
+        peer3.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        expect_request(&mut peer3, &[1, 4, 0, 12, 0, 2]);
+        peer3.write_all(&fc04_value_frame(1, 500.0)).unwrap();
+        expect_request(&mut peer3, &[1, 4, 0, 36, 0, 2]);
+        peer3.write_all(&frame(&[1, 0x84, 2])).unwrap();
+        expect_request(&mut peer3, &[1, 4, 0, 70, 0, 2]);
+        peer3.write_all(&fc04_value_frame(1, 50.0)).unwrap();
+        expect_request(&mut peer3, &[1, 4, 0, 72, 0, 2]);
+        peer3
+            .write_all(&frame(&[1, 4, 4, 0x7f, 0xc0, 0, 0]))
+            .unwrap();
+        expect_request(&mut peer3, &[1, 4, 0, 74, 0, 2]);
+        peer3.write_all(&fc04_value_frame(1, 10.0)).unwrap();
+    });
+
+    let bus = ModbusBus::new();
+    let stop = StopToken::new();
+    let logger = SyslogLogger::open("eastronsdmmonitor-bus-retry-test");
+    logger.set_debug_mask(DebugSection::Modbus.bit());
+
+    assert_eq!(
+        bus.read_metric_with_stop(addr, 1, 0, &stop, &logger).unwrap(),
+        Some(230.0)
+    );
+
+    let crc_started = Instant::now();
+    assert_eq!(
+        bus.read_metric_with_stop(addr, 1, 6, &stop, &logger).unwrap(),
+        Some(1.25)
+    );
+    assert!(
+        crc_started.elapsed() >= RETRY_SETTLE_DELAY,
+        "retry must observe RS-485 settle pause"
+    );
+
+    let timeout_started = Instant::now();
+    assert_eq!(
+        bus.read_metric_with_stop(addr, 1, 12, &stop, &logger).unwrap(),
+        Some(500.0)
+    );
+    assert!(
+        timeout_started.elapsed() >= TRANSACTION_TIMEOUT + RETRY_SETTLE_DELAY,
+        "timeout retry must wait transaction deadline plus settle pause"
+    );
+
+    assert_eq!(
+        bus.read_metric_with_stop(addr, 1, 36, &stop, &logger).unwrap(),
+        None,
+        "valid Modbus exception 0x84 yields Ok(None)"
+    );
+    assert_eq!(
+        bus.read_metric_with_stop(addr, 1, 70, &stop, &logger).unwrap(),
+        Some(50.0),
+        "follow-up read after exception 0x84 reuses the same persistent TCP session"
+    );
+    assert_eq!(
+        bus.read_metric_with_stop(addr, 1, 72, &stop, &logger).unwrap(),
+        None,
+        "non-finite NaN yields Ok(None)"
+    );
+    assert_eq!(
+        bus.read_metric_with_stop(addr, 1, 74, &stop, &logger).unwrap(),
+        Some(10.0),
+        "follow-up read after NaN reuses the same persistent TCP session"
+    );
+
+    bus.close_all();
+    server.join().unwrap();
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        3,
+        "expected exactly 3 TCP connections (initial + 2 transient recoveries; 0 on exception/NaN)"
+    );
+}
+
+/// @brief REQ-089, DES-126 (TST-059): persistent framing (`InvalidData`) or transport
+///        (`UnexpectedEof`) failures across both attempts terminate cleanly after
+///        `FC04_MAX_ATTEMPTS` without looping indefinitely.
+/// @details expected_output = corrupted CRC on both attempts yields `Err(InvalidData)` after
+///          exactly 2 accepted connections; immediate peer EOF on both attempts yields
+///          `Err(UnexpectedEof)` after exactly 2 accepted connections; no 3rd connection is
+///          attempted in either case; expected_exception = none.
+/// @satisfies DES-126 REQ-089 TST-059
+#[test]
+fn test_modbus_bus_persistent_failure_stops_after_max_attempts() {
+    let logger = SyslogLogger::open("eastronsdmmonitor-bus-persistent-test");
+    let stop = StopToken::new();
+
+    // Case 1: persistent corrupted CRC across all attempts.
+    let listener_crc = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr_crc = listener_crc.local_addr().unwrap();
+    let crc_conns = Arc::new(AtomicU32::new(0));
+    let server_crc_conns = Arc::clone(&crc_conns);
+    let server_crc = thread::spawn(move || {
+        for _ in 0..FC04_MAX_ATTEMPTS {
+            let (mut peer, _) = listener_crc.accept().unwrap();
+            server_crc_conns.fetch_add(1, Ordering::SeqCst);
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            expect_request(&mut peer, &[1, 4, 0, 0, 0, 2]);
+            let mut bad = fc04_value_frame(1, 230.0);
+            bad[8] ^= 0xff;
+            peer.write_all(&bad).unwrap();
+            wait_peer_eof(&mut peer);
+        }
+        listener_crc.set_nonblocking(true).unwrap();
+        assert!(
+            listener_crc.accept().is_err(),
+            "no third connection may be attempted after bounded retry exhaustion"
+        );
+    });
+    let bus_crc = ModbusBus::new();
+    let err_crc = bus_crc
+        .read_metric_with_stop(addr_crc, 1, 0, &stop, &logger)
+        .expect_err("persistent corrupted CRC must fail");
+    assert_eq!(err_crc.kind(), io::ErrorKind::InvalidData);
+    bus_crc.close_all();
+    server_crc.join().unwrap();
+    assert_eq!(crc_conns.load(Ordering::SeqCst), FC04_MAX_ATTEMPTS as u32);
+
+    // Case 2: persistent UnexpectedEof across all attempts.
+    let listener_eof = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr_eof = listener_eof.local_addr().unwrap();
+    let eof_conns = Arc::new(AtomicU32::new(0));
+    let server_eof_conns = Arc::clone(&eof_conns);
+    let server_eof = thread::spawn(move || {
+        for _ in 0..FC04_MAX_ATTEMPTS {
+            let (mut peer, _) = listener_eof.accept().unwrap();
+            server_eof_conns.fetch_add(1, Ordering::SeqCst);
+            peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            expect_request(&mut peer, &[1, 4, 0, 6, 0, 2]);
+            drop(peer);
+        }
+        listener_eof.set_nonblocking(true).unwrap();
+        assert!(
+            listener_eof.accept().is_err(),
+            "no third connection may be attempted after EOF retry exhaustion"
+        );
+    });
+    let bus_eof = ModbusBus::new();
+    let err_eof = bus_eof
+        .read_metric_with_stop(addr_eof, 1, 6, &stop, &logger)
+        .expect_err("persistent EOF must fail");
+    assert_eq!(err_eof.kind(), io::ErrorKind::UnexpectedEof);
+    bus_eof.close_all();
+    server_eof.join().unwrap();
+    assert_eq!(eof_conns.load(Ordering::SeqCst), FC04_MAX_ATTEMPTS as u32);
+}
+
+/// @brief DES-114, REQ-089 (TST-059): an active `StopToken` cancels pending FC04 retries
+///        promptly without opening a reconnect session or blocking shutdown.
+/// @details expected_output = pre-stopped token returns `Interrupted` with 0 connections;
+///          token stopped while attempt 1 fails with corrupted CRC returns `Interrupted`
+///          immediately with 1 connection (no settle pause or retry); token stopped during a
+///          silent timeout cancels retry after attempt 1 deadline with 1 connection;
+///          expected_exception = none.
+/// @satisfies DES-114 REQ-089 TST-059
+#[test]
+fn test_modbus_bus_stop_token_cancels_pending_retry_promptly() {
+    let logger = SyslogLogger::open("eastronsdmmonitor-bus-stop-test");
+
+    // Case 1: pre-stopped token never connects.
+    let listener0 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr0 = listener0.local_addr().unwrap();
+    listener0.set_nonblocking(true).unwrap();
+    let pre_stopped = StopToken::new();
+    pre_stopped.stop();
+    let bus0 = ModbusBus::new();
+    let err0 = bus0
+        .read_metric_with_stop(addr0, 1, 0, &pre_stopped, &logger)
+        .expect_err("pre-stopped read");
+    assert_eq!(err0.kind(), io::ErrorKind::Interrupted);
+    assert!(listener0.accept().is_err(), "pre-stopped token must not open a socket");
+
+    // Case 2: stop requested while attempt 1 fails with framing error cancels retry immediately.
+    let listener1 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr1 = listener1.local_addr().unwrap();
+    let stop1 = StopToken::new();
+    let stop1_server = stop1.clone();
+    let conns1 = Arc::new(AtomicU32::new(0));
+    let server_conns1 = Arc::clone(&conns1);
+    let server1 = thread::spawn(move || {
+        let (mut peer, _) = listener1.accept().unwrap();
+        server_conns1.fetch_add(1, Ordering::SeqCst);
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        expect_request(&mut peer, &[1, 4, 0, 0, 0, 2]);
+        stop1_server.stop();
+        let mut bad = fc04_value_frame(1, 1.0);
+        bad[8] ^= 0xff;
+        peer.write_all(&bad).unwrap();
+        wait_peer_eof(&mut peer);
+        listener1.set_nonblocking(true).unwrap();
+        assert!(listener1.accept().is_err(), "stopped token must not open a retry connection");
+    });
+    let bus1 = ModbusBus::new();
+    let started1 = Instant::now();
+    let err1 = bus1
+        .read_metric_with_stop(addr1, 1, 0, &stop1, &logger)
+        .expect_err("cancelled retry");
+    assert_eq!(err1.kind(), io::ErrorKind::Interrupted);
+    assert!(
+        started1.elapsed() < Duration::from_millis(500),
+        "stop cancellation must return promptly without waiting"
+    );
+    bus1.close_all();
+    server1.join().unwrap();
+    assert_eq!(conns1.load(Ordering::SeqCst), 1);
+
+    // Case 3: stop requested during silent timeout aborts before reconnect/retry.
+    let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    let stop2 = StopToken::new();
+    let stop2_server = stop2.clone();
+    let conns2 = Arc::new(AtomicU32::new(0));
+    let server_conns2 = Arc::clone(&conns2);
+    let server2 = thread::spawn(move || {
+        let (mut peer, _) = listener2.accept().unwrap();
+        server_conns2.fetch_add(1, Ordering::SeqCst);
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        expect_request(&mut peer, &[1, 4, 0, 6, 0, 2]);
+        thread::sleep(Duration::from_millis(100));
+        stop2_server.stop();
+        wait_peer_eof(&mut peer);
+        listener2.set_nonblocking(true).unwrap();
+        assert!(listener2.accept().is_err(), "stopped timeout must not reconnect");
+    });
+    let bus2 = ModbusBus::new();
+    let started2 = Instant::now();
+    let err2 = bus2
+        .read_metric_with_stop(addr2, 1, 6, &stop2, &logger)
+        .expect_err("cancelled timeout retry");
+    assert_eq!(err2.kind(), io::ErrorKind::Interrupted);
+    assert!(
+        started2.elapsed() < TRANSACTION_TIMEOUT + Duration::from_millis(300),
+        "stop cancellation after timeout must not execute a second transaction"
+    );
+    bus2.close_all();
+    server2.join().unwrap();
+    assert_eq!(conns2.load(Ordering::SeqCst), 1);
+}
+
+/// @brief REQ-089, REQ-090, REQ-091, REQ-095, DES-114, DES-126 (TST-059): `Capture::run`
+///        completes a full 14-metric sweep across a mid-sweep FC04 timeout without losing
+///        already-acquired metrics, and records a device error cleanly on persistent failure.
+/// @details expected_output = Part A: silent timeout on metric #8 (Frequency, reg 70) triggers
+///          disconnect, reconnect, and single retry on Connection 2, preserving metrics #1..#6,
+///          keeping valid exception `0x84` on metric #7 (Phase angle) as `null` without
+///          disconnecting, recovering metric #8 and metrics #9..#14, storing 1 sample in
+///          `History`, and publishing `error == null` over exactly 2 TCP connections; Part B:
+///          persistent corrupted CRC across both attempts on metric #4 records the error string
+///          in `/api/status`, stores no sample, and stops after exactly 2 TCP connections;
+///          expected_exception = none.
+/// @satisfies DES-114 DES-126 REQ-089 REQ-090 REQ-091 REQ-095 TST-059
+#[test]
+fn test_capture_runner_mid_sweep_timeout_recovers_and_persistent_failure_records_error() {
+    // Part A: mid-sweep timeout on register #8 (index 7, Frequency) recovers without sample loss.
+    let sandbox_ok = TempDir::new("capture-mid-sweep-recovery");
+    let data_dir_ok = sandbox_ok.path().join("history");
+    let listener_ok = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr_ok = listener_ok.local_addr().unwrap();
+    let device_ok: Device = (addr_ok, 1);
+    let conns_ok = Arc::new(AtomicU32::new(0));
+    let server_conns_ok = Arc::clone(&conns_ok);
+
+    let server_ok = thread::spawn(move || {
+        // Connection 1: answer metrics 0..6, return valid exception 0x84 on index 6 (Phase angle),
+        // then stay silent on index 7 (Frequency, reg 70) until client drops the connection.
+        let (mut peer1, _) = listener_ok.accept().unwrap();
+        server_conns_ok.fetch_add(1, Ordering::SeqCst);
+        peer1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for (idx, metric) in METRICS.iter().enumerate().take(8) {
+            let [hi, lo] = metric.0.to_be_bytes();
+            expect_request(&mut peer1, &[1, 4, hi, lo, 0, 2]);
+            if idx == 6 {
+                peer1.write_all(&frame(&[1, 0x84, 2])).unwrap();
+            } else if idx == 7 {
+                wait_peer_eof(&mut peer1);
+            } else {
+                peer1
+                    .write_all(&fc04_value_frame(1, (idx as f32 + 1.0) * 10.0))
+                    .unwrap();
+            }
+        }
+        drop(peer1);
+
+        // Connection 2: accept reconnect, receive retried metric #8 (index 7) and complete #9..#14.
+        let (mut peer2, _) = listener_ok.accept().unwrap();
+        server_conns_ok.fetch_add(1, Ordering::SeqCst);
+        peer2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for (idx, metric) in METRICS.iter().enumerate().skip(7) {
+            let [hi, lo] = metric.0.to_be_bytes();
+            expect_request(&mut peer2, &[1, 4, hi, lo, 0, 2]);
+            peer2
+                .write_all(&fc04_value_frame(1, (idx as f32 + 1.0) * 10.0))
+                .unwrap();
+        }
+    });
+
+    let now = version_check::now_epoch();
+    let mut schema_ok = config::default_config();
+    schema_ok["capture"]["devices"] = serde_json::json!(format!("{addr_ok}/1"));
+    schema_ok["capture"]["poll-seconds"] = serde_json::json!("60");
+    schema_ok["capture"]["save-seconds"] = serde_json::json!("3600");
+    schema_ok["capture"]["data-dir"] = serde_json::json!(data_dir_ok.to_string_lossy().as_ref());
+
+    let board_ok = Arc::new(ServiceBoard::new(now));
+    let logger_ok = Arc::new(SyslogLogger::open("eastronsdmmonitor-capture-recovery-test"));
+    let cfg_ok = Arc::new(RwLock::new(EffectiveConfig {
+        schema: schema_ok,
+        source_path: sandbox_ok.path().join("config.json"),
+        loaded_at_epoch: now,
+    }));
+    let metrics_ok = Arc::new(Mutex::new(SystemSampler::new()));
+    let rest_ok = RestHandler::new(
+        Arc::clone(&board_ok),
+        Arc::clone(&cfg_ok),
+        Arc::clone(&metrics_ok),
+        Arc::clone(&logger_ok),
+        std::process::id(),
+    );
+    let mut supervisor_ok = Supervisor::new(
+        Arc::clone(&board_ok),
+        Arc::clone(&logger_ok),
+        Arc::clone(&cfg_ok),
+        Arc::clone(&metrics_ok),
+        [None, Some(Arc::new(Capture)), None, None],
+    );
+    supervisor_ok.start_all();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            board_ok
+                .history
+                .read()
+                .ok()
+                .and_then(|h| h.latest(device_ok).map(|s| s.0))
+                .is_some()
+        }),
+        "mid-sweep timeout recovery must commit a full sample without dropping the sweep"
+    );
+    let status_ok = query_status_json(&rest_ok);
+    let dev_ok = &status_ok["application"]["meters"]["devices"][0];
+    assert!(dev_ok["error"].is_null(), "recovered sweep must clear error: {dev_ok}");
+    assert_eq!(dev_ok["values"]["Voltage"], 10.0);
+    assert_eq!(dev_ok["values"]["Current"], 20.0);
+    assert_eq!(dev_ok["values"]["Active power"], 30.0);
+    assert_eq!(dev_ok["values"]["Apparent power"], 40.0);
+    assert_eq!(dev_ok["values"]["Reactive power"], 50.0);
+    assert_eq!(dev_ok["values"]["Power factor"], 60.0);
+    assert!(
+        dev_ok["values"]["Phase angle"].is_null(),
+        "exception 0x84 must stay null without disconnecting"
+    );
+    assert_eq!(dev_ok["values"]["Frequency"], 80.0);
+    assert_eq!(dev_ok["values"]["Imported active energy"], 90_000.0);
+    assert_eq!(dev_ok["values"]["Total reactive energy"], 140_000.0);
+    assert_eq!(board_ok.total_active_power(), Some(30.0));
+
+    let _ = supervisor_ok.stop_all(Duration::from_secs(5));
+    server_ok.join().unwrap();
+    assert_eq!(conns_ok.load(Ordering::SeqCst), 2);
+
+    // Part B: persistent corrupted CRC across both attempts fails cleanly and records error.
+    let sandbox_err = TempDir::new("capture-persistent-error");
+    let data_dir_err = sandbox_err.path().join("history");
+    let listener_err = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr_err = listener_err.local_addr().unwrap();
+    let device_err: Device = (addr_err, 1);
+    let conns_err = Arc::new(AtomicU32::new(0));
+    let server_conns_err = Arc::clone(&conns_err);
+
+    let server_err = thread::spawn(move || {
+        // Connection 1: answer metrics 0..3 validly, corrupt metric 3 (reg 18).
+        let (mut peer1, _) = listener_err.accept().unwrap();
+        server_conns_err.fetch_add(1, Ordering::SeqCst);
+        peer1.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for (idx, metric) in METRICS.iter().enumerate().take(4) {
+            let [hi, lo] = metric.0.to_be_bytes();
+            expect_request(&mut peer1, &[1, 4, hi, lo, 0, 2]);
+            if idx == 3 {
+                let mut bad = fc04_value_frame(1, 40.0);
+                bad[8] ^= 0xff;
+                peer1.write_all(&bad).unwrap();
+                wait_peer_eof(&mut peer1);
+            } else {
+                peer1
+                    .write_all(&fc04_value_frame(1, (idx as f32 + 1.0) * 10.0))
+                    .unwrap();
+            }
+        }
+        drop(peer1);
+
+        // Connection 2: corrupt the retried metric 3 (reg 18) again -> sweep fails cleanly.
+        let (mut peer2, _) = listener_err.accept().unwrap();
+        server_conns_err.fetch_add(1, Ordering::SeqCst);
+        peer2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let [hi, lo] = METRICS[3].0.to_be_bytes();
+        expect_request(&mut peer2, &[1, 4, hi, lo, 0, 2]);
+        let mut bad = fc04_value_frame(1, 40.0);
+        bad[8] ^= 0xff;
+        peer2.write_all(&bad).unwrap();
+        wait_peer_eof(&mut peer2);
+        drop(peer2);
+
+        listener_err.set_nonblocking(true).unwrap();
+        assert!(
+            listener_err.accept().is_err(),
+            "persistent failure must not trigger unbounded reconnect loops"
+        );
+    });
+
+    let mut schema_err = config::default_config();
+    schema_err["capture"]["devices"] = serde_json::json!(format!("{addr_err}/1"));
+    schema_err["capture"]["poll-seconds"] = serde_json::json!("60");
+    schema_err["capture"]["save-seconds"] = serde_json::json!("3600");
+    schema_err["capture"]["data-dir"] = serde_json::json!(data_dir_err.to_string_lossy().as_ref());
+
+    let board_err = Arc::new(ServiceBoard::new(now));
+    let logger_err = Arc::new(SyslogLogger::open("eastronsdmmonitor-capture-error-test"));
+    let cfg_err = Arc::new(RwLock::new(EffectiveConfig {
+        schema: schema_err,
+        source_path: sandbox_err.path().join("config.json"),
+        loaded_at_epoch: now,
+    }));
+    let metrics_err = Arc::new(Mutex::new(SystemSampler::new()));
+    let rest_err = RestHandler::new(
+        Arc::clone(&board_err),
+        Arc::clone(&cfg_err),
+        Arc::clone(&metrics_err),
+        Arc::clone(&logger_err),
+        std::process::id(),
+    );
+    let mut supervisor_err = Supervisor::new(
+        Arc::clone(&board_err),
+        Arc::clone(&logger_err),
+        Arc::clone(&cfg_err),
+        Arc::clone(&metrics_err),
+        [None, Some(Arc::new(Capture)), None, None],
+    );
+    supervisor_err.start_all();
+
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            query_status_json(&rest_err)["application"]["meters"]["devices"][0]["error"].is_string()
+        }),
+        "persistent FC04 failure must publish a device error"
+    );
+    let status_err = query_status_json(&rest_err);
+    let err_text = status_err["application"]["meters"]["devices"][0]["error"]
+        .as_str()
+        .unwrap();
+    assert!(
+        err_text.contains("invalid RTU checksum"),
+        "expected checksum error detail, got: {err_text}"
+    );
+    assert!(
+        board_err.history.read().unwrap().latest(device_err).is_none(),
+        "failed sweep must not commit partial samples"
+    );
+
+    let _ = supervisor_err.stop_all(Duration::from_secs(5));
+    server_err.join().unwrap();
+    assert_eq!(conns_err.load(Ordering::SeqCst), 2);
 }
