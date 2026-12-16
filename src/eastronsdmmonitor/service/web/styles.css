@@ -447,6 +447,9 @@ html[data-os="ios"][data-standalone="true"] .app-header {
   grid-auto-columns: 1fr;
   gap: 0;
   isolation: isolate;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
 }
 
 .theme-mode-switch::before {
@@ -459,6 +462,8 @@ html[data-os="ios"][data-standalone="true"] .app-header {
   border-radius: 7px;
   background: var(--accent-strong);
   transition: transform 140ms ease;
+  pointer-events: none;
+  z-index: 0;
 }
 
 html[data-theme-setting="light"] .theme-mode-switch::before {

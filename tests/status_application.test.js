@@ -284,7 +284,10 @@ function loadApplication(documents, options = {}) {
   };
 
   const windowObj = {
-    location: { hostname: "monitor.example.com", reload: () => {} },
+    location: {
+      hostname: "monitor.example.com",
+      reload: typeof options.onReload === "function" ? options.onReload : () => {},
+    },
     innerWidth: env.innerWidth != null ? env.innerWidth : 1440,
     innerHeight: env.innerHeight != null ? env.innerHeight : 900,
     matchMedia: buildMatchMedia(),
@@ -917,7 +920,7 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
   assert.match(HTML_SOURCE, /id="push-ios-guide-btn"/);
   assert.match(HTML_SOURCE, /src="\.\/app\.js"/);
 
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v7"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v8"/);
   assert.match(SW_SOURCE, /"\.\/apple-touch-icon\.png"/, "Service Worker precaches root apple-touch-icon.png");
   assert.match(SW_SOURCE, /"\.\/icons\/apple-touch-icon-180\.png"/, "Service Worker precaches 180x180 apple-touch-icon");
   assert.match(SW_SOURCE, /\/api\//, "Service Worker bypasses /api/* cache");
@@ -1629,7 +1632,7 @@ test("Power (W) is default active tab, meter labels render in cards/legend/detai
   assert.ok(powerIdx > 0 && energyIdx > powerIdx, "Power (W) button precedes Energy (Wh)");
   assert.match(HTML_SOURCE, /id="metric-power"[^>]*class="seg-btn active"/);
   assert.doesNotMatch(HTML_SOURCE, /id="metric-energy"[^>]*class="seg-btn active"/);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v7"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v8"/);
 
   const LABELED_METERS = {
     devices: [
@@ -2277,7 +2280,7 @@ test("History displays color-matched visible-window totals box between #history-
   );
   assert.match(HTML_SOURCE, /id="history-totals"[^>]*class="chart-totals"[^>]*hidden/);
   assert.match(CSS_SOURCE, /\.chart-totals\[hidden\]\s*\{[^}]*display:\s*none;/s);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v7"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v8"/);
 
   const TOTALS_HISTORY = {
     from: 1735682400,
@@ -2361,4 +2364,518 @@ test("History displays color-matched visible-window totals box between #history-
   app.api.renderHistoryChart();
   assert.equal(totalsEl.hidden, true, "#history-totals hides when no history data is loaded");
   assert.equal(totalsEl.children.length, 0);
+});
+
+/**
+ * @brief Execute `sw.js` in an isolated `node:vm` context with stubbed CacheStorage and fetch (REQ-123).
+ * @param [options] Optional `{ initialCaches, fetchHandler }` configuration.
+ * @return Harness exposing registered listeners, cache map, and lifecycle helpers.
+ */
+function loadServiceWorker(options = {}) {
+  const listeners = new Map();
+  const cacheBuckets = new Map();
+  for (const [name, entries] of Object.entries(options.initialCaches || {})) {
+    cacheBuckets.set(name, new Map(Object.entries(entries)));
+  }
+  const fetchCalls = [];
+  let skipWaitingCalls = 0;
+  let claimCalls = 0;
+
+  const keyOf = (requestOrUrl) => {
+    if (typeof requestOrUrl === "string") {
+      return new URL(requestOrUrl, "https://monitor.example.com/sdm/sw.js").href;
+    }
+    return new URL(requestOrUrl.url, "https://monitor.example.com/sdm/sw.js").href;
+  };
+
+  const makeCacheApi = (name) => {
+    if (!cacheBuckets.has(name)) {
+      cacheBuckets.set(name, new Map());
+    }
+    const bucket = cacheBuckets.get(name);
+    return {
+      put: async (req, res) => {
+        bucket.set(keyOf(req), res);
+      },
+      addAll: async (assets) => {
+        for (const asset of assets) {
+          const response = await stubFetch(asset);
+          bucket.set(keyOf(asset), response);
+        }
+      },
+      match: async (req) => bucket.get(keyOf(req)),
+    };
+  };
+
+  const stubCaches = {
+    open: async (name) => makeCacheApi(name),
+    keys: async () => Array.from(cacheBuckets.keys()),
+    delete: async (name) => cacheBuckets.delete(name),
+    match: async (req) => {
+      const target = keyOf(req);
+      for (const bucket of cacheBuckets.values()) {
+        if (bucket.has(target)) {
+          return bucket.get(target);
+        }
+      }
+      return undefined;
+    },
+  };
+
+  const stubFetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.url;
+    fetchCalls.push({ url, init: init || null });
+    if (typeof options.fetchHandler === "function") {
+      return options.fetchHandler(url, init);
+    }
+    return { ok: true, status: 200, body: `network:${url}`, clone() { return { ...this }; } };
+  };
+
+  const selfObj = {
+    location: new URL("https://monitor.example.com/sdm/sw.js"),
+    registration: { scope: "https://monitor.example.com/sdm/" },
+    navigator: {},
+    skipWaiting: async () => {
+      skipWaitingCalls += 1;
+    },
+    clients: {
+      claim: async () => {
+        claimCalls += 1;
+      },
+    },
+    addEventListener: (name, fn) => {
+      listeners.set(name, fn);
+    },
+  };
+
+  vm.runInContext(
+    SW_SOURCE,
+    vm.createContext({
+      self: selfObj,
+      caches: stubCaches,
+      fetch: stubFetch,
+      URL,
+      atob,
+    }),
+    { filename: "sw.js" },
+  );
+
+  const dispatchLifecycle = async (name) => {
+    const waitPromises = [];
+    listeners.get(name)({
+      waitUntil: (promise) => waitPromises.push(promise),
+    });
+    await Promise.all(waitPromises);
+    return waitPromises;
+  };
+
+  const dispatchFetch = async (request) => {
+    let responsePromise = null;
+    const waitPromises = [];
+    listeners.get("fetch")({
+      request,
+      respondWith: (promise) => {
+        responsePromise = promise;
+      },
+      waitUntil: (promise) => {
+        waitPromises.push(promise);
+      },
+    });
+    const response = responsePromise ? await responsePromise : null;
+    await Promise.all(waitPromises);
+    return { handled: responsePromise !== null, response, waitUntilCount: waitPromises.length };
+  };
+
+  return {
+    cacheBuckets,
+    fetchCalls,
+    getSkipWaitingCalls: () => skipWaitingCalls,
+    getClaimCalls: () => claimCalls,
+    dispatchLifecycle,
+    dispatchFetch,
+  };
+}
+
+// @satisfies REQ-069 REQ-076 REQ-123 TST-069 TST-078
+test("sw.js uses network-first with offline fallback for app-shell code assets, cache-first for icons, and bypasses /api/*", async () => {
+  const makeResp = (body, ok = true) => ({
+    ok,
+    status: ok ? 200 : 500,
+    body,
+    clone() {
+      return makeResp(body, ok);
+    },
+  });
+
+  // Install precaches shell assets into v8 using cache: "no-cache" and activate purges older caches.
+  let failNetwork = false;
+  const sw = loadServiceWorker({
+    initialCaches: {
+      "eastronsdmmonitor-shell-v6": { "https://monitor.example.com/sdm/app.js": makeResp("stale-v6-app") },
+      "eastronsdmmonitor-shell-v7": { "https://monitor.example.com/sdm/app.js": makeResp("stale-v7-app") },
+    },
+    fetchHandler: async (url) => {
+      if (failNetwork) {
+        throw new Error("offline");
+      }
+      return makeResp(`fresh:${url}`);
+    },
+  });
+
+  await sw.dispatchLifecycle("install");
+  assert.equal(sw.getSkipWaitingCalls(), 1);
+  assert.ok(sw.cacheBuckets.has("eastronsdmmonitor-shell-v8"), "install populates eastronsdmmonitor-shell-v8");
+  assert.ok(
+    sw.fetchCalls.length >= 5 && sw.fetchCalls.every((call) => call.init && call.init.cache === "no-cache"),
+    "install precaches shell assets with cache: 'no-cache'",
+  );
+
+  await sw.dispatchLifecycle("activate");
+  assert.equal(sw.getClaimCalls(), 1);
+  assert.equal(sw.cacheBuckets.has("eastronsdmmonitor-shell-v6"), false, "activate deletes v6 cache");
+  assert.equal(sw.cacheBuckets.has("eastronsdmmonitor-shell-v7"), false, "activate deletes v7 cache");
+  assert.equal(sw.cacheBuckets.has("eastronsdmmonitor-shell-v8"), true, "activate keeps v8 cache");
+
+  // Seed v8 cache with older versions of shell assets and an icon to test fetch strategies.
+  const v8 = sw.cacheBuckets.get("eastronsdmmonitor-shell-v8");
+  v8.set("https://monitor.example.com/sdm/app.js", makeResp("cached-old-app"));
+  v8.set("https://monitor.example.com/sdm/styles.css", makeResp("cached-old-css"));
+  v8.set("https://monitor.example.com/sdm/manifest.webmanifest", makeResp("cached-old-manifest"));
+  v8.set("https://monitor.example.com/sdm/index.html", makeResp("cached-old-html"));
+  v8.set("https://monitor.example.com/sdm/icons/icon-192.png", makeResp("cached-icon"));
+  v8.set("https://monitor.example.com/sdm/apple-touch-icon.png", makeResp("cached-apple-icon"));
+
+  // /api/* requests bypass the Service Worker cache completely.
+  const apiRes = await sw.dispatchFetch({ method: "GET", mode: "cors", url: "https://monitor.example.com/sdm/api/status" });
+  assert.equal(apiRes.handled, false, "/api/* requests are bypassed");
+
+  // Shell code assets use network-first and update cache via event.waitUntil.
+  for (const assetUrl of [
+    "https://monitor.example.com/sdm/app.js",
+    "https://monitor.example.com/sdm/styles.css",
+    "https://monitor.example.com/sdm/manifest.webmanifest",
+    "https://monitor.example.com/sdm/index.html",
+  ]) {
+    const res = await sw.dispatchFetch({ method: "GET", mode: "no-cors", url: assetUrl });
+    assert.equal(res.handled, true);
+    assert.equal(res.response.body, `fresh:${assetUrl}`, `${assetUrl} returns fresh network response`);
+    assert.ok(res.waitUntilCount >= 1, `${assetUrl} awaits cache update via event.waitUntil`);
+    assert.equal(v8.get(assetUrl).body, `fresh:${assetUrl}`, `${assetUrl} updates cached copy`);
+  }
+
+  // Navigation requests also use network-first with event.waitUntil cache refresh.
+  const navRes = await sw.dispatchFetch({ method: "GET", mode: "navigate", url: "https://monitor.example.com/sdm/" });
+  assert.equal(navRes.handled, true);
+  assert.equal(navRes.response.body, "fresh:https://monitor.example.com/sdm/");
+  assert.ok(navRes.waitUntilCount >= 1, "navigate awaits cache update via event.waitUntil");
+
+  // Immutable icons stay cache-first while refreshing in background via event.waitUntil.
+  const iconRes = await sw.dispatchFetch({ method: "GET", mode: "no-cors", url: "https://monitor.example.com/sdm/icons/icon-192.png" });
+  assert.equal(iconRes.handled, true);
+  assert.equal(iconRes.response.body, "cached-icon", "icons return cached copy immediately");
+  assert.ok(iconRes.waitUntilCount >= 1, "icon background refresh uses event.waitUntil");
+  assert.equal(v8.get("https://monitor.example.com/sdm/icons/icon-192.png").body, "fresh:https://monitor.example.com/sdm/icons/icon-192.png");
+
+  const appleIconRes = await sw.dispatchFetch({ method: "GET", mode: "no-cors", url: "https://monitor.example.com/sdm/apple-touch-icon.png" });
+  assert.equal(appleIconRes.response.body, "cached-apple-icon", "apple-touch-icon uses cache-first");
+
+  // Offline fallback serves cached shell assets when network fails.
+  failNetwork = true;
+  const offlineApp = await sw.dispatchFetch({ method: "GET", mode: "no-cors", url: "https://monitor.example.com/sdm/app.js" });
+  assert.equal(offlineApp.response.body, "fresh:https://monitor.example.com/sdm/app.js", "offline app.js falls back to cache");
+  const offlineNav = await sw.dispatchFetch({ method: "GET", mode: "navigate", url: "https://monitor.example.com/sdm/" });
+  assert.equal(offlineNav.response.body, "fresh:https://monitor.example.com/sdm/", "offline navigate falls back to cached index.html");
+});
+
+// @satisfies REQ-123 TST-069 TST-078
+test("app.js registers Service Worker with updateViaCache none, invokes update, and reloads once on controllerchange", async () => {
+  const registerCalls = [];
+  let updateCalls = 0;
+  let reloadCalls = 0;
+  const swListeners = new Map();
+  const registration = {
+    active: { state: "activated" },
+    update: async () => {
+      updateCalls += 1;
+    },
+    pushManager: { getSubscription: async () => null },
+  };
+
+  loadApplication([statusWith(null)], {
+    onReload: () => {
+      reloadCalls += 1;
+    },
+    serviceWorker: {
+      controller: { scriptURL: "./sw.js" },
+      addEventListener: (name, fn) => {
+        if (!swListeners.has(name)) {
+          swListeners.set(name, []);
+        }
+        swListeners.get(name).push(fn);
+      },
+      register: async (url, opts) => {
+        registerCalls.push({ url, opts });
+        return registration;
+      },
+      ready: Promise.resolve(registration),
+    },
+  });
+  await settled();
+
+  assert.equal(registerCalls.length, 1);
+  assert.equal(registerCalls[0].url, "./sw.js");
+  assert.deepEqual({ ...registerCalls[0].opts }, { scope: "./", updateViaCache: "none" });
+  assert.equal(updateCalls, 1, "invokes registration.update() best-effort");
+  assert.equal(reloadCalls, 0, "does not reload before controllerchange");
+
+  // Trigger controllerchange twice -> reloads strictly once.
+  const controllerHandlers = swListeners.get("controllerchange") || [];
+  assert.ok(controllerHandlers.length >= 1, "registers controllerchange listener when already controlled");
+  for (const fn of controllerHandlers) {
+    fn();
+    fn();
+  }
+  assert.equal(reloadCalls, 1, "reloads at most once when controller transitions");
+
+  // Uncontrolled first visit must not reload on initial clients.claim() controllerchange.
+  let firstVisitReloads = 0;
+  const firstVisitListeners = new Map();
+  loadApplication([statusWith(null)], {
+    onReload: () => {
+      firstVisitReloads += 1;
+    },
+    serviceWorker: {
+      controller: null,
+      addEventListener: (name, fn) => {
+        if (!firstVisitListeners.has(name)) {
+          firstVisitListeners.set(name, []);
+        }
+        firstVisitListeners.get(name).push(fn);
+      },
+      register: async () => registration,
+      ready: Promise.resolve(registration),
+    },
+  });
+  await settled();
+  for (const fn of firstVisitListeners.get("controllerchange") || []) {
+    fn();
+  }
+  assert.equal(firstVisitReloads, 0, "first uncontrolled visit does not reload on initial controller claim");
+});
+
+// @satisfies REQ-068 REQ-123 REQ-146 TST-050 TST-079
+test("index.html post-app.js recovery guard clears stale shell caches and reloads once when setThemeSetting is missing", async () => {
+  assert.ok(HTML_SOURCE.includes('<script src="./app.js"></script>'), "preserves exact app.js script tag");
+  const recoveryMatch = HTML_SOURCE.match(/<script src="\.\/app\.js"><\/script>\s*<script>\s*([\s\S]*?)<\/script>/);
+  assert.ok(recoveryMatch, "inline recovery guard follows <script src=\"./app.js\"></script>");
+  const recoveryScript = recoveryMatch[1];
+
+  const runRecovery = async ({ hasSetThemeSetting, sessionEntries = {}, sessionThrows = false, cacheKeys = [] }) => {
+    const events = [];
+    const deletedCaches = [];
+    const sessionMap = new Map(Object.entries(sessionEntries));
+    let reloadCount = 0;
+    let swUpdateCount = 0;
+
+    const sessionStorageStub = sessionThrows
+      ? {
+          getItem: () => {
+            throw new Error("sessionStorage blocked");
+          },
+          setItem: () => {
+            throw new Error("sessionStorage blocked");
+          },
+        }
+      : {
+          getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+          setItem: (k, v) => sessionMap.set(k, String(v)),
+        };
+
+    const windowStub = {
+      location: {
+        reload: () => {
+          events.push("reload");
+          reloadCount += 1;
+        },
+      },
+    };
+    if (hasSetThemeSetting) {
+      windowStub.EastronSDMMonitor = { setThemeSetting: () => {} };
+    } else {
+      windowStub.EastronSDMMonitor = { applyTheme: () => {} };
+    }
+
+    const cachesStub = {
+      keys: async () => cacheKeys,
+      delete: async (name) => {
+        events.push(`delete:${name}`);
+        deletedCaches.push(name);
+        return true;
+      },
+    };
+    const navigatorStub = {
+      serviceWorker: {
+        getRegistration: async () => ({
+          update: async () => {
+            events.push("sw:update");
+            swUpdateCount += 1;
+          },
+        }),
+      },
+    };
+
+    vm.runInContext(
+      recoveryScript,
+      vm.createContext({
+        window: windowStub,
+        sessionStorage: sessionStorageStub,
+        caches: cachesStub,
+        navigator: navigatorStub,
+      }),
+      { filename: "index.html#stale-app-recovery" },
+    );
+    await settled();
+    return { events, deletedCaches, sessionMap, reloadCount, swUpdateCount };
+  };
+
+  // Missing setThemeSetting -> clears stale shell caches before reloading once and triggers SW update.
+  const staleRun = await runRecovery({
+    hasSetThemeSetting: false,
+    cacheKeys: ["eastronsdmmonitor-shell-v6", "eastronsdmmonitor-shell-v7", "other-app-cache"],
+  });
+  assert.deepEqual(staleRun.deletedCaches, ["eastronsdmmonitor-shell-v6", "eastronsdmmonitor-shell-v7"]);
+  assert.equal(staleRun.swUpdateCount, 1);
+  assert.equal(staleRun.reloadCount, 1);
+  assert.ok(
+    staleRun.events.indexOf("delete:eastronsdmmonitor-shell-v7") < staleRun.events.indexOf("reload"),
+    "awaits stale cache deletion before calling reload",
+  );
+  const markerKey = Array.from(staleRun.sessionMap.keys())[0];
+  assert.ok(markerKey, "records one-shot recovery marker in sessionStorage");
+
+  // Re-running with sessionStorage marker already set must not reload loop.
+  const guardedRun = await runRecovery({
+    hasSetThemeSetting: false,
+    sessionEntries: { [markerKey]: staleRun.sessionMap.get(markerKey) },
+    cacheKeys: ["eastronsdmmonitor-shell-v7"],
+  });
+  assert.equal(guardedRun.reloadCount, 0, "does not loop when sessionStorage marker is set");
+  assert.deepEqual(guardedRun.deletedCaches, []);
+
+  // Healthy app.js with setThemeSetting present is a complete no-op.
+  const healthyRun = await runRecovery({
+    hasSetThemeSetting: true,
+    cacheKeys: ["eastronsdmmonitor-shell-v8"],
+  });
+  assert.equal(healthyRun.reloadCount, 0);
+  assert.deepEqual(healthyRun.deletedCaches, []);
+  assert.equal(healthyRun.swUpdateCount, 0);
+
+  // Restricted sessionStorage fails safely without reload loop.
+  const blockedRun = await runRecovery({
+    hasSetThemeSetting: false,
+    sessionThrows: true,
+    cacheKeys: ["eastronsdmmonitor-shell-v7"],
+  });
+  assert.equal(blockedRun.reloadCount, 0, "does not reload unconditionally when sessionStorage throws");
+});
+
+// @satisfies REQ-146 REQ-148 REQ-150 TST-079
+test("theme slider supports pointer drag/swipe, keyboard arrow navigation, and non-blocking CSS highlight", async () => {
+  // CSS hardening prevents the sliding ::before highlight from intercepting clicks and disables selection.
+  assert.match(CSS_SOURCE, /\.theme-mode-switch::before\s*\{[^}]*pointer-events:\s*none;[^}]*z-index:\s*0;/s);
+  assert.match(CSS_SOURCE, /\.theme-mode-switch\s*\{[^}]*user-select:\s*none;[^}]*-webkit-user-select:\s*none;[^}]*touch-action:\s*pan-y;/s);
+
+  const app = loadApplication([statusWith(TWO_METERS)], {
+    env: { colorScheme: "dark" },
+    historyResponse: SAMPLE_HISTORY,
+  });
+  await settled();
+  const { api } = app;
+  const root = app.document.documentElement;
+  const switchEl = app.document.getElementById("theme-mode-switch");
+  const autoBtn = app.document.getElementById("theme-mode-auto");
+  const lightBtn = app.document.getElementById("theme-mode-light");
+  const darkBtn = app.document.getElementById("theme-mode-dark");
+
+  const rect = { left: 100, width: 180 };
+  // Level 0 atomic checks: coordinate-to-segment and keyboard step resolution.
+  assert.equal(api.themeSettingForPointerX(110, rect), "auto");
+  assert.equal(api.themeSettingForPointerX(190, rect), "light");
+  assert.equal(api.themeSettingForPointerX(270, rect), "dark");
+  assert.equal(api.themeSettingForPointerX(20, rect), "auto", "clamps left overflow to auto");
+  assert.equal(api.themeSettingForPointerX(500, rect), "dark", "clamps right overflow to dark");
+  assert.equal(api.themeSettingForPointerX(120, null), null);
+  assert.equal(api.nextThemeSettingForKey("auto", "ArrowRight"), "light");
+  assert.equal(api.nextThemeSettingForKey("auto", "ArrowLeft"), "auto");
+  assert.equal(api.nextThemeSettingForKey("dark", "ArrowRight"), "dark");
+  assert.equal(api.nextThemeSettingForKey("light", "Home"), "auto");
+  assert.equal(api.nextThemeSettingForKey("auto", "End"), "dark");
+  assert.equal(api.nextThemeSettingForKey("auto", "Escape"), null);
+
+  switchEl.getBoundingClientRect = () => rect;
+  const focused = [];
+  for (const [btn, name] of [[autoBtn, "auto"], [lightBtn, "light"], [darkBtn, "dark"]]) {
+    btn.focus = () => focused.push(name);
+  }
+
+  // Drag from Auto (x=120) across to Light (x=190) switches and persists Light without reverting on stray click.
+  switchEl.dispatch("pointerdown", { pointerId: 1, button: 0, clientX: 120 });
+  switchEl.dispatch("pointermove", { pointerId: 1, clientX: 190 });
+  switchEl.dispatch("pointerup", { pointerId: 1, clientX: 190 });
+  assert.equal(root.getAttribute("data-theme-setting"), "light");
+  assert.equal(root.getAttribute("data-theme"), "light");
+  assert.equal(app.storage.get("eastronsdm_theme_mode"), "light");
+  // Trailing synthetic click right after drag must not revert to Auto.
+  autoBtn.dispatch("click", { detail: 1 });
+  assert.equal(root.getAttribute("data-theme-setting"), "light", "trailing click after drag is suppressed");
+
+  // Forced Light from drag overrides live prefers-color-scheme changes.
+  app.setColorScheme("dark");
+  assert.equal(root.getAttribute("data-theme"), "light");
+
+  // Fast swipe from Light (x=190) to Dark (x=265) without pointermove selects Dark.
+  switchEl.dispatch("pointerdown", { pointerId: 2, button: 0, clientX: 190 });
+  switchEl.dispatch("pointerup", { pointerId: 2, clientX: 265 });
+  assert.equal(root.getAttribute("data-theme-setting"), "dark");
+  assert.equal(root.getAttribute("data-theme"), "dark");
+  assert.equal(app.storage.get("eastronsdm_theme_mode"), "dark");
+
+  // Keyboard navigation: ArrowLeft -> light, Home -> auto, End -> dark, ArrowLeft -> light, ArrowRight -> dark.
+  let prevented = 0;
+  const keyEvent = (key) => ({
+    key,
+    preventDefault: () => {
+      prevented += 1;
+    },
+    stopPropagation: () => {},
+  });
+  darkBtn.dispatch("keydown", keyEvent("ArrowLeft"));
+  assert.equal(root.getAttribute("data-theme-setting"), "light");
+  assert.equal(app.storage.get("eastronsdm_theme_mode"), "light");
+  assert.equal(focused[focused.length - 1], "light");
+
+  lightBtn.dispatch("keydown", keyEvent("Home"));
+  assert.equal(root.getAttribute("data-theme-setting"), "auto");
+  assert.equal(app.storage.get("eastronsdm_theme_mode"), "auto");
+  assert.equal(focused[focused.length - 1], "auto");
+
+  autoBtn.dispatch("keydown", keyEvent("End"));
+  assert.equal(root.getAttribute("data-theme-setting"), "dark");
+  assert.equal(app.storage.get("eastronsdm_theme_mode"), "dark");
+  assert.equal(focused[focused.length - 1], "dark");
+
+  darkBtn.dispatch("keydown", keyEvent("ArrowLeft"));
+  assert.equal(root.getAttribute("data-theme-setting"), "light");
+  lightBtn.dispatch("keydown", keyEvent("ArrowRight"));
+  assert.equal(root.getAttribute("data-theme-setting"), "dark");
+  assert.equal(prevented, 5, "handled arrow/home/end keys call preventDefault()");
+
+  // Normal pointer tap + click works cleanly and does not double-fire.
+  switchEl.dispatch("pointerdown", { pointerId: 3, button: 0, clientX: 190 });
+  switchEl.dispatch("pointerup", { pointerId: 3, clientX: 191 });
+  assert.equal(root.getAttribute("data-theme-setting"), "dark", "pointer tap below drag threshold defers to click");
+  lightBtn.dispatch("click", { detail: 1 });
+  assert.equal(root.getAttribute("data-theme-setting"), "light");
+  assert.equal(api.appState.themeSetting, "light");
 });

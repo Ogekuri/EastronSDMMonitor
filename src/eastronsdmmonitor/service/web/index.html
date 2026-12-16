@@ -316,5 +316,77 @@
   </nav>
 
   <script src="./app.js"></script>
+  <script>
+    // Self-heal browsers/PWAs stuck on a legacy Service Worker cache serving stale app.js (REQ-123, REQ-146).
+    (function recoverStaleAppShell() {
+      if (
+        typeof window !== "undefined" &&
+        window.EastronSDMMonitor &&
+        typeof window.EastronSDMMonitor.setThemeSetting === "function"
+      ) {
+        return;
+      }
+      var markerKey = "eastronsdm_shell_recovered";
+      try {
+        if (typeof sessionStorage === "undefined" || sessionStorage.getItem(markerKey) === "1") {
+          return;
+        }
+        sessionStorage.setItem(markerKey, "1");
+      } catch {
+        return;
+      }
+      var tasks = [];
+      try {
+        if (typeof caches !== "undefined" && typeof caches.keys === "function") {
+          tasks.push(
+            caches
+              .keys()
+              .then(function (keys) {
+                return Promise.all(
+                  keys
+                    .filter(function (key) {
+                      return key.indexOf("eastronsdmmonitor-shell-") === 0;
+                    })
+                    .map(function (key) {
+                      return caches.delete(key);
+                    }),
+                );
+              })
+              .catch(function () {
+                return undefined;
+              }),
+          );
+        }
+      } catch {
+        // Ignore unavailable CacheStorage.
+      }
+      try {
+        if (
+          typeof navigator !== "undefined" &&
+          navigator.serviceWorker &&
+          typeof navigator.serviceWorker.getRegistration === "function"
+        ) {
+          tasks.push(
+            navigator.serviceWorker
+              .getRegistration()
+              .then(function (reg) {
+                return reg && typeof reg.update === "function" ? reg.update() : undefined;
+              })
+              .catch(function () {
+                return undefined;
+              }),
+          );
+        }
+      } catch {
+        // Ignore unavailable Service Worker API.
+      }
+      var reloadOnce = function () {
+        if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") {
+          window.location.reload();
+        }
+      };
+      Promise.all(tasks).then(reloadOnce, reloadOnce);
+    })();
+  </script>
 </body>
 </html>

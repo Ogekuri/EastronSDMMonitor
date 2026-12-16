@@ -54,6 +54,8 @@ const THEME_FALLBACK_STORAGE_KEY = "eastronsdm_fallback_dark_theme";
  * @satisfies REQ-150
  */
 const THEME_SETTING_STORAGE_KEY = "eastronsdm_theme_mode";
+const THEME_SETTING_ORDER = Object.freeze(["auto", "light", "dark"]);
+const THEME_SLIDER_DRAG_THRESHOLD_PX = 6;
 
 /**
  * @brief Theme-aware color palettes for PWA metadata, analog gauge SVGs, and stacked history charts (REQ-128).
@@ -166,6 +168,7 @@ const elements = {
   metaColorScheme: document.getElementById("meta-color-scheme"),
   themeToggleWrap: document.getElementById("theme-toggle-wrap"),
   themeDarkToggle: document.getElementById("theme-dark-toggle"),
+  themeModeSwitch: document.getElementById("theme-mode-switch"),
   themeModeAutoBtn: document.getElementById("theme-mode-auto"),
   themeModeLightBtn: document.getElementById("theme-mode-light"),
   themeModeDarkBtn: document.getElementById("theme-mode-dark"),
@@ -241,6 +244,7 @@ const appState = {
   lastMetersView: null,
   activeTab: "dashboard",
   swRegistration: null,
+  swControllerListenerBound: false,
   pushSubscription: null,
   vapidPublicKey: null,
   history: {
@@ -471,6 +475,63 @@ function themeSettingButtons() {
     [elements.themeModeLightBtn, "light"],
     [elements.themeModeDarkBtn, "dark"],
   ];
+}
+
+/**
+ * @brief Map a horizontal pointer coordinate inside `#theme-mode-switch` to its segment value (REQ-146, REQ-148).
+ * @details Divides the slider width into three equal horizontal thirds (`auto`, `light`, `dark`),
+ *          clamping out-of-range coordinates to the nearest edge segment.
+ *          Complexity: O(1). Side effects: none.
+ * @param {number} clientX Pointer horizontal viewport coordinate in pixels.
+ * @param {{left: number, width: number}|null|undefined} rect Bounding client rectangle of `#theme-mode-switch`.
+ * @return {string|null} Matching setting (`"auto"`, `"light"`, or `"dark"`), or `null` when invalid.
+ * @satisfies REQ-146 REQ-148
+ */
+function themeSettingForPointerX(clientX, rect) {
+  if (
+    !rect ||
+    !Number.isFinite(clientX) ||
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.width) ||
+    rect.width <= 0
+  ) {
+    return null;
+  }
+  const ratio = (clientX - rect.left) / rect.width;
+  if (ratio < 1 / 3) {
+    return "auto";
+  }
+  if (ratio < 2 / 3) {
+    return "light";
+  }
+  return "dark";
+}
+
+/**
+ * @brief Resolve the next theme slider selection for a keyboard navigation key (REQ-146, REQ-148).
+ * @details Steps across `["auto", "light", "dark"]` for `ArrowLeft`, `ArrowRight`, `Home`, and
+ *          `End`, clamping at slider endpoints and returning `null` for unrelated keys.
+ *          Complexity: O(1). Side effects: none.
+ * @param {string} currentSetting Current normalized slider selection.
+ * @param {string} key KeyboardEvent `key` value.
+ * @return {string|null} Next theme setting or `null` when key is not handled.
+ * @satisfies REQ-146 REQ-148
+ */
+function nextThemeSettingForKey(currentSetting, key) {
+  const currentIndex = THEME_SETTING_ORDER.indexOf(normalizeThemeSetting(currentSetting));
+  if (key === "ArrowLeft") {
+    return THEME_SETTING_ORDER[Math.max(0, currentIndex - 1)];
+  }
+  if (key === "ArrowRight") {
+    return THEME_SETTING_ORDER[Math.min(THEME_SETTING_ORDER.length - 1, currentIndex + 1)];
+  }
+  if (key === "Home") {
+    return THEME_SETTING_ORDER[0];
+  }
+  if (key === "End") {
+    return THEME_SETTING_ORDER[THEME_SETTING_ORDER.length - 1];
+  }
+  return null;
 }
 
 /**
@@ -2245,11 +2306,12 @@ async function prefetchVapidPublicKey() {
 }
 
 /**
- * @brief Register the relative-scope Service Worker, await active readiness, inspect existing subscription, and prefetch the VAPID key (REQ-117, REQ-120, REQ-123).
- * @details Awaits `navigator.serviceWorker.ready` (with safe fallback when unavailable in stub or
- *          restricted environments) so `appState.swRegistration` holds an active registration, then
- *          prefetches the VAPID public key to preserve iOS Safari user activation on subscription.
- *          Complexity: O(1).
+ * @brief Register the relative-scope Service Worker with `updateViaCache: "none"`, check updates, guard controller reloads, inspect existing subscription, and prefetch the VAPID key (REQ-117, REQ-120, REQ-123).
+ * @details Registers `./sw.js` bypassing HTTP script cache, triggers a best-effort
+ *          `registration.update()`, binds a one-shot `controllerchange` listener that reloads once
+ *          when an already-controlled page transitions to a newly activated Service Worker, awaits
+ *          `navigator.serviceWorker.ready`, and prefetches the VAPID public key.
+ *          Complexity: O(1). Side effects: registers Service Worker and event listener, mutates `appState`.
  * @return {Promise<void>} Resolves once SW state and VAPID prefetch complete.
  * @satisfies REQ-117 REQ-120 REQ-123
  */
@@ -2258,9 +2320,37 @@ async function initServiceWorkerAndPush() {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
     return;
   }
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  if (
+    hadController &&
+    !appState.swControllerListenerBound &&
+    typeof navigator.serviceWorker.addEventListener === "function"
+  ) {
+    appState.swControllerListenerBound = true;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (reloaded) {
+        return;
+      }
+      reloaded = true;
+      if (window.location && typeof window.location.reload === "function") {
+        window.location.reload();
+      }
+    });
+  }
   try {
-    const registered = await navigator.serviceWorker.register(SW_URL, { scope: "./" });
+    const registered = await navigator.serviceWorker.register(SW_URL, {
+      scope: "./",
+      updateViaCache: "none",
+    });
     appState.swRegistration = registered;
+    if (registered && typeof registered.update === "function") {
+      try {
+        Promise.resolve(registered.update()).catch(() => undefined);
+      } catch {
+        // Best-effort Service Worker update check.
+      }
+    }
     if (navigator.serviceWorker.ready && typeof navigator.serviceWorker.ready.then === "function") {
       try {
         const readyRegistration = await navigator.serviceWorker.ready;
@@ -3022,9 +3112,151 @@ function bindControls() {
     }
   };
 
+  let activeThemePointerId = null;
+  let themeDragStartX = NaN;
+  let themeDragStartSetting = null;
+  let themeDragging = false;
+  let themeDragApplied = false;
+  let themePointerCaptured = false;
+  let suppressThemeClickUntil = 0;
+
+  const focusThemeButton = (setting) => {
+    for (const [btn, candidate] of themeSettingButtons()) {
+      if (candidate === setting && btn && typeof btn.focus === "function") {
+        btn.focus();
+        break;
+      }
+    }
+  };
+
+  const handleThemeKeydown = (event) => {
+    if (!event || typeof event.key !== "string") {
+      return;
+    }
+    const nextSetting = nextThemeSettingForKey(appState.themeSetting, event.key);
+    if (!nextSetting) {
+      return;
+    }
+    if (typeof event.preventDefault === "function") {
+      event.preventDefault();
+    }
+    if (typeof event.stopPropagation === "function") {
+      event.stopPropagation();
+    }
+    setThemeSetting(nextSetting);
+    focusThemeButton(nextSetting);
+  };
+
   for (const [sliderBtn, setting] of themeSettingButtons()) {
-    on(sliderBtn, "click", () => {
+    on(sliderBtn, "click", (event) => {
+      const isKeyboardClick = Boolean(event && event.detail === 0);
+      if (!isKeyboardClick && suppressThemeClickUntil > 0) {
+        const suppressed = Date.now() <= suppressThemeClickUntil;
+        suppressThemeClickUntil = 0;
+        if (suppressed) {
+          return;
+        }
+      }
       setThemeSetting(setting);
+    });
+    on(sliderBtn, "keydown", handleThemeKeydown);
+  }
+
+  const switchEl = elements.themeModeSwitch;
+  if (switchEl) {
+    const readSwitchRect = () =>
+      typeof switchEl.getBoundingClientRect === "function" ? switchEl.getBoundingClientRect() : null;
+    const resetThemeDrag = (pointerId) => {
+      if (themePointerCaptured && pointerId != null && typeof switchEl.releasePointerCapture === "function") {
+        try {
+          switchEl.releasePointerCapture(pointerId);
+        } catch {
+          // Ignore pointer capture release errors when capture was already lost.
+        }
+      }
+      activeThemePointerId = null;
+      themeDragStartX = NaN;
+      themeDragStartSetting = null;
+      themeDragging = false;
+      themeDragApplied = false;
+      themePointerCaptured = false;
+    };
+
+    on(switchEl, "keydown", handleThemeKeydown);
+    on(switchEl, "pointerdown", (event) => {
+      if (!event || (typeof event.button === "number" && event.button !== 0)) {
+        return;
+      }
+      suppressThemeClickUntil = 0;
+      activeThemePointerId = event.pointerId != null ? event.pointerId : "default";
+      themeDragStartX = Number(event.clientX);
+      themeDragStartSetting = themeSettingForPointerX(themeDragStartX, readSwitchRect());
+      themeDragging = false;
+      themeDragApplied = false;
+      themePointerCaptured = false;
+    });
+
+    on(switchEl, "pointermove", (event) => {
+      if (!event || activeThemePointerId === null) {
+        return;
+      }
+      const eventPointerId = event.pointerId != null ? event.pointerId : "default";
+      if (eventPointerId !== activeThemePointerId) {
+        return;
+      }
+      const currentX = Number(event.clientX);
+      const targetSetting = themeSettingForPointerX(currentX, readSwitchRect());
+      const movedEnough =
+        Number.isFinite(currentX) &&
+        Number.isFinite(themeDragStartX) &&
+        Math.abs(currentX - themeDragStartX) >= THEME_SLIDER_DRAG_THRESHOLD_PX;
+      if (!themeDragging && !movedEnough && (!targetSetting || targetSetting === themeDragStartSetting)) {
+        return;
+      }
+      themeDragging = true;
+      if (!themePointerCaptured && event.pointerId != null && typeof switchEl.setPointerCapture === "function") {
+        try {
+          switchEl.setPointerCapture(event.pointerId);
+          themePointerCaptured = true;
+        } catch {
+          // Ignore capture errors on synthetic or unsupported pointer events.
+        }
+      }
+      if (targetSetting && targetSetting !== appState.themeSetting) {
+        setThemeSetting(targetSetting);
+        themeDragApplied = true;
+      }
+    });
+
+    on(switchEl, "pointerup", (event) => {
+      if (!event || activeThemePointerId === null) {
+        return;
+      }
+      const eventPointerId = event.pointerId != null ? event.pointerId : "default";
+      if (eventPointerId !== activeThemePointerId) {
+        return;
+      }
+      const endX = Number(event.clientX);
+      const targetSetting = themeSettingForPointerX(endX, readSwitchRect());
+      const movedEnough =
+        Number.isFinite(endX) &&
+        Number.isFinite(themeDragStartX) &&
+        Math.abs(endX - themeDragStartX) >= THEME_SLIDER_DRAG_THRESHOLD_PX;
+      const crossedSegment = Boolean(targetSetting && themeDragStartSetting && targetSetting !== themeDragStartSetting);
+      if (themeDragging || movedEnough || crossedSegment) {
+        if (targetSetting && (targetSetting !== appState.themeSetting || !themeDragApplied)) {
+          setThemeSetting(targetSetting);
+        }
+        suppressThemeClickUntil = Date.now() + 350;
+      }
+      resetThemeDrag(event.pointerId);
+    });
+
+    on(switchEl, "pointercancel", (event) => {
+      if (activeThemePointerId === null) {
+        return;
+      }
+      resetThemeDrag(event ? event.pointerId : null);
     });
   }
 
@@ -3227,6 +3459,8 @@ window.EastronSDMMonitor = {
   readThemeSetting,
   persistThemeSetting,
   resolveThemePreference,
+  themeSettingForPointerX,
+  nextThemeSettingForKey,
   syncThemeSettingUI,
   applyTheme,
   setThemeSetting,

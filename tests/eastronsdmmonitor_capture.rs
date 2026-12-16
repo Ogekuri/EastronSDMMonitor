@@ -588,7 +588,7 @@ fn test_read_metric_validates_replies_over_loopback() {
 ///        tiles, compact mobile stacked history chart with visible-window totals box, automatic
 ///        light/dark theming with conditional fallback, and the persisted header theme slider
 ///        with its pre-paint inline script.
-/// @details expected_output = `node --test --test-reporter=tap` exits `0` with twenty-four
+/// @details expected_output = `node --test --test-reporter=tap` exits `0` with twenty-eight
 ///          passing subtests and no failing line; expected_exception = none. Installed-only
 ///          condition: Node absent prints `SKIP:` and returns.
 /// @satisfies REQ-077 REQ-096 REQ-097 REQ-110 REQ-115 REQ-117 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075 TST-078 TST-079
@@ -616,7 +616,7 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 24\n"), "{stdout}");
+    assert!(stdout.contains("# pass 28\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
 }

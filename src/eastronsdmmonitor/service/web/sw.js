@@ -12,7 +12,7 @@
  * @satisfies DES-119 REQ-069 REQ-123
  */
 
-const CACHE_NAME = "eastronsdmmonitor-shell-v7";
+const CACHE_NAME = "eastronsdmmonitor-shell-v8";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -26,13 +26,70 @@ const SHELL_ASSETS = [
 ];
 
 /**
- * @brief Precache core app-shell assets during Service Worker installation.
+ * @brief Identify immutable icon assets eligible for cache-first routing (REQ-076, REQ-123).
+ * @details Matches `/favicon.ico`, `/apple-touch-icon*.png`, and `/icons/*` at root or any
+ *          reverse-proxy subpath so HTML, CSS, JavaScript, and manifest assets stay network-first.
+ *          Complexity: O(1). Side effects: none.
+ * @param {string} pathname URL pathname to inspect.
+ * @return {boolean} True when the pathname targets an immutable icon asset.
+ * @satisfies REQ-076 REQ-123
+ */
+function isImmutableIconAsset(pathname) {
+  return (
+    pathname.endsWith("/favicon.ico") ||
+    /\/apple-touch-icon[^/]*\.png$/.test(pathname) ||
+    pathname.includes("/icons/")
+  );
+}
+
+/**
+ * @brief Persist a successful response clone into the active shell cache best-effort (REQ-123).
+ * @details Clones `response` synchronously before returning the original response to the client,
+ *          writing the clone into `CACHE_NAME` and ignoring storage failures.
+ *          Complexity: O(1). Side effects: updates CacheStorage.
+ * @param {object|string} cacheKey Request or relative URL cache key.
+ * @param {object} response Fetch Response object cached when `response.ok`.
+ * @return {Promise<void>} Resolves once caching finishes or is skipped.
+ * @satisfies REQ-123
+ */
+function cacheIfOk(cacheKey, response) {
+  if (!response || !response.ok) {
+    return Promise.resolve();
+  }
+  const copy = response.clone();
+  return caches
+    .open(CACHE_NAME)
+    .then((cache) => cache.put(cacheKey, copy))
+    .catch(() => undefined);
+}
+
+/**
+ * @brief Precache app-shell assets using fresh network fetches (`cache: "no-cache"`) (REQ-123).
+ * @details Fetches each entry in `SHELL_ASSETS` bypassing stale HTTP/proxy caches and writes OK
+ *          responses into `cache`, tolerating individual asset failures during installation.
+ *          Complexity: O(assets). Side effects: populates CacheStorage.
+ * @param {object} cache Opened CacheStorage bucket.
+ * @return {Promise<void>} Resolves once all precache attempts settle.
+ * @satisfies REQ-123
+ */
+function precacheShellAssets(cache) {
+  return Promise.all(
+    SHELL_ASSETS.map((asset) =>
+      fetch(asset, { cache: "no-cache" })
+        .then((response) => (response && response.ok ? cache.put(asset, response) : undefined))
+        .catch(() => undefined),
+    ),
+  ).then(() => undefined);
+}
+
+/**
+ * @brief Precache core app-shell assets during Service Worker installation (REQ-123).
  */
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then((cache) => precacheShellAssets(cache))
       .catch(() => undefined)
       .then(() => self.skipWaiting()),
   );
@@ -57,7 +114,7 @@ self.addEventListener("activate", (event) => {
 });
 
 /**
- * @brief Route fetches: bypass cache for `/api/*`, network-first for navigations, cache-first for static assets.
+ * @brief Route fetches: bypass `/api/*`, network-first for app-shell code assets, cache-first for immutable icons (REQ-076, REQ-123).
  */
 self.addEventListener("fetch", (event) => {
   const { request } = event;
@@ -76,12 +133,24 @@ self.addEventListener("fetch", (event) => {
       fetch(request)
         .then((response) => {
           if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", copy)).catch(() => undefined);
+            event.waitUntil(cacheIfOk("./index.html", response));
           }
           return response;
         })
         .catch(() => caches.match("./index.html").then((hit) => hit || caches.match("./"))),
+    );
+    return;
+  }
+  if (!isImmutableIconAsset(url.pathname)) {
+    event.respondWith(
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            event.waitUntil(cacheIfOk(request, response));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request)),
     );
     return;
   }
@@ -90,13 +159,16 @@ self.addEventListener("fetch", (event) => {
       const networkFetch = fetch(request)
         .then((response) => {
           if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => undefined);
+            return cacheIfOk(request, response).then(() => response);
           }
           return response;
         })
         .catch(() => cached);
-      return cached || networkFetch;
+      if (cached) {
+        event.waitUntil(networkFetch.then(() => undefined));
+        return cached;
+      }
+      return networkFetch;
     }),
   );
 });
