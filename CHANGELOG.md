@@ -1,6 +1,13 @@
 # Changelog
 
-## [0.4.3](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.3) - 2026-12-15
+## [0.4.4](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.4) - 2026-12-16
+### ⛰️  Features
+- add persisted Auto/Light/Dark header theme slider [useReq] *(web-ui)*
+  Add a three-option theme slider (Auto, Light, Dark) as the first control of the header, selected on Auto by default and persisted in localStorage under eastronsdm_theme_mode.
+  Light and Dark force the theme and ignore prefers-color-scheme changes until the slider returns to Auto.
+  Auto keeps the REQ-128 automatic detection and the REQ-129 conditional fallback flag unchanged.
+  An inline head script applies a persisted forced selection to the root element and theme metadata before first paint.
+
 ### 🚜  Changes
 - add post-update Web Push and retention disk purge [useReq] *(service)*
 - refine mobile chart, gauge tiles, and history totals [useReq] *(web-pwa)*
@@ -91,9 +98,9 @@
 - \[0.2.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 - \[0.3.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.3.0
 - \[0.4.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.0
-- \[0.4.3\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.3
+- \[0.4.4\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.4
 
 [0.2.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 [0.3.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0
 [0.4.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.3.0..v0.4.0
-[0.4.3]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.3
+[0.4.4]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.4
