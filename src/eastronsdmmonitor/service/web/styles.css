@@ -439,6 +439,59 @@ html[data-os="ios"][data-standalone="true"] .app-header {
   color: var(--btn-primary-text);
 }
 
+/* Header theme mode slider (REQ-146): three equal segments sharing one sliding highlight */
+.theme-mode-switch {
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 0;
+  isolation: isolate;
+}
+
+.theme-mode-switch::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / 3);
+  border-radius: 7px;
+  background: var(--accent-strong);
+  transition: transform 140ms ease;
+}
+
+html[data-theme-setting="light"] .theme-mode-switch::before {
+  transform: translateX(100%);
+}
+
+html[data-theme-setting="dark"] .theme-mode-switch::before {
+  transform: translateX(200%);
+}
+
+.theme-mode-switch .seg-btn {
+  position: relative;
+  z-index: 1;
+  padding: 0.32rem 0.62rem;
+  background: transparent;
+}
+
+.theme-mode-switch .seg-btn:hover,
+.theme-mode-switch .seg-btn.active {
+  background: transparent;
+  border-color: transparent;
+}
+
+.theme-mode-switch .seg-btn.active {
+  color: var(--btn-primary-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-mode-switch::before {
+    transition: none;
+  }
+}
+
 .select-sm,
 .input-sm {
   background: var(--bg-elevated);

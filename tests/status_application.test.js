@@ -2,7 +2,7 @@
 
 /**
  * @file status_application.test.js
- * @brief Node test suite of the embedded status application `app.js`, Service Worker `sw.js`, manifest, and icons (TST-060, TST-069..TST-073, TST-075, TST-078).
+ * @brief Node test suite of the embedded status application `app.js`, Service Worker `sw.js`, manifest, and icons (TST-060, TST-069..TST-073, TST-075, TST-078, TST-079).
  * @details Executes `app.js` inside a `node:vm` context built from a lightweight DOM stub, a
  *          scripted `fetch` router, and recorded `setInterval` callbacks so no timer, network, or
  *          browser is involved. Verifies reverse-proxy relative URLs (`./api/*`), `same-origin`
@@ -11,8 +11,10 @@
  *          270-degree analog pressure-gauge geometry and zones, stacked historical bar chart window,
  *          Energy/Power metric switching, Linear/Log scaling, legend filtering, zoom math,
  *          automatic light/dark theme detection with reactive listeners and conditional dark-theme
- *          fallback toggle, and PWA manifest/icon integrity. Complexity: O(number of test scenarios).
- * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075 TST-078
+ *          fallback toggle, the persisted header theme slider (`Auto`/`Light`/`Dark`) with its
+ *          pre-paint inline script, and PWA manifest/icon integrity.
+ *          Complexity: O(number of test scenarios).
+ * @satisfies DES-134 REQ-069 REQ-077 REQ-095 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075 TST-078 TST-079
  */
 
 const test = require("node:test");
@@ -915,7 +917,7 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
   assert.match(HTML_SOURCE, /id="push-ios-guide-btn"/);
   assert.match(HTML_SOURCE, /src="\.\/app\.js"/);
 
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v6"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v7"/);
   assert.match(SW_SOURCE, /"\.\/apple-touch-icon\.png"/, "Service Worker precaches root apple-touch-icon.png");
   assert.match(SW_SOURCE, /"\.\/icons\/apple-touch-icon-180\.png"/, "Service Worker precaches 180x180 apple-touch-icon");
   assert.match(SW_SOURCE, /\/api\//, "Service Worker bypasses /api/* cache");
@@ -1097,6 +1099,333 @@ test("SVG gauge and stacked history chart synchronize dark and light palettes wi
   assert.match(CSS_SOURCE, /@media \(prefers-color-scheme: light\)/);
   assert.match(CSS_SOURCE, /html\[data-theme="light"\]/);
   assert.match(CSS_SOURCE, /\.theme-toggle\[hidden\]/);
+});
+
+/**
+ * @brief Source of the inline pre-paint theme script of `index.html` (REQ-151).
+ * @return JavaScript source held by the first attribute-less `<script>` block.
+ */
+const INLINE_THEME_SCRIPT = HTML_SOURCE.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+
+/**
+ * @brief Execute the inline pre-paint theme script against a stub document and storage (REQ-151).
+ * @param storedValues Object literal standing in for `localStorage`.
+ * @param [options] Optional `{ storageThrows }` flag simulating blocked storage.
+ * @return Stub document mutated by the script.
+ */
+function runInlineThemeScript(storedValues, options = {}) {
+  const stubDocument = createDocument();
+  stubDocument.querySelector = (selector) =>
+    stubDocument.getElementById(selector.includes("color-scheme") ? "meta-color-scheme" : "meta-theme-color");
+  const stubStorage = options.storageThrows
+    ? {
+        getItem: () => {
+          throw new Error("storage blocked");
+        },
+      }
+    : {
+        getItem: (key) => (Object.prototype.hasOwnProperty.call(storedValues, key) ? storedValues[key] : null),
+      };
+  vm.runInContext(INLINE_THEME_SCRIPT, vm.createContext({ document: stubDocument, localStorage: stubStorage }), {
+    filename: "index.html#inline-theme-script",
+  });
+  return stubDocument;
+}
+
+// @satisfies REQ-146 REQ-147 REQ-148 REQ-150 TST-079
+test("header theme slider defaults to Auto, forces Light/Dark over live detection, and persists the selection in localStorage", async () => {
+  // Arrange: fresh storage with automatic detection available on a dark OS theme
+  const app = loadApplication([statusWith(TWO_METERS)], {
+    env: { colorScheme: "dark" },
+    historyResponse: SAMPLE_HISTORY,
+  });
+  await settled();
+  const { api } = app;
+  const root = app.document.documentElement;
+  const autoBtn = app.document.getElementById("theme-mode-auto");
+  const lightBtn = app.document.getElementById("theme-mode-light");
+  const darkBtn = app.document.getElementById("theme-mode-dark");
+
+  // Default: Auto is selected, the automatic theme applies, and nothing is persisted until the user acts
+  assert.equal(root.getAttribute("data-theme-setting"), "auto");
+  assert.equal(autoBtn.className, "seg-btn active");
+  assert.equal(autoBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(lightBtn.className, "seg-btn");
+  assert.equal(lightBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(darkBtn.className, "seg-btn");
+  assert.equal(darkBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(root.getAttribute("data-theme"), "dark");
+  assert.equal(root.getAttribute("data-theme-mode"), "auto");
+  assert.equal(api.appState.themeSetting, "auto");
+  assert.equal(app.storage.has("eastronsdm_theme_mode"), false, "the default selection is not persisted");
+
+  // Level 0 helpers: normalization, best-effort storage, and pure theme resolution
+  assert.equal(api.normalizeThemeSetting("light"), "light");
+  assert.equal(api.normalizeThemeSetting("dark"), "dark");
+  assert.equal(api.normalizeThemeSetting("auto"), "auto");
+  assert.equal(api.normalizeThemeSetting("blue"), "auto");
+  assert.equal(api.normalizeThemeSetting(null), "auto");
+  assert.equal(api.normalizeThemeSetting(undefined), "auto");
+
+  const memoryStore = new Map();
+  const memoryEnv = {
+    storage: {
+      getItem: (key) => (memoryStore.has(key) ? memoryStore.get(key) : null),
+      setItem: (key, value) => memoryStore.set(key, String(value)),
+    },
+  };
+  assert.equal(api.readThemeSetting(memoryEnv), "auto", "a missing key resolves to auto");
+  assert.equal(api.persistThemeSetting("light", memoryEnv), true);
+  assert.equal(memoryStore.get("eastronsdm_theme_mode"), "light");
+  assert.equal(api.readThemeSetting(memoryEnv), "light");
+  memoryStore.set("eastronsdm_theme_mode", "AUTO");
+  assert.equal(api.readThemeSetting(memoryEnv), "auto", "an invalid stored value resolves to auto");
+  assert.equal(api.persistThemeSetting("blue", memoryEnv), true);
+  assert.equal(memoryStore.get("eastronsdm_theme_mode"), "auto", "an invalid selection persists as auto");
+  const blockedEnv = {
+    storage: {
+      getItem: () => {
+        throw new Error("storage blocked");
+      },
+      setItem: () => {
+        throw new Error("storage blocked");
+      },
+    },
+  };
+  assert.equal(api.readThemeSetting(blockedEnv), "auto", "a throwing read resolves to auto");
+  assert.equal(api.persistThemeSetting("dark", blockedEnv), false, "a throwing write reports the failed best-effort save");
+
+  const mediaFor = (scheme) => (query) => ({ media: query, matches: query.includes(scheme) });
+  const resolveCopy = (setting, env) => ({ ...api.resolveThemePreference(setting, env) });
+  assert.deepEqual(resolveCopy("light", { matchMedia: mediaFor("dark") }), {
+    setting: "light",
+    theme: "light",
+    mode: "manual",
+    autoSupported: true,
+    fallbackActive: false,
+  });
+  assert.deepEqual(resolveCopy("dark", { matchMedia: mediaFor("light") }), {
+    setting: "dark",
+    theme: "dark",
+    mode: "manual",
+    autoSupported: true,
+    fallbackActive: false,
+  });
+  assert.deepEqual(resolveCopy("auto", { matchMedia: mediaFor("light") }), {
+    setting: "auto",
+    theme: "light",
+    mode: "auto",
+    autoSupported: true,
+    fallbackActive: false,
+  });
+  assert.deepEqual(resolveCopy("auto", { matchMedia: null, storage: {} }), {
+    setting: "auto",
+    theme: "dark",
+    mode: "manual",
+    autoSupported: false,
+    fallbackActive: true,
+  });
+  assert.deepEqual(resolveCopy("blue", { matchMedia: mediaFor("dark") }), {
+    setting: "auto",
+    theme: "dark",
+    mode: "auto",
+    autoSupported: true,
+    fallbackActive: false,
+  });
+
+  // Act: pick Light -> forced light theme overriding the dark OS preference, with light SVG palettes
+  lightBtn.dispatch("click");
+  assert.equal(root.getAttribute("data-theme-setting"), "light");
+  assert.equal(root.getAttribute("data-theme"), "light");
+  assert.equal(root.getAttribute("data-theme-mode"), "manual");
+  assert.equal(lightBtn.className, "seg-btn active");
+  assert.equal(lightBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(autoBtn.className, "seg-btn");
+  assert.equal(app.storage.get("eastronsdm_theme_mode"), "light");
+  assert.equal(app.document.getElementById("meta-theme-color").getAttribute("content"), "#f1f5f9");
+  assert.equal(app.document.getElementById("meta-color-scheme").getAttribute("content"), "light");
+  assert.equal(
+    app.document.getElementById("theme-toggle-wrap").hidden,
+    true,
+    "the REQ-129 fallback flag stays hidden while automatic detection is available",
+  );
+  const lightGaugeSvg = app.document.getElementById("power-gauge").children[0];
+  assert.equal(
+    lightGaugeSvg.children.find((child) => child.tag === "rect").getAttribute("fill"),
+    api.THEME_PALETTES.light.gauge.lcdFill,
+  );
+  const lightChartSvg = app.document.getElementById("history-chart").children[0];
+  assert.equal(
+    lightChartSvg.children.find((child) => child.tag === "line").getAttribute("stroke"),
+    api.THEME_PALETTES.light.chart.gridStroke,
+  );
+
+  // Forced Light survives live OS theme changes until the slider returns to Auto
+  app.setColorScheme("light");
+  assert.equal(root.getAttribute("data-theme"), "light");
+  app.setColorScheme("dark");
+  assert.equal(root.getAttribute("data-theme"), "light", "a forced selection ignores prefers-color-scheme changes");
+  assert.equal(root.getAttribute("data-theme-mode"), "manual");
+  assert.equal(root.getAttribute("data-theme-setting"), "light");
+
+  // Pick Dark -> forced dark theme
+  darkBtn.dispatch("click");
+  assert.equal(root.getAttribute("data-theme"), "dark");
+  assert.equal(root.getAttribute("data-theme-setting"), "dark");
+  assert.equal(darkBtn.className, "seg-btn active");
+  assert.equal(lightBtn.className, "seg-btn");
+  assert.equal(app.storage.get("eastronsdm_theme_mode"), "dark");
+
+  // Return to Auto -> adopt the current OS theme immediately and react live again
+  app.setColorScheme("light");
+  assert.equal(root.getAttribute("data-theme"), "dark", "forced Dark still ignores the OS change");
+  autoBtn.dispatch("click");
+  assert.equal(root.getAttribute("data-theme"), "light", "Auto adopts the current OS theme");
+  assert.equal(root.getAttribute("data-theme-mode"), "auto");
+  assert.equal(root.getAttribute("data-theme-setting"), "auto");
+  assert.equal(autoBtn.className, "seg-btn active");
+  assert.equal(darkBtn.className, "seg-btn");
+  assert.equal(app.storage.get("eastronsdm_theme_mode"), "auto");
+  app.setColorScheme("dark");
+  assert.equal(root.getAttribute("data-theme"), "dark", "Auto reacts live to later OS changes");
+  assert.equal(root.getAttribute("data-theme-mode"), "auto");
+});
+
+// @satisfies REQ-146 REQ-149 REQ-150 TST-079
+test("persisted theme slider selection is restored at startup and forced selections hide the fallback flag only while selected", async () => {
+  // Arrange: a persisted Light selection overrides a dark OS theme at startup
+  const restoredLightApp = loadApplication([statusWith(TWO_METERS)], {
+    env: { colorScheme: "dark" },
+    storage: { eastronsdm_theme_mode: "light" },
+    historyResponse: SAMPLE_HISTORY,
+  });
+  await settled();
+  assert.equal(restoredLightApp.document.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(restoredLightApp.document.documentElement.getAttribute("data-theme-mode"), "manual");
+  assert.equal(restoredLightApp.document.documentElement.getAttribute("data-theme-setting"), "light");
+  assert.equal(restoredLightApp.document.getElementById("theme-mode-light").className, "seg-btn active");
+  assert.equal(restoredLightApp.document.getElementById("theme-mode-auto").className, "seg-btn");
+  assert.equal(restoredLightApp.document.getElementById("theme-toggle-wrap").hidden, true);
+
+  // A persisted Dark selection overrides a light OS theme and ignores later live OS switches
+  const restoredDarkApp = loadApplication([statusWith(null)], {
+    env: { colorScheme: "light" },
+    storage: { eastronsdm_theme_mode: "dark" },
+  });
+  await settled();
+  assert.equal(restoredDarkApp.document.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(restoredDarkApp.document.documentElement.getAttribute("data-theme-setting"), "dark");
+  assert.equal(restoredDarkApp.document.getElementById("theme-mode-dark").className, "seg-btn active");
+  restoredDarkApp.setColorScheme("dark");
+  assert.equal(restoredDarkApp.document.documentElement.getAttribute("data-theme"), "dark");
+  restoredDarkApp.setColorScheme("light");
+  assert.equal(restoredDarkApp.document.documentElement.getAttribute("data-theme"), "dark");
+  restoredDarkApp.setColorScheme("dark");
+  restoredDarkApp.document.getElementById("theme-mode-auto").dispatch("click");
+  assert.equal(restoredDarkApp.document.documentElement.getAttribute("data-theme"), "dark", "Auto keeps following the live OS theme after a restored forced selection");
+
+  // Invalid stored values fall back to Auto with automatic detection
+  const invalidApp = loadApplication([statusWith(null)], {
+    env: { colorScheme: "light" },
+    storage: { eastronsdm_theme_mode: "AUTO" },
+  });
+  await settled();
+  assert.equal(invalidApp.document.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(invalidApp.document.documentElement.getAttribute("data-theme-mode"), "auto");
+  assert.equal(invalidApp.document.documentElement.getAttribute("data-theme-setting"), "auto");
+  assert.equal(invalidApp.document.getElementById("theme-mode-auto").className, "seg-btn active");
+
+  // Without automatic detection, Auto keeps the REQ-129 fallback flag while a forced selection hides it
+  const fallbackApp = loadApplication([statusWith(null)], {
+    env: { matchMedia: null },
+  });
+  await settled();
+  assert.equal(fallbackApp.document.getElementById("theme-toggle-wrap").hidden, false, "Auto without detection shows the REQ-129 fallback flag");
+  assert.equal(fallbackApp.document.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(fallbackApp.document.documentElement.getAttribute("data-theme-mode"), "manual");
+  fallbackApp.document.getElementById("theme-mode-light").dispatch("click");
+  assert.equal(fallbackApp.document.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(fallbackApp.document.getElementById("theme-toggle-wrap").hidden, true, "a forced selection hides the fallback flag");
+  assert.equal(fallbackApp.document.getElementById("theme-dark-toggle").checked, false);
+  fallbackApp.document.getElementById("theme-mode-auto").dispatch("click");
+  assert.equal(fallbackApp.document.getElementById("theme-toggle-wrap").hidden, false, "Auto restores the REQ-129 fallback flag");
+  assert.equal(fallbackApp.document.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(fallbackApp.document.documentElement.getAttribute("data-theme-mode"), "manual");
+  assert.equal(fallbackApp.storage.get("eastronsdm_theme_mode"), "auto");
+
+  // Throwing storage degrades to Auto and keeps slider selections working on a best-effort basis
+  const resilientApp = loadApplication([statusWith(null)], {
+    storageThrows: true,
+  });
+  await settled();
+  assert.equal(resilientApp.document.documentElement.getAttribute("data-theme-setting"), "auto");
+  assert.doesNotThrow(() => resilientApp.document.getElementById("theme-mode-dark").dispatch("click"));
+  assert.equal(resilientApp.document.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(resilientApp.document.documentElement.getAttribute("data-theme-setting"), "dark");
+  assert.doesNotThrow(() => resilientApp.document.getElementById("theme-mode-light").dispatch("click"));
+  assert.equal(resilientApp.document.documentElement.getAttribute("data-theme"), "light");
+});
+
+// @satisfies REQ-146 REQ-151 TST-079
+test("theme slider markup leads the header and the inline pre-paint script applies persisted forced selections before first paint", async () => {
+  const app = loadApplication([statusWith(null)]);
+  await settled();
+  const { THEME_PALETTES } = app.api;
+
+  // The slider is the first control of the application header with Auto selected by default
+  const headerStart = HTML_SOURCE.indexOf('<header class="app-header">');
+  const badgesStart = HTML_SOURCE.indexOf('<div class="header-badges">', headerStart);
+  const switchStart = HTML_SOURCE.indexOf('id="theme-mode-switch"', badgesStart);
+  const toggleStart = HTML_SOURCE.indexOf('id="theme-toggle-wrap"', switchStart);
+  const headerEnd = HTML_SOURCE.indexOf("</header>", badgesStart);
+  assert.ok(
+    headerStart > 0 && badgesStart > headerStart && switchStart > badgesStart && toggleStart > switchStart && headerEnd > toggleStart,
+    "the theme slider precedes every other header control",
+  );
+  assert.match(HTML_SOURCE, /<html lang="en" data-theme-setting="auto"/);
+  assert.match(HTML_SOURCE, /id="theme-mode-switch" class="segmented theme-mode-switch" role="group" aria-label="Theme mode"/);
+  assert.match(HTML_SOURCE, /id="theme-mode-auto" type="button" class="seg-btn active" aria-pressed="true" data-setting="auto"[^>]*>Auto<\/button>/);
+  assert.match(HTML_SOURCE, /id="theme-mode-light" type="button" class="seg-btn" aria-pressed="false" data-setting="light"[^>]*>Light<\/button>/);
+  assert.match(HTML_SOURCE, /id="theme-mode-dark" type="button" class="seg-btn" aria-pressed="false" data-setting="dark"[^>]*>Dark<\/button>/);
+
+  // The sliding highlight follows the root selection and respects reduced motion
+  assert.match(CSS_SOURCE, /\.theme-mode-switch::before\s*\{[^}]*width:\s*calc\(\(100% - 4px\) \/ 3\);[^}]*transition:\s*transform 140ms ease;/s);
+  assert.match(CSS_SOURCE, /html\[data-theme-setting="light"\] \.theme-mode-switch::before\s*\{\s*transform:\s*translateX\(100%\);\s*\}/);
+  assert.match(CSS_SOURCE, /html\[data-theme-setting="dark"\] \.theme-mode-switch::before\s*\{\s*transform:\s*translateX\(200%\);\s*\}/);
+  assert.match(CSS_SOURCE, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.theme-mode-switch::before\s*\{\s*transition:\s*none;\s*\}\s*\}/);
+
+  // The inline script runs inside <head> before the stylesheet and shares the application storage key
+  const inlineScriptStart = HTML_SOURCE.indexOf("<script>");
+  assert.ok(
+    inlineScriptStart > HTML_SOURCE.indexOf('id="meta-color-scheme"') && inlineScriptStart < HTML_SOURCE.indexOf('<link rel="stylesheet"'),
+    "the inline theme script executes before the stylesheet and the body are parsed",
+  );
+  assert.ok(INLINE_THEME_SCRIPT.includes('getItem("eastronsdm_theme_mode")'), "the inline script reads the application storage key");
+  assert.ok(SOURCE.includes('const THEME_SETTING_STORAGE_KEY = "eastronsdm_theme_mode"'));
+
+  // Pre-paint application: a persisted forced selection lands on the root element and theme metadata
+  const prePaintLight = runInlineThemeScript({ eastronsdm_theme_mode: "light" });
+  assert.equal(prePaintLight.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(prePaintLight.documentElement.getAttribute("data-theme-setting"), "light");
+  assert.equal(prePaintLight.getElementById("meta-theme-color").getAttribute("content"), THEME_PALETTES.light.metaThemeColor);
+  assert.equal(prePaintLight.getElementById("meta-color-scheme").getAttribute("content"), "light");
+  const prePaintDark = runInlineThemeScript({ eastronsdm_theme_mode: "dark" });
+  assert.equal(prePaintDark.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(prePaintDark.documentElement.getAttribute("data-theme-setting"), "dark");
+  assert.equal(prePaintDark.getElementById("meta-theme-color").getAttribute("content"), THEME_PALETTES.dark.metaThemeColor);
+  assert.equal(prePaintDark.getElementById("meta-color-scheme").getAttribute("content"), "dark");
+
+  // Automatic, missing, invalid, and unreadable selections leave the document untouched
+  for (const storedValues of [{}, { eastronsdm_theme_mode: "auto" }, { eastronsdm_theme_mode: "blue" }]) {
+    const untouched = runInlineThemeScript(storedValues);
+    assert.equal(untouched.documentElement.getAttribute("data-theme"), null);
+    assert.equal(untouched.documentElement.getAttribute("data-theme-setting"), null);
+    assert.equal(untouched.getElementById("meta-theme-color").getAttribute("content"), "#0b1120");
+    assert.equal(untouched.getElementById("meta-color-scheme").getAttribute("content"), "dark light");
+  }
+  const blockedStorage = runInlineThemeScript({}, { storageThrows: true });
+  assert.equal(blockedStorage.documentElement.getAttribute("data-theme"), null);
+  assert.equal(blockedStorage.documentElement.getAttribute("data-theme-setting"), null);
 });
 
 // @satisfies REQ-110 REQ-122 TST-069
@@ -1300,7 +1629,7 @@ test("Power (W) is default active tab, meter labels render in cards/legend/detai
   assert.ok(powerIdx > 0 && energyIdx > powerIdx, "Power (W) button precedes Energy (Wh)");
   assert.match(HTML_SOURCE, /id="metric-power"[^>]*class="seg-btn active"/);
   assert.doesNotMatch(HTML_SOURCE, /id="metric-energy"[^>]*class="seg-btn active"/);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v6"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v7"/);
 
   const LABELED_METERS = {
     devices: [
@@ -1948,7 +2277,7 @@ test("History displays color-matched visible-window totals box between #history-
   );
   assert.match(HTML_SOURCE, /id="history-totals"[^>]*class="chart-totals"[^>]*hidden/);
   assert.match(CSS_SOURCE, /\.chart-totals\[hidden\]\s*\{[^}]*display:\s*none;/s);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v6"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v7"/);
 
   const TOTALS_HISTORY = {
     from: 1735682400,

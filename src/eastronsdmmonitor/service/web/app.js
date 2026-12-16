@@ -14,8 +14,11 @@
  *          (REQ-110, REQ-122, REQ-123). Automatically detects browser light/dark
  *          `prefers-color-scheme` with reactive live updates and renders a conditional
  *          dark-theme fallback toggle (enabled by default) only when automatic detection is
- *          unavailable (REQ-128, REQ-129). Complexity: O(buckets x devices) per chart render.
- * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145
+ *          unavailable (REQ-128, REQ-129). A header theme slider (`Auto`, `Light`, `Dark`)
+ *          persists its selection in `localStorage` and lets `Light`/`Dark` override detection
+ *          while `Auto` keeps the automatic behavior (REQ-146 to REQ-151).
+ *          Complexity: O(buckets x devices) per chart render.
+ * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151
  */
 
 const STATUS_URL = "./api/status";
@@ -43,6 +46,14 @@ const GAUGE_SPAN_DEG = GAUGE_END_DEG - GAUGE_START_DEG;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const IOS_DISMISS_STORAGE_KEY = "eastronsdm_ios_install_dismissed";
 const THEME_FALLBACK_STORAGE_KEY = "eastronsdm_fallback_dark_theme";
+
+/**
+ * @brief `localStorage` key holding the header theme slider selection (REQ-150).
+ * @details Stores `auto`, `light`, or `dark`; the inline pre-paint script of `index.html` reads the same
+ *          literal key (REQ-151). Complexity: O(1). Side effects: none.
+ * @satisfies REQ-150
+ */
+const THEME_SETTING_STORAGE_KEY = "eastronsdm_theme_mode";
 
 /**
  * @brief Theme-aware color palettes for PWA metadata, analog gauge SVGs, and stacked history charts (REQ-128).
@@ -155,6 +166,9 @@ const elements = {
   metaColorScheme: document.getElementById("meta-color-scheme"),
   themeToggleWrap: document.getElementById("theme-toggle-wrap"),
   themeDarkToggle: document.getElementById("theme-dark-toggle"),
+  themeModeAutoBtn: document.getElementById("theme-mode-auto"),
+  themeModeLightBtn: document.getElementById("theme-mode-light"),
+  themeModeDarkBtn: document.getElementById("theme-mode-dark"),
   connection: document.getElementById("connection"),
   deviceBadge: document.getElementById("device-badge"),
   headerAlertBadge: document.getElementById("header-alert-badge"),
@@ -216,6 +230,7 @@ const appState = {
   systemSampledAt: "",
   theme: "dark",
   themeMode: "auto",
+  themeSetting: "auto",
   deviceProfile: null,
   peakPowerWatts: 0,
   lastPowerWatts: null,
@@ -333,30 +348,186 @@ function detectThemePreference(env) {
 }
 
 /**
- * @brief Apply the active theme to root attributes, PWA metadata, fallback toggle visibility, and SVG views (REQ-128, REQ-129).
- * @details Sets `data-theme` and `data-theme-mode` on `document.documentElement`, synchronizes
- *          `meta[name="theme-color"]` and `meta[name="color-scheme"]`, shows `#theme-toggle-wrap`
- *          only when `mode === "manual"`, reflects dark state on `#theme-dark-toggle`, and
- *          re-renders the SVG power gauge and historical chart unless `options.rerender === false`.
+ * @brief Normalize a theme slider selection to `auto`, `light`, or `dark` (REQ-146, REQ-150).
+ * @details Maps `light` and `dark` to themselves and every other value (including `null`,
+ *          `undefined`, and unknown strings) to the default `auto`. Complexity: O(1). Side effects: none.
+ * @param {*} setting Raw slider selection.
+ * @return {string} Normalized slider selection.
+ * @satisfies REQ-146 REQ-150
+ */
+function normalizeThemeSetting(setting) {
+  return setting === "light" || setting === "dark" ? setting : "auto";
+}
+
+/**
+ * @brief Resolve the Web Storage object backing the theme slider persistence (REQ-150).
+ * @details Prefers the `storage` member of `env` when present, then the global `localStorage`,
+ *          and returns `null` when neither exposes both `getItem` and `setItem`. Must be called
+ *          inside a `try` block because reading the `localStorage` global throws under opaque
+ *          origins. Complexity: O(1). Side effects: none.
+ * @param {object} env Environment object (`{}` or an override).
+ * @return {object|null} Storage object or `null`.
+ * @satisfies REQ-150
+ */
+function resolveThemeStorage(env) {
+  const storage = Object.prototype.hasOwnProperty.call(env, "storage")
+    ? env.storage
+    : typeof localStorage !== "undefined"
+      ? localStorage
+      : null;
+  return storage && typeof storage.getItem === "function" && typeof storage.setItem === "function"
+    ? storage
+    : null;
+}
+
+/**
+ * @brief Read the persisted theme slider selection from `localStorage` on a best-effort basis (REQ-150).
+ * @details Reads `THEME_SETTING_STORAGE_KEY` and normalizes the value; a missing key, an invalid
+ *          value, unavailable storage, or a throwing storage access all resolve to `auto`.
+ *          Complexity: O(1). Side effects: none.
+ * @param {object} [env] Optional `{ storage }` override for deterministic unit testing.
+ * @return {string} Persisted slider selection or `auto`.
+ * @satisfies REQ-150
+ */
+function readThemeSetting(env) {
+  try {
+    const storage = resolveThemeStorage(env || {});
+    if (storage) {
+      return normalizeThemeSetting(storage.getItem(THEME_SETTING_STORAGE_KEY));
+    }
+  } catch {
+    // Keep the automatic default when storage is unavailable or restricted.
+  }
+  return "auto";
+}
+
+/**
+ * @brief Persist a theme slider selection in `localStorage` on a best-effort basis (REQ-150).
+ * @details Writes the normalized value to `THEME_SETTING_STORAGE_KEY` and swallows storage quota,
+ *          privacy-mode, and access errors. Complexity: O(1). Side effects: one storage write when
+ *          storage is reachable.
+ * @param {string} setting Slider selection (`auto`, `light`, or `dark`).
+ * @param {object} [env] Optional `{ storage }` override for deterministic unit testing.
+ * @return {boolean} `true` when the write completed.
+ * @satisfies REQ-150
+ */
+function persistThemeSetting(setting, env) {
+  try {
+    const storage = resolveThemeStorage(env || {});
+    if (storage) {
+      storage.setItem(THEME_SETTING_STORAGE_KEY, normalizeThemeSetting(setting));
+      return true;
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+  return false;
+}
+
+/**
+ * @brief Resolve the effective theme state from a theme slider selection (REQ-146, REQ-147, REQ-148, REQ-149).
+ * @details `light` and `dark` force that theme in `manual` mode; `auto` delegates to
+ *          `detectThemePreference(env)`, so automatic detection (REQ-128) and the conditional
+ *          fallback (REQ-129) stay unchanged. `fallbackActive` is `true` only when the `auto`
+ *          selection runs without detection and therefore shows the REQ-129 fallback flag.
+ *          Complexity: O(1). Side effects: none.
+ * @param {string} setting Raw slider selection.
+ * @param {object} [env] Optional `{ matchMedia, storage }` override forwarded to `detectThemePreference`.
+ * @return {{setting: string, theme: string, mode: string, autoSupported: boolean, fallbackActive: boolean}} Resolved theme state.
+ * @satisfies REQ-146 REQ-147 REQ-148 REQ-149
+ */
+function resolveThemePreference(setting, env) {
+  const normalized = normalizeThemeSetting(setting);
+  const detected = detectThemePreference(env);
+  if (normalized !== "auto") {
+    return {
+      setting: normalized,
+      theme: normalized,
+      mode: "manual",
+      autoSupported: detected.autoSupported,
+      fallbackActive: false,
+    };
+  }
+  return {
+    setting: "auto",
+    theme: detected.theme,
+    mode: detected.mode,
+    autoSupported: detected.autoSupported,
+    fallbackActive: detected.mode === "manual",
+  };
+}
+
+/**
+ * @brief List the header theme slider buttons with their selection values (REQ-146).
+ * @details Pairs each `#theme-mode-*` button element with `auto`, `light`, or `dark` in display
+ *          order; missing elements stay in the list as `null` and are skipped by the callers.
+ *          Complexity: O(1). Side effects: none.
+ * @return {Array<[object|null, string]>} Button element and selection pairs.
+ * @satisfies REQ-146
+ */
+function themeSettingButtons() {
+  return [
+    [elements.themeModeAutoBtn, "auto"],
+    [elements.themeModeLightBtn, "light"],
+    [elements.themeModeDarkBtn, "dark"],
+  ];
+}
+
+/**
+ * @brief Highlight the theme slider button matching a selection (REQ-146).
+ * @details Toggles the `active` class and the `aria-pressed` attribute of the three header slider
+ *          buttons. Complexity: O(1). Side effects: mutates the slider button DOM state.
+ * @param {string} setting Normalized slider selection.
+ * @return {void} Nothing.
+ * @satisfies REQ-146
+ */
+function syncThemeSettingUI(setting) {
+  for (const [btn, candidate] of themeSettingButtons()) {
+    if (!btn) {
+      continue;
+    }
+    const active = candidate === setting;
+    btn.className = `seg-btn${active ? " active" : ""}`;
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+}
+
+/**
+ * @brief Apply the active theme to root attributes, PWA metadata, theme slider, fallback toggle visibility, and SVG views (REQ-128, REQ-129, REQ-146, REQ-148, REQ-149).
+ * @details Sets `data-theme`, `data-theme-mode`, and `data-theme-setting` on `document.documentElement`,
+ *          synchronizes `meta[name="theme-color"]` and `meta[name="color-scheme"]`, highlights the
+ *          matching slider button, shows `#theme-toggle-wrap` only when `auto` runs without detection
+ *          (the REQ-129 fallback), reflects dark state on `#theme-dark-toggle`, and re-renders the
+ *          SVG power gauge and historical chart unless `options.rerender === false`. An absent
+ *          `options.setting` keeps the current selection, or `auto` when the mode is `auto`.
  *          Complexity: O(1) plus SVG render cost. Side effects: mutates DOM and `appState`.
  * @param {string} theme Target theme (`"light"` or `"dark"`).
  * @param {string} [mode] Theme mode (`"auto"` or `"manual"`, defaults to `appState.themeMode`).
- * @param {object} [options] Optional `{ rerender }` control flag.
- * @return {{theme: string, mode: string, palette: object}} Applied theme snapshot.
- * @satisfies REQ-128 REQ-129
+ * @param {object} [options] Optional `{ rerender, setting }` control flags.
+ * @return {{theme: string, mode: string, setting: string, palette: object}} Applied theme snapshot.
+ * @satisfies REQ-128 REQ-129 REQ-146 REQ-147 REQ-148 REQ-149
  */
 function applyTheme(theme, mode, options) {
   const resolvedTheme = theme === "light" ? "light" : "dark";
   const resolvedMode = mode === "manual" || mode === "auto" ? mode : appState.themeMode;
   const opts = options || {};
   const palette = getThemePalette(resolvedTheme);
+  const resolvedSetting = normalizeThemeSetting(
+    Object.prototype.hasOwnProperty.call(opts, "setting")
+      ? opts.setting
+      : resolvedMode === "auto"
+        ? "auto"
+        : appState.themeSetting,
+  );
 
   appState.theme = resolvedTheme;
   appState.themeMode = resolvedMode;
+  appState.themeSetting = resolvedSetting;
 
   if (document.documentElement && typeof document.documentElement.setAttribute === "function") {
     document.documentElement.setAttribute("data-theme", resolvedTheme);
     document.documentElement.setAttribute("data-theme-mode", resolvedMode);
+    document.documentElement.setAttribute("data-theme-setting", resolvedSetting);
   }
   if (elements.metaThemeColor && typeof elements.metaThemeColor.setAttribute === "function") {
     elements.metaThemeColor.setAttribute("content", palette.metaThemeColor);
@@ -364,8 +535,9 @@ function applyTheme(theme, mode, options) {
   if (elements.metaColorScheme && typeof elements.metaColorScheme.setAttribute === "function") {
     elements.metaColorScheme.setAttribute("content", palette.colorScheme);
   }
+  syncThemeSettingUI(resolvedSetting);
   if (elements.themeToggleWrap) {
-    elements.themeToggleWrap.hidden = resolvedMode !== "manual";
+    elements.themeToggleWrap.hidden = !(resolvedSetting === "auto" && resolvedMode === "manual");
   }
   if (elements.themeDarkToggle) {
     elements.themeDarkToggle.checked = resolvedTheme === "dark";
@@ -378,27 +550,51 @@ function applyTheme(theme, mode, options) {
       renderHistoryChart();
     }
   }
-  return { theme: resolvedTheme, mode: resolvedMode, palette };
+  return { theme: resolvedTheme, mode: resolvedMode, setting: resolvedSetting, palette };
 }
 
 /**
- * @brief Initialize automatic theme detection with reactive media listeners or conditional dark-theme fallback (REQ-128, REQ-129).
- * @details Runs initial detection via `detectThemePreference()`, applies root attributes and
- *          metadata prior to initial SVG rendering, and registers `change` listeners (with legacy
- *          `addListener` fallback) on `prefers-color-scheme` queries when automatic detection is
- *          available. Complexity: O(1). Side effects: updates DOM theme state and binds listeners.
- * @return {{theme: string, mode: string, autoSupported: boolean}} Initial detected theme state.
- * @satisfies REQ-128 REQ-129
+ * @brief Select a theme slider option: persist it, resolve the effective theme, and apply it (REQ-146, REQ-147, REQ-148, REQ-150).
+ * @details Normalizes the selection, writes `THEME_SETTING_STORAGE_KEY` best-effort, resolves the
+ *          theme through `resolveThemePreference()` so `auto` re-follows the current
+ *          `prefers-color-scheme`, and delegates to `applyTheme()` with SVG re-rendering.
+ *          Complexity: O(1) plus SVG render cost. Side effects: one storage write and a DOM theme update.
+ * @param {string} setting Slider selection (`auto`, `light`, or `dark`).
+ * @param {object} [env] Optional `{ matchMedia, storage }` override for deterministic unit testing.
+ * @return {{theme: string, mode: string, setting: string, palette: object, persisted: boolean}} Applied theme snapshot.
+ * @satisfies REQ-146 REQ-147 REQ-148 REQ-150
+ */
+function setThemeSetting(setting, env) {
+  const normalized = normalizeThemeSetting(setting);
+  const persisted = persistThemeSetting(normalized, env);
+  const resolved = resolveThemePreference(normalized, env);
+  const snapshot = applyTheme(resolved.theme, resolved.mode, { setting: resolved.setting });
+  return { ...snapshot, persisted };
+}
+
+/**
+ * @brief Initialize the theme slider from storage with automatic detection, reactive media listeners, or conditional dark-theme fallback (REQ-128, REQ-129, REQ-146, REQ-147, REQ-148, REQ-150).
+ * @details Restores the slider selection via `readThemeSetting()`, resolves the initial state through
+ *          `resolveThemePreference()`, applies root attributes and metadata prior to initial SVG
+ *          rendering, and registers `change` listeners (with legacy `addListener` fallback) on
+ *          `prefers-color-scheme` queries when automatic detection is available. The listeners only
+ *          update the theme while the slider stays on `auto`; forced selections ignore them.
+ *          Complexity: O(1). Side effects: updates DOM theme state and binds listeners.
+ * @return {{setting: string, theme: string, mode: string, autoSupported: boolean, fallbackActive: boolean}} Initial theme state.
+ * @satisfies REQ-128 REQ-129 REQ-146 REQ-147 REQ-148 REQ-150
  */
 function initTheme() {
-  const initial = detectThemePreference();
-  applyTheme(initial.theme, initial.mode, { rerender: false });
+  const initial = resolveThemePreference(readThemeSetting());
+  applyTheme(initial.theme, initial.mode, { rerender: false, setting: initial.setting });
 
   if (initial.autoSupported && typeof window !== "undefined" && typeof window.matchMedia === "function") {
     const handleChange = () => {
-      const updated = detectThemePreference();
+      if (appState.themeSetting !== "auto") {
+        return;
+      }
+      const updated = resolveThemePreference("auto");
       if (updated.theme !== appState.theme || updated.mode !== appState.themeMode) {
-        applyTheme(updated.theme, updated.mode);
+        applyTheme(updated.theme, updated.mode, { setting: "auto" });
       }
     };
     const bindMediaListener = (query) => {
@@ -2826,6 +3022,12 @@ function bindControls() {
     }
   };
 
+  for (const [sliderBtn, setting] of themeSettingButtons()) {
+    on(sliderBtn, "click", () => {
+      setThemeSetting(setting);
+    });
+  }
+
   on(elements.themeDarkToggle, "change", () => {
     const darkEnabled = Boolean(elements.themeDarkToggle && elements.themeDarkToggle.checked);
     const nextTheme = darkEnabled ? "dark" : "light";
@@ -3021,7 +3223,13 @@ window.EastronSDMMonitor = {
   getThemePalette,
   getSeriesColor,
   detectThemePreference,
+  normalizeThemeSetting,
+  readThemeSetting,
+  persistThemeSetting,
+  resolveThemePreference,
+  syncThemeSettingUI,
   applyTheme,
+  setThemeSetting,
   detectDeviceProfile,
   isCompactHistoryProfile,
   applyDeviceProfile,

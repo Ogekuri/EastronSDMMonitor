@@ -3882,7 +3882,7 @@ size).
 
 ---
 
-# app.js | JavaScript | 3061L | 99 symbols | 0 imports | 87 comments
+# app.js | JavaScript | 3269L | 108 symbols | 0 imports | 98 comments
 > Path: `src/eastronsdmmonitor/service/web/app.js`
 - @brief Reverse-proxy-ready, multi-device PWA status application for Eastron SDM Monitor.
 - @details Uses strictly relative same-origin endpoints (`./api/*`, `./sw.js`) with
@@ -3896,40 +3896,48 @@ manages Service Worker registration and RFC 8291/8292 Web Push subscriptions
 (REQ-110, REQ-122, REQ-123). Automatically detects browser light/dark
 `prefers-color-scheme` with reactive live updates and renders a conditional
 dark-theme fallback toggle (enabled by default) only when automatic detection is
-unavailable (REQ-128, REQ-129). Complexity: O(buckets x devices) per chart render.
-- @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145
+unavailable (REQ-128, REQ-129). A header theme slider (`Auto`, `Light`, `Dark`)
+persists its selection in `localStorage` and lets `Light`/`Dark` override detection
+while `Auto` keeps the automatic behavior (REQ-146 to REQ-151).
+Complexity: O(buckets x devices) per chart render.
+- @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151
 
 ## Definitions
 
-- const `const STATUS_URL = "./api/status";` (L21)
-- const `const HISTORY_URL = "./api/history";` (L22)
-- const `const PUSH_VAPID_URL = "./api/push/vapid-public-key";` (L23)
-- const `const PUSH_SUBSCRIBE_URL = "./api/push/subscribe";` (L24)
-- const `const PUSH_UNSUBSCRIBE_URL = "./api/push/unsubscribe";` (L25)
-- const `const PUSH_TEST_URL = "./api/push/test";` (L26)
-- const `const SW_URL = "./sw.js";` (L27)
-- const `const POLL_INTERVAL_MS = 2000;` (L29)
-- const `const CLOCK_INTERVAL_MS = 1000;` (L30)
-- const `const HISTORY_REFRESH_MS = 30000;` (L31)
-- const `const MIN_ZOOM_SPAN_SECONDS = 60;` (L32)
-- const `const MAX_ZOOM_SPAN_SECONDS = 366 * 86400;` (L33)
-- const `const ENERGY_MIN_PRESET_SECONDS = 3600;` (L34)
-- const `const ENERGY_MINUTE_MAX_SPAN_SECONDS = 6 * 3600;` (L35)
-- const `const ENERGY_HOUR_MAX_SPAN_SECONDS = 7 * 86400;` (L36)
-- const `const ENERGY_DAY_MAX_SPAN_SECONDS = 90 * 86400;` (L37)
-- const `const DEFAULT_THRESHOLD_WATTS = 4200;` (L38)
-- const `const WARNING_MARGIN_RATIO = 0.8;` (L39)
-- const `const GAUGE_START_DEG = -135;` (L40)
-- const `const GAUGE_END_DEG = 135;` (L41)
-- const `const GAUGE_SPAN_DEG = GAUGE_END_DEG - GAUGE_START_DEG;` (L42)
-- const `const SVG_NS = "http://www.w3.org/2000/svg";` (L43)
-- const `const IOS_DISMISS_STORAGE_KEY = "eastronsdm_ios_install_dismissed";` (L44)
-- const `const THEME_FALLBACK_STORAGE_KEY = "eastronsdm_fallback_dark_theme";` (L45)
-- const `const THEME_PALETTES = Object.freeze({` (L52)
+- const `const STATUS_URL = "./api/status";` (L24)
+- const `const HISTORY_URL = "./api/history";` (L25)
+- const `const PUSH_VAPID_URL = "./api/push/vapid-public-key";` (L26)
+- const `const PUSH_SUBSCRIBE_URL = "./api/push/subscribe";` (L27)
+- const `const PUSH_UNSUBSCRIBE_URL = "./api/push/unsubscribe";` (L28)
+- const `const PUSH_TEST_URL = "./api/push/test";` (L29)
+- const `const SW_URL = "./sw.js";` (L30)
+- const `const POLL_INTERVAL_MS = 2000;` (L32)
+- const `const CLOCK_INTERVAL_MS = 1000;` (L33)
+- const `const HISTORY_REFRESH_MS = 30000;` (L34)
+- const `const MIN_ZOOM_SPAN_SECONDS = 60;` (L35)
+- const `const MAX_ZOOM_SPAN_SECONDS = 366 * 86400;` (L36)
+- const `const ENERGY_MIN_PRESET_SECONDS = 3600;` (L37)
+- const `const ENERGY_MINUTE_MAX_SPAN_SECONDS = 6 * 3600;` (L38)
+- const `const ENERGY_HOUR_MAX_SPAN_SECONDS = 7 * 86400;` (L39)
+- const `const ENERGY_DAY_MAX_SPAN_SECONDS = 90 * 86400;` (L40)
+- const `const DEFAULT_THRESHOLD_WATTS = 4200;` (L41)
+- const `const WARNING_MARGIN_RATIO = 0.8;` (L42)
+- const `const GAUGE_START_DEG = -135;` (L43)
+- const `const GAUGE_END_DEG = 135;` (L44)
+- const `const GAUGE_SPAN_DEG = GAUGE_END_DEG - GAUGE_START_DEG;` (L45)
+- const `const SVG_NS = "http://www.w3.org/2000/svg";` (L46)
+- const `const IOS_DISMISS_STORAGE_KEY = "eastronsdm_ios_install_dismissed";` (L47)
+- const `const THEME_FALLBACK_STORAGE_KEY = "eastronsdm_fallback_dark_theme";` (L48)
+- const `const THEME_SETTING_STORAGE_KEY = "eastronsdm_theme_mode";` (L56)
+- @brief `localStorage` key holding the header theme slider selection (REQ-150).
+- @details Stores `auto`, `light`, or `dark`; the inline pre-paint script of `index.html` reads the same
+literal key (REQ-151). Complexity: O(1). Side effects: none.
+- @satisfies REQ-150
+- const `const THEME_PALETTES = Object.freeze({` (L63)
 - @brief Theme-aware color palettes for PWA metadata, analog gauge SVGs, and stacked history charts (REQ-128).
 - @details Defines WCAG-AA dark and light palettes synchronized with CSS custom properties in `styles.css`.
 - @satisfies REQ-128
-### fn `function getThemePalette(theme)` (L255-258)
+### fn `function getThemePalette(theme)` (L270-273)
 - @brief Return the SVG and metadata palette matching the requested theme (REQ-128).
 - @details Maps `"light"` to `THEME_PALETTES.light` and all other values to `THEME_PALETTES.dark`.
 Complexity: O(1). Side effects: none.
@@ -3937,7 +3945,7 @@ Complexity: O(1). Side effects: none.
 - @return {object} Immutable theme palette object.
 - @satisfies REQ-128
 
-### fn `function getSeriesColor(index, theme)` (L270-274)
+### fn `function getSeriesColor(index, theme)` (L285-289)
 - @brief Return the theme-synchronized series color for a zero-based meter index (REQ-128, REQ-133, REQ-145).
 - @details Centralizes meter color lookup on `getThemePalette(theme).series` so Dashboard sensor tiles,
 History stacked bars, History visible totals, and History legend share exact color parity across
@@ -3947,7 +3955,7 @@ dark and light themes. Complexity: O(1). Side effects: none.
 - @return {string} CSS hex color string.
 - @satisfies REQ-128 REQ-133 REQ-145
 
-### fn `function detectThemePreference(env)` (L287-333)
+### fn `function detectThemePreference(env)` (L302-348)
 - @brief Detect browser `prefers-color-scheme` or resolve the conditional dark-theme fallback (REQ-128, REQ-129).
 - @details Treats automatic detection as available only when `matchMedia` executes without throwing
 and at least one of `(prefers-color-scheme: dark)` or `(prefers-color-scheme: light)`
@@ -3958,43 +3966,123 @@ defaulting to `"dark"` (dark flag enabled). Complexity: O(1). Side effects: none
 - @return {{theme: string, mode: string, autoSupported: boolean}} Resolved theme state.
 - @satisfies REQ-128 REQ-129
 
-### fn `const queryMedia = (query) => (hasEnvMatchMedia ? source.matchMedia(query) : window.matchMedia(query))` (L296-307)
+### fn `const queryMedia = (query) => (hasEnvMatchMedia ? source.matchMedia(query) : window.matchMedia(query))` (L311-322)
 
-### fn `function applyTheme(theme, mode, options)` (L348-382)
-- @brief Apply the active theme to root attributes, PWA metadata, fallback toggle visibility, and SVG views (REQ-128, REQ-129).
-- @details Sets `data-theme` and `data-theme-mode` on `document.documentElement`, synchronizes
-`meta[name="theme-color"]` and `meta[name="color-scheme"]`, shows `#theme-toggle-wrap`
-only when `mode === "manual"`, reflects dark state on `#theme-dark-toggle`, and
-re-renders the SVG power gauge and historical chart unless `options.rerender === false`.
+### fn `function normalizeThemeSetting(setting)` (L358-360)
+- @brief Normalize a theme slider selection to `auto`, `light`, or `dark` (REQ-146, REQ-150).
+- @details Maps `light` and `dark` to themselves and every other value (including `null`,
+`undefined`, and unknown strings) to the default `auto`. Complexity: O(1). Side effects: none.
+- @param {*} setting Raw slider selection.
+- @return {string} Normalized slider selection.
+- @satisfies REQ-146 REQ-150
+
+### fn `function resolveThemeStorage(env)` (L372-381)
+- @brief Resolve the Web Storage object backing the theme slider persistence (REQ-150).
+- @details Prefers the `storage` member of `env` when present, then the global `localStorage`,
+and returns `null` when neither exposes both `getItem` and `setItem`. Must be called
+inside a `try` block because reading the `localStorage` global throws under opaque
+origins. Complexity: O(1). Side effects: none.
+- @param {object} env Environment object (`{}` or an override).
+- @return {object|null} Storage object or `null`.
+- @satisfies REQ-150
+
+### fn `function readThemeSetting(env)` (L392-402)
+- @brief Read the persisted theme slider selection from `localStorage` on a best-effort basis (REQ-150).
+- @details Reads `THEME_SETTING_STORAGE_KEY` and normalizes the value; a missing key, an invalid
+value, unavailable storage, or a throwing storage access all resolve to `auto`.
+Complexity: O(1). Side effects: none.
+- @param {object} [env] Optional `{ storage }` override for deterministic unit testing.
+- @return {string} Persisted slider selection or `auto`.
+- @satisfies REQ-150
+
+### fn `function persistThemeSetting(setting, env)` (L414-425)
+- @brief Persist a theme slider selection in `localStorage` on a best-effort basis (REQ-150).
+- @details Writes the normalized value to `THEME_SETTING_STORAGE_KEY` and swallows storage quota,
+privacy-mode, and access errors. Complexity: O(1). Side effects: one storage write when
+storage is reachable.
+- @param {string} setting Slider selection (`auto`, `light`, or `dark`).
+- @param {object} [env] Optional `{ storage }` override for deterministic unit testing.
+- @return {boolean} `true` when the write completed.
+- @satisfies REQ-150
+
+### fn `function resolveThemePreference(setting, env)` (L439-458)
+- @brief Resolve the effective theme state from a theme slider selection (REQ-146, REQ-147, REQ-148, REQ-149).
+- @details `light` and `dark` force that theme in `manual` mode; `auto` delegates to
+`detectThemePreference(env)`, so automatic detection (REQ-128) and the conditional
+fallback (REQ-129) stay unchanged. `fallbackActive` is `true` only when the `auto`
+selection runs without detection and therefore shows the REQ-129 fallback flag.
+Complexity: O(1). Side effects: none.
+- @param {string} setting Raw slider selection.
+- @param {object} [env] Optional `{ matchMedia, storage }` override forwarded to `detectThemePreference`.
+- @return {{setting: string, theme: string, mode: string, autoSupported: boolean, fallbackActive: boolean}} Resolved theme state.
+- @satisfies REQ-146 REQ-147 REQ-148 REQ-149
+
+### fn `function themeSettingButtons()` (L468-474)
+- @brief List the header theme slider buttons with their selection values (REQ-146).
+- @details Pairs each `#theme-mode-*` button element with `auto`, `light`, or `dark` in display
+order; missing elements stay in the list as `null` and are skipped by the callers.
+Complexity: O(1). Side effects: none.
+- @return {Array<[object|null, string]>} Button element and selection pairs.
+- @satisfies REQ-146
+
+### fn `function syncThemeSettingUI(setting)` (L484-493)
+- @brief Highlight the theme slider button matching a selection (REQ-146).
+- @details Toggles the `active` class and the `aria-pressed` attribute of the three header slider
+buttons. Complexity: O(1). Side effects: mutates the slider button DOM state.
+- @param {string} setting Normalized slider selection.
+- @return {void} Nothing.
+- @satisfies REQ-146
+
+### fn `function applyTheme(theme, mode, options)` (L510-554)
+- @brief Apply the active theme to root attributes, PWA metadata, theme slider, fallback toggle visibility, and SVG views (REQ-128, REQ-129, REQ-146, REQ-148, REQ-149).
+- @details Sets `data-theme`, `data-theme-mode`, and `data-theme-setting` on `document.documentElement`,
+synchronizes `meta[name="theme-color"]` and `meta[name="color-scheme"]`, highlights the
+matching slider button, shows `#theme-toggle-wrap` only when `auto` runs without detection
+(the REQ-129 fallback), reflects dark state on `#theme-dark-toggle`, and re-renders the
+SVG power gauge and historical chart unless `options.rerender === false`. An absent
+`options.setting` keeps the current selection, or `auto` when the mode is `auto`.
 Complexity: O(1) plus SVG render cost. Side effects: mutates DOM and `appState`.
 - @param {string} theme Target theme (`"light"` or `"dark"`).
 - @param {string} [mode] Theme mode (`"auto"` or `"manual"`, defaults to `appState.themeMode`).
-- @param {object} [options] Optional `{ rerender }` control flag.
-- @return {{theme: string, mode: string, palette: object}} Applied theme snapshot.
-- @satisfies REQ-128 REQ-129
+- @param {object} [options] Optional `{ rerender, setting }` control flags.
+- @return {{theme: string, mode: string, setting: string, palette: object}} Applied theme snapshot.
+- @satisfies REQ-128 REQ-129 REQ-146 REQ-147 REQ-148 REQ-149
 
-### fn `function initTheme()` (L393-423)
-- @brief Initialize automatic theme detection with reactive media listeners or conditional dark-theme fallback (REQ-128, REQ-129).
-- @details Runs initial detection via `detectThemePreference()`, applies root attributes and
-metadata prior to initial SVG rendering, and registers `change` listeners (with legacy
-`addListener` fallback) on `prefers-color-scheme` queries when automatic detection is
-available. Complexity: O(1). Side effects: updates DOM theme state and binds listeners.
-- @return {{theme: string, mode: string, autoSupported: boolean}} Initial detected theme state.
-- @satisfies REQ-128 REQ-129
+### fn `function setThemeSetting(setting, env)` (L567-573)
+- @brief Select a theme slider option: persist it, resolve the effective theme, and apply it (REQ-146, REQ-147, REQ-148, REQ-150).
+- @details Normalizes the selection, writes `THEME_SETTING_STORAGE_KEY` best-effort, resolves the
+theme through `resolveThemePreference()` so `auto` re-follows the current
+`prefers-color-scheme`, and delegates to `applyTheme()` with SVG re-rendering.
+Complexity: O(1) plus SVG render cost. Side effects: one storage write and a DOM theme update.
+- @param {string} setting Slider selection (`auto`, `light`, or `dark`).
+- @param {object} [env] Optional `{ matchMedia, storage }` override for deterministic unit testing.
+- @return {{theme: string, mode: string, setting: string, palette: object, persisted: boolean}} Applied theme snapshot.
+- @satisfies REQ-146 REQ-147 REQ-148 REQ-150
 
-### fn `const handleChange = () =>` (L398-403)
+### fn `function initTheme()` (L586-619)
+- @brief Initialize the theme slider from storage with automatic detection, reactive media listeners, or conditional dark-theme fallback (REQ-128, REQ-129, REQ-146, REQ-147, REQ-148, REQ-150).
+- @details Restores the slider selection via `readThemeSetting()`, resolves the initial state through
+`resolveThemePreference()`, applies root attributes and metadata prior to initial SVG
+rendering, and registers `change` listeners (with legacy `addListener` fallback) on
+`prefers-color-scheme` queries when automatic detection is available. The listeners only
+update the theme while the slider stays on `auto`; forced selections ignore them.
+Complexity: O(1). Side effects: updates DOM theme state and binds listeners.
+- @return {{setting: string, theme: string, mode: string, autoSupported: boolean, fallbackActive: boolean}} Initial theme state.
+- @satisfies REQ-128 REQ-129 REQ-146 REQ-147 REQ-148 REQ-150
 
-### fn `const bindMediaListener = (query) =>` (L404-418)
+### fn `const handleChange = () =>` (L591-599)
 
-### fn `function detectDeviceProfile(env)` (L431-507)
+### fn `const bindMediaListener = (query) =>` (L600-614)
+
+### fn `function detectDeviceProfile(env)` (L627-703)
 - @brief Classify client device type, OS (including iPadOS), PWA standalone mode, orientation, and input mode (REQ-121).
 - @param {object} [env] Optional environment override for deterministic unit testing.
 - @return {object} Device profile `{ deviceType, os, standalone, orientation, inputMode, label }`.
 - @satisfies REQ-121
 
-### fn `const safeQueryMatches = (query) =>` (L442-452)
+### fn `const safeQueryMatches = (query) =>` (L638-648)
 
-### fn `function syncIosInstallGuidance(profile)` (L517-525)
+### fn `function syncIosInstallGuidance(profile)` (L713-721)
 - @brief Synchronize inline iOS Home-Screen install guidance controls inside `#push-controls` (REQ-110, REQ-122).
 - @details Shows the inline install steps and "How to Install" button exclusively when running
 in non-standalone iOS Safari so users see why Push is disabled even if the top banner
@@ -4002,7 +4090,7 @@ was dismissed or scrolled out of view. Complexity: O(1).
 - @param {object} profile Output of `detectDeviceProfile`.
 - @satisfies REQ-110 REQ-122
 
-### fn `function isCompactHistoryProfile(profile)` (L535-538)
+### fn `function isCompactHistoryProfile(profile)` (L731-734)
 - @brief Determine whether a client profile requires compact mobile portrait History chart geometry (REQ-121, REQ-125).
 - @details Returns `true` when `deviceType === "mobile"` and `orientation === "portrait"`.
 Complexity: O(1). Side effects: none.
@@ -4010,17 +4098,17 @@ Complexity: O(1). Side effects: none.
 - @return {boolean} `true` for mobile portrait compact chart layout.
 - @satisfies REQ-121 REQ-125
 
-### fn `function applyDeviceProfile(profile)` (L545-571)
+### fn `function applyDeviceProfile(profile)` (L741-767)
 - @brief Apply the detected device profile to `document.documentElement`, header badge, iOS install guides, and compact chart layout (REQ-121, REQ-122, REQ-125).
 - @param {object} profile Output of `detectDeviceProfile`.
 - @satisfies REQ-121 REQ-122 REQ-125
 
-### fn `function computeGaugeMaxScale(thresholdWatts)` (L578-592)
+### fn `function computeGaugeMaxScale(thresholdWatts)` (L774-788)
 - @brief Round a power ceiling up to a clean pressure-gauge full-scale step (`>= 1.35 * threshold`) (REQ-124).
 - @param {number} thresholdWatts Alert threshold in Watts.
 - @return {number} Clean positive dial maximum in Watts.
 
-### fn `function computeGaugeModel(watts, thresholdWatts, options)` (L602-677)
+### fn `function computeGaugeModel(watts, thresholdWatts, options)` (L798-873)
 - @brief Compute the complete geometric and semantic model of the 270-degree analog pressure gauge (REQ-124).
 - @param {number|null|undefined} watts Current combined active power in Watts.
 - @param {number|null|undefined} thresholdWatts Alert threshold in Watts.
@@ -4028,9 +4116,9 @@ Complexity: O(1). Side effects: none.
 - @return {object} Pure gauge model used by SVG rendering and deterministic unit tests.
 - @satisfies REQ-124
 
-### fn `const valueToAngle = (value) =>` (L614-617)
+### fn `const valueToAngle = (value) =>` (L810-813)
 
-### fn `function polarToCartesian(cx, cy, radius, angleDeg)` (L687-693)
+### fn `function polarToCartesian(cx, cy, radius, angleDeg)` (L883-889)
 - @brief Convert polar coordinates (0 deg = 12 o'clock, clockwise positive) to SVG Cartesian coordinates.
 - @param {number} cx Center X.
 - @param {number} cy Center Y.
@@ -4038,7 +4126,7 @@ Complexity: O(1). Side effects: none.
 - @param {number} angleDeg Angle in degrees.
 - @return {{x: number, y: number}} Point coordinates.
 
-### fn `function describeArc(cx, cy, radius, startDeg, endDeg)` (L704-709)
+### fn `function describeArc(cx, cy, radius, startDeg, endDeg)` (L900-905)
 - @brief Build an SVG arc path string between two angles in degrees.
 - @param {number} cx Center X.
 - @param {number} cy Center Y.
@@ -4047,31 +4135,31 @@ Complexity: O(1). Side effects: none.
 - @param {number} endDeg End angle in degrees.
 - @return {string} SVG path `d` attribute.
 
-### fn `function createSvgEl(tag, attrs, text)` (L718-732)
+### fn `function createSvgEl(tag, attrs, text)` (L914-928)
 - @brief Create an SVG element safely with attributes in both real browsers and DOM stubs.
 - @param {string} tag SVG element tag name.
 - @param {object} [attrs] Map of attributes to apply.
 - @param {string} [text] Optional text content.
 - @return {object} Created SVG element.
 
-### fn `function formatPower(watts)` (L739-748)
+### fn `function formatPower(watts)` (L935-944)
 - @brief Format power in Watts or Kilowatts cleanly.
 - @param {number|null|undefined} watts Power in Watts.
 - @return {string} Formatted text or em-dash.
 
-### fn `function formatEnergy(wh)` (L755-764)
+### fn `function formatEnergy(wh)` (L951-960)
 - @brief Format energy in Watt-hours or Kilowatt-hours cleanly.
 - @param {number|null|undefined} wh Energy in Wh.
 - @return {string} Formatted text or em-dash.
 
-### fn `function renderPowerGauge(watts, thresholdWatts, alerting)` (L773-1015)
+### fn `function renderPowerGauge(watts, thresholdWatts, alerting)` (L969-1211)
 - @brief Render the precision SVG 270-degree analog pressure-gauge power dial (REQ-124).
 - @param {number|null} watts Combined active power in Watts.
 - @param {number} thresholdWatts Alert threshold in Watts.
 - @param {object|null} alerting Current alerting snapshot.
 - @satisfies REQ-124
 
-### fn `function computeZoomWindow(from, to, factor, anchorRatio, minSpan)` (L1027-1037)
+### fn `function computeZoomWindow(from, to, factor, anchorRatio, minSpan)` (L1223-1233)
 - @brief Compute a zoomed `[from, to]` epoch window anchored at `anchorRatio` (REQ-127).
 - @param {number} from Current start epoch seconds.
 - @param {number} to Current end epoch seconds.
@@ -4081,7 +4169,7 @@ Complexity: O(1). Side effects: none.
 - @return {{from: number, to: number}} Clamped zoomed bounds.
 - @satisfies REQ-127
 
-### fn `function resolveEnergyBucket(spanSeconds)` (L1048-1060)
+### fn `function resolveEnergyBucket(spanSeconds)` (L1244-1256)
 - @brief Resolve the fixed Energy (Wh) bucket parameter for a history window span (REQ-126, REQ-144).
 - @details Maps `<= 6h` (`21600s`) to `"60"` (1 min), `> 6h..7d` (`<= 604800s`) to `"3600"` (1 hour),
 `> 7d..90d` (`<= 7776000s`) to `"86400"` (1 day), and `> 90d` to `"month"` (1 UTC calendar month).
@@ -4090,16 +4178,16 @@ Complexity: O(1). Side effects: none.
 - @return {string} Fixed `/api/history` `bucket` query value (`"60"`, `"3600"`, `"86400"`, or `"month"`).
 - @satisfies REQ-126 REQ-144
 
-### fn `function formatAxisTime(epoch, spanSeconds, bucketUnit)` (L1069-1082)
+### fn `function formatAxisTime(epoch, spanSeconds, bucketUnit)` (L1265-1278)
 - @brief Format an epoch timestamp for X-axis labels adapted to the window span and bucket unit.
 - @param {number} epoch UTC epoch seconds.
 - @param {number} spanSeconds Total chart span in seconds.
 - @param {string} [bucketUnit] Optional bucket unit (`"month"` or `"seconds"`).
 - @return {string} Compact label.
 
-### fn `const pad = (v) => String(v).padStart(2, "0")` (L1071-1074)
+### fn `const pad = (v) => String(v).padStart(2, "0")` (L1267-1270)
 
-### fn `function deviceDisplayName(dev)` (L1092-1098)
+### fn `function deviceDisplayName(dev)` (L1288-1294)
 - @brief Resolve the display name for a meter device, preferring its configured label over raw ID (REQ-096, REQ-132).
 - @details Returns the trimmed `dev.label` when present and non-empty; otherwise falls back to `dev.id`.
 Complexity: O(1). Side effects: none.
@@ -4107,7 +4195,7 @@ Complexity: O(1). Side effects: none.
 - @return {string} Human-readable device display name.
 - @satisfies REQ-096 REQ-132
 
-### fn `function computeChartModel(historyData, options)` (L1112-1361)
+### fn `function computeChartModel(historyData, options)` (L1308-1557)
 - @brief Compute the stacked bar chart geometry and Y-axis scaling for Energy or Power (REQ-115, REQ-125, REQ-126, REQ-132, REQ-133).
 - @details Resolves each meter display name by preferring live `deviceLabels` from `/api/status`
 when the meter ID is present (clearing stale `/api/history` labels if explicitly removed),
@@ -4119,27 +4207,27 @@ and anchors edge X-axis ticks cleanly so labels never clip. Complexity: O(device
 - @return {object} Pure chart layout model for SVG rendering and unit testing.
 - @satisfies REQ-115 REQ-121 REQ-125 REQ-126 REQ-132 REQ-133
 
-### fn `const mapValueToHeight = (val) =>` (L1235-1243)
+### fn `const mapValueToHeight = (val) =>` (L1431-1439)
 
-### fn `function formatBucketDuration(seconds, bucketUnit)` (L1369-1383)
+### fn `function formatBucketDuration(seconds, bucketUnit)` (L1565-1579)
 - @brief Format a bucket duration into a concise label.
 - @param {number} seconds Duration in seconds.
 - @param {string} [bucketUnit] Optional bucket unit (`"month"` or `"seconds"`).
 - @return {string} Label such as `1m`, `15m`, `1h`, `1d`, or `1M`.
 
-### fn `function epochToLocalInput(epoch)` (L1390-1394)
+### fn `function epochToLocalInput(epoch)` (L1586-1590)
 - @brief Format an epoch timestamp into an HTML `datetime-local` input string (`YYYY-MM-DDTHH:MM`).
 - @param {number} epoch UTC epoch seconds.
 - @return {string} Local datetime input string.
 
-### fn `const pad = (v) => String(v).padStart(2, "0")` (L1392-1401)
+### fn `const pad = (v) => String(v).padStart(2, "0")` (L1588-1597)
 
-### fn `function renderHistoryDetail(bar, model)` (L1401-1435)
+### fn `function renderHistoryDetail(bar, model)` (L1597-1631)
 - @brief Render the detail inspector line for a selected or hovered chart bucket (REQ-127).
 - @param {object} bar Rendered bar object from `computeChartModel`.
 - @param {object} model Chart model.
 
-### fn `function renderHistoryTotals(model)` (L1445-1486)
+### fn `function renderHistoryTotals(model)` (L1641-1682)
 - @brief Render the visible-window energy totals box with color-matched per-sensor breakdown and combined sum (REQ-128, REQ-133).
 - @details Displayed between `#history-detail` and `#history-legend` in both Power (`W`) and Energy (`Wh`) modes.
 Hides and clears `#history-totals` when no history model is available. Complexity: O(devices).
@@ -4147,65 +4235,65 @@ Side effects: mutates `#history-totals` DOM subtree and `hidden` state.
 - @param {object|null} model Chart model produced by `computeChartModel`, or `null` when no history data is loaded.
 - @satisfies REQ-128 REQ-133
 
-### fn `function renderHistoryLegend(model)` (L1493-1532)
+### fn `function renderHistoryLegend(model)` (L1689-1728)
 - @brief Render the interactive clickable per-meter legend below the chart with latest readings (REQ-126, REQ-132).
 - @param {object} model Chart model produced by `computeChartModel`.
 - @satisfies REQ-126 REQ-132
 
-### fn `function renderHistoryChart()` (L1539-1804)
+### fn `function renderHistoryChart()` (L1735-2000)
 - @brief Render the stacked vertical bar chart SVG with brush drag zoom, wheel zoom, and bar inspection (REQ-125, REQ-126, REQ-127).
 - @return {object|null} Computed chart model.
 - @satisfies REQ-125 REQ-126 REQ-127
 
-### fn `const clientToSvgX = (clientX) =>` (L1712-1721)
+### fn `const clientToSvgX = (clientX) =>` (L1908-1917)
 
-### fn `const clampPlotX = (svgX) => Math.max(model.padLeft, Math.min(model.padLeft + model.plotW, svgX))` (L1722-1729)
+### fn `const clampPlotX = (svgX) => Math.max(model.padLeft, Math.min(model.padLeft + model.plotW, svgX))` (L1918-1925)
 
-### fn `const beginDrag = (clientX) =>` (L1724-1729)
+### fn `const beginDrag = (clientX) =>` (L1920-1925)
 
-### fn `const moveDrag = (clientX) =>` (L1730-1739)
+### fn `const moveDrag = (clientX) =>` (L1926-1935)
 
-### fn `const endDrag = (clientX) =>` (L1740-1757)
+### fn `const endDrag = (clientX) =>` (L1936-1953)
 
-### fn `function activeHistorySpanSeconds()` (L1810-1818)
+### fn `function activeHistorySpanSeconds()` (L2006-2014)
 - @brief Compute the active history window span in seconds from `appState.history`.
 - @return {number} Active window span in seconds (`>= MIN_ZOOM_SPAN_SECONDS`).
 
-### fn `function syncHistoryControls()` (L1824-1858)
+### fn `function syncHistoryControls()` (L2020-2054)
 - @brief Sync history control inputs, preset visibility, bucket lock, and active states with `appState.history` (REQ-125, REQ-126, REQ-144).
 - @satisfies REQ-125 REQ-126 REQ-144
 
-### fn `function setHistoryWindow(from, to, live)` (L1866-1876)
+### fn `function setHistoryWindow(from, to, live)` (L2062-2072)
 - @brief Update the active history window and fetch higher-resolution buckets from `./api/history` (REQ-125, REQ-127).
 - @param {number} from Start epoch seconds.
 - @param {number} to End epoch seconds.
 - @param {boolean} live Whether window tracks live time.
 
-### fn `async function fetchHistory()` (L1883-1926)
+### fn `async function fetchHistory()` (L2079-2122)
 - @brief Fetch bucketed historical consumption from `./api/history` with same-origin credentials (REQ-115, REQ-125, REQ-144).
 - @return {Promise<object|null>} Parsed history document or `null` on failure.
 - @satisfies REQ-115 REQ-125 REQ-144
 
-### fn `function showAuthBanner(statusCode)` (L1933-1941)
+### fn `function showAuthBanner(statusCode)` (L2129-2137)
 - @brief Display the reverse-proxy re-authentication prompt on HTTP 401/403 (REQ-120).
 - @param {number} statusCode HTTP status code (`401` or `403`).
 - @satisfies REQ-120
 
-### fn `function hideAuthBanner()` (L1946-1950)
+### fn `function hideAuthBanner()` (L2142-2146)
 - @brief Hide the reverse-proxy re-authentication banner once authenticated polls succeed.
 
-### fn `function urlBase64ToUint8Array(base64Url)` (L1957-1966)
+### fn `function urlBase64ToUint8Array(base64Url)` (L2153-2162)
 - @brief Convert a base64url VAPID public key string into a `Uint8Array` for `pushManager.subscribe`.
 - @param {string} base64Url Base64url-encoded public key.
 - @return {Uint8Array} Raw 65-byte key buffer.
 
-### fn `function updatePushUi(feedback, isError)` (L1974-2011)
+### fn `function updatePushUi(feedback, isError)` (L2170-2207)
 - @brief Update the Web Push control buttons, inline iOS install guidance, and status summary text (REQ-110, REQ-122, REQ-123).
 - @param {string} [feedback] Optional transient status message.
 - @param {boolean} [isError] When `true`, styles feedback as an error.
 - @satisfies REQ-110 REQ-122 REQ-123
 
-### fn `async function prefetchVapidPublicKey()` (L2023-2049)
+### fn `async function prefetchVapidPublicKey()` (L2219-2245)
 - @brief Prefetch and cache the server VAPID public key from `./api/push/vapid-public-key` (REQ-117, REQ-120, REQ-123).
 - @details Preloads the base64url VAPID public key into `appState.vapidPublicKey` during startup
 so `toggleWebPushSubscription()` can invoke `pushManager.subscribe()` immediately after
@@ -4215,7 +4303,7 @@ network or HTTP failures without disrupting startup. Complexity: O(1).
 - @return {Promise<string|null>} Cached base64url public key or `null` when unavailable.
 - @satisfies REQ-117 REQ-120 REQ-123
 
-### fn `async function initServiceWorkerAndPush()` (L2060-2087)
+### fn `async function initServiceWorkerAndPush()` (L2256-2283)
 - @brief Register the relative-scope Service Worker, await active readiness, inspect existing subscription, and prefetch the VAPID key (REQ-117, REQ-120, REQ-123).
 - @details Awaits `navigator.serviceWorker.ready` (with safe fallback when unavailable in stub or
 restricted environments) so `appState.swRegistration` holds an active registration, then
@@ -4224,7 +4312,7 @@ Complexity: O(1).
 - @return {Promise<void>} Resolves once SW state and VAPID prefetch complete.
 - @satisfies REQ-117 REQ-120 REQ-123
 
-### fn `async function toggleWebPushSubscription()` (L2098-2188)
+### fn `async function toggleWebPushSubscription()` (L2294-2384)
 - @brief Subscribe or unsubscribe this browser/iOS PWA from background Web Push alerts (REQ-117, REQ-120, REQ-123).
 - @details Preserves iOS Safari transient user activation by calling `Notification.requestPermission()`
 and immediately invoking `pushManager.subscribe()` with the prefetched `appState.vapidPublicKey`
@@ -4233,36 +4321,36 @@ before posting the resulting subscription to `./api/push/subscribe`. Complexity:
 - @return {Promise<void>} Resolves when subscription state is synchronized with the server.
 - @satisfies REQ-117 REQ-120 REQ-123
 
-### fn `async function sendTestWebPush()` (L2194-2223)
+### fn `async function sendTestWebPush()` (L2390-2419)
 - @brief Trigger a live server-side Web Push test notification via `POST ./api/push/test` (REQ-117).
 - @return {Promise<void>} Resolves once server dispatch report returns.
 
-### fn `function maybeNotifyForeground(alerting)` (L2229-2250)
+### fn `function maybeNotifyForeground(alerting)` (L2425-2446)
 - @brief Emit a deduplicated foreground browser notification on alert edge transitions when no push subscription is active.
 - @param {object|null} alerting Current alerting snapshot.
 
-### fn `function setConnection(text, online)` (L2257-2263)
+### fn `function setConnection(text, online)` (L2453-2459)
 - @brief Update the top-level connection status badge.
 - @param {string} text Status description.
 - @param {boolean} online True when the latest poll succeeded.
 
-### fn `function formatBytes(bytes)` (L2270-2279)
+### fn `function formatBytes(bytes)` (L2466-2475)
 - @brief Format a byte count into binary units.
 - @param {number} bytes Byte count to format.
 - @return {string} Human-readable size text.
 
-### fn `function formatUptime(seconds)` (L2286-2293)
+### fn `function formatUptime(seconds)` (L2482-2489)
 - @brief Format an elapsed second count as H:MM:SS.
 - @param {number} seconds Duration in seconds.
 - @return {string} Formatted duration string.
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L2291-2299)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L2487-2495)
 
-### fn `function renderApplication(application)` (L2299-2323)
+### fn `function renderApplication(application)` (L2495-2519)
 - @brief Render the application metadata and redacted effective configuration.
 - @param {object} application Application record from `./api/status`.
 
-### fn `function renderMeters(view)` (L2335-2409)
+### fn `function renderMeters(view)` (L2531-2605)
 - @brief Render only cached measurements; null is unavailable and zero is a reading (REQ-096, REQ-097).
 - @details Displays configured meter label as card title with raw device ID as subtitle,
 falling back to device ID when unlabeled, updates `appState.latestMeters`
@@ -4272,7 +4360,7 @@ the previous poll. Complexity: O(devices). Side effects: updates `appState.lates
 - @return {boolean} `true` when the device-to-label mapping changed compared to the previous poll.
 - @satisfies REQ-096 REQ-097 REQ-132
 
-### fn `function renderGaugeMeters(view)` (L2420-2502)
+### fn `function renderGaugeMeters(view)` (L2616-2698)
 - @brief Render compact per-sensor live detail tiles beneath the Dashboard gauge KPI boxes with History color parity (REQ-128, REQ-145).
 - @details Displays one `.gauge-meter` tile per configured meter with theme-synchronized left accent border and swatch,
 configured meter label (falling back to raw ID), live Active power, positive load share percentage, and
@@ -4281,157 +4369,166 @@ Complexity: O(devices). Side effects: mutates `#gauge-meters` DOM subtree and `h
 - @param {object|null|undefined} view REST `application.meters` snapshot containing `devices` and `totals`.
 - @satisfies REQ-128 REQ-145
 
-### fn `function alertStateLabel(state)` (L2509-2520)
+### fn `function alertStateLabel(state)` (L2705-2716)
 - @brief Map one alerting FSM state token to a human-readable badge label.
 - @param {string} state Canonical state (`normal`, `arming`, `armed`, `disarming`).
 - @return {string} Display label.
 
-### fn `function renderAlerting(alerting)` (L2527-2629)
+### fn `function renderAlerting(alerting)` (L2723-2825)
 - @brief Render configured alerting settings, live state, hysteresis progress, Pushover, RS-485 physical alarm, and redacted Web Push status (REQ-110).
 - @param {object|null|undefined} alerting REST snapshot from `application.alerting`.
 - @satisfies REQ-110
 
-### fn `function renderThreads(threads)` (L2635-2663)
+### fn `function renderThreads(threads)` (L2831-2859)
 - @brief Render the service thread registry table.
 - @param {Array<object>} threads Slot status records from `./api/status`.
 
-### fn `function renderSystem(system)` (L2669-2688)
+### fn `function renderSystem(system)` (L2865-2884)
 - @brief Render CPU, load average, and memory utilization gauges.
 - @param {object|null} system System metrics snapshot from `./api/status`.
 
-### fn `function renderClock(epoch)` (L2694-2707)
+### fn `function renderClock(epoch)` (L2890-2903)
 - @brief Render the local and UTC clock header.
 - @param {number} epoch Epoch seconds from REST or 0 for local wall clock.
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L2699-2714)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L2895-2910)
 
-### fn `async function fetchStatus()` (L2714-2729)
+### fn `async function fetchStatus()` (L2910-2925)
 - @brief Fetch the cached status JSON document from `./api/status` with same-origin credentials (REQ-069, REQ-077, REQ-120).
 - @return {Promise<object>} Parsed status document.
 - @satisfies REQ-069 REQ-077 REQ-120
 
-### fn `function resolveLivePowerWatts(application)` (L2736-2750)
+### fn `function resolveLivePowerWatts(application)` (L2932-2946)
 - @brief Extract live combined active power in Watts from status payload.
 - @param {object} application Application object from `/api/status`.
 - @return {number|null} Active power in Watts or `null`.
 
-### fn `async function poll()` (L2756-2800)
+### fn `async function poll()` (L2952-2996)
 - @brief Execute one status poll cycle and refresh all dashboard panels (REQ-077).
 - @satisfies REQ-077
 
-### fn `function setActiveTab(tab)` (L2806-2817)
+### fn `function setActiveTab(tab)` (L3002-3013)
 - @brief Switch active mobile bottom tab (`dashboard`, `history`, `meters`, `system`).
 - @param {string} tab Target tab identifier.
 
-### fn `function bindControls()` (L2822-3016)
+### fn `function bindControls()` (L3018-3218)
 - @brief Wire all interactive UI event listeners cleanly (idempotent on startup).
 
-### fn `const on = (el, eventName, handler) =>` (L2823-2827)
+### fn `const on = (el, eventName, handler) =>` (L3019-3023)
 
-### fn `const refreshProfile = () =>` (L3010-3013)
+### fn `const refreshProfile = () =>` (L3212-3215)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`STATUS_URL`|const||21||
-|`HISTORY_URL`|const||22||
-|`PUSH_VAPID_URL`|const||23||
-|`PUSH_SUBSCRIBE_URL`|const||24||
-|`PUSH_UNSUBSCRIBE_URL`|const||25||
-|`PUSH_TEST_URL`|const||26||
-|`SW_URL`|const||27||
-|`POLL_INTERVAL_MS`|const||29||
-|`CLOCK_INTERVAL_MS`|const||30||
-|`HISTORY_REFRESH_MS`|const||31||
-|`MIN_ZOOM_SPAN_SECONDS`|const||32||
-|`MAX_ZOOM_SPAN_SECONDS`|const||33||
-|`ENERGY_MIN_PRESET_SECONDS`|const||34||
-|`ENERGY_MINUTE_MAX_SPAN_SECONDS`|const||35||
-|`ENERGY_HOUR_MAX_SPAN_SECONDS`|const||36||
-|`ENERGY_DAY_MAX_SPAN_SECONDS`|const||37||
-|`DEFAULT_THRESHOLD_WATTS`|const||38||
-|`WARNING_MARGIN_RATIO`|const||39||
-|`GAUGE_START_DEG`|const||40||
-|`GAUGE_END_DEG`|const||41||
-|`GAUGE_SPAN_DEG`|const||42||
-|`SVG_NS`|const||43||
-|`IOS_DISMISS_STORAGE_KEY`|const||44||
-|`THEME_FALLBACK_STORAGE_KEY`|const||45||
-|`THEME_PALETTES`|const||52||
-|`getThemePalette`|fn||255-258|function getThemePalette(theme)|
-|`getSeriesColor`|fn||270-274|function getSeriesColor(index, theme)|
-|`detectThemePreference`|fn||287-333|function detectThemePreference(env)|
-|`queryMedia`|fn||296-307|const queryMedia = (query) => (hasEnvMatchMedia ? source....|
-|`applyTheme`|fn||348-382|function applyTheme(theme, mode, options)|
-|`initTheme`|fn||393-423|function initTheme()|
-|`handleChange`|fn||398-403|const handleChange = () =>|
-|`bindMediaListener`|fn||404-418|const bindMediaListener = (query) =>|
-|`detectDeviceProfile`|fn||431-507|function detectDeviceProfile(env)|
-|`safeQueryMatches`|fn||442-452|const safeQueryMatches = (query) =>|
-|`syncIosInstallGuidance`|fn||517-525|function syncIosInstallGuidance(profile)|
-|`isCompactHistoryProfile`|fn||535-538|function isCompactHistoryProfile(profile)|
-|`applyDeviceProfile`|fn||545-571|function applyDeviceProfile(profile)|
-|`computeGaugeMaxScale`|fn||578-592|function computeGaugeMaxScale(thresholdWatts)|
-|`computeGaugeModel`|fn||602-677|function computeGaugeModel(watts, thresholdWatts, options)|
-|`valueToAngle`|fn||614-617|const valueToAngle = (value) =>|
-|`polarToCartesian`|fn||687-693|function polarToCartesian(cx, cy, radius, angleDeg)|
-|`describeArc`|fn||704-709|function describeArc(cx, cy, radius, startDeg, endDeg)|
-|`createSvgEl`|fn||718-732|function createSvgEl(tag, attrs, text)|
-|`formatPower`|fn||739-748|function formatPower(watts)|
-|`formatEnergy`|fn||755-764|function formatEnergy(wh)|
-|`renderPowerGauge`|fn||773-1015|function renderPowerGauge(watts, thresholdWatts, alerting)|
-|`computeZoomWindow`|fn||1027-1037|function computeZoomWindow(from, to, factor, anchorRatio,...|
-|`resolveEnergyBucket`|fn||1048-1060|function resolveEnergyBucket(spanSeconds)|
-|`formatAxisTime`|fn||1069-1082|function formatAxisTime(epoch, spanSeconds, bucketUnit)|
-|`pad`|fn||1071-1074|const pad = (v) => String(v).padStart(2, "0")|
-|`deviceDisplayName`|fn||1092-1098|function deviceDisplayName(dev)|
-|`computeChartModel`|fn||1112-1361|function computeChartModel(historyData, options)|
-|`mapValueToHeight`|fn||1235-1243|const mapValueToHeight = (val) =>|
-|`formatBucketDuration`|fn||1369-1383|function formatBucketDuration(seconds, bucketUnit)|
-|`epochToLocalInput`|fn||1390-1394|function epochToLocalInput(epoch)|
-|`pad`|fn||1392-1401|const pad = (v) => String(v).padStart(2, "0")|
-|`renderHistoryDetail`|fn||1401-1435|function renderHistoryDetail(bar, model)|
-|`renderHistoryTotals`|fn||1445-1486|function renderHistoryTotals(model)|
-|`renderHistoryLegend`|fn||1493-1532|function renderHistoryLegend(model)|
-|`renderHistoryChart`|fn||1539-1804|function renderHistoryChart()|
-|`clientToSvgX`|fn||1712-1721|const clientToSvgX = (clientX) =>|
-|`clampPlotX`|fn||1722-1729|const clampPlotX = (svgX) => Math.max(model.padLeft, Math...|
-|`beginDrag`|fn||1724-1729|const beginDrag = (clientX) =>|
-|`moveDrag`|fn||1730-1739|const moveDrag = (clientX) =>|
-|`endDrag`|fn||1740-1757|const endDrag = (clientX) =>|
-|`activeHistorySpanSeconds`|fn||1810-1818|function activeHistorySpanSeconds()|
-|`syncHistoryControls`|fn||1824-1858|function syncHistoryControls()|
-|`setHistoryWindow`|fn||1866-1876|function setHistoryWindow(from, to, live)|
-|`fetchHistory`|fn||1883-1926|async function fetchHistory()|
-|`showAuthBanner`|fn||1933-1941|function showAuthBanner(statusCode)|
-|`hideAuthBanner`|fn||1946-1950|function hideAuthBanner()|
-|`urlBase64ToUint8Array`|fn||1957-1966|function urlBase64ToUint8Array(base64Url)|
-|`updatePushUi`|fn||1974-2011|function updatePushUi(feedback, isError)|
-|`prefetchVapidPublicKey`|fn||2023-2049|async function prefetchVapidPublicKey()|
-|`initServiceWorkerAndPush`|fn||2060-2087|async function initServiceWorkerAndPush()|
-|`toggleWebPushSubscription`|fn||2098-2188|async function toggleWebPushSubscription()|
-|`sendTestWebPush`|fn||2194-2223|async function sendTestWebPush()|
-|`maybeNotifyForeground`|fn||2229-2250|function maybeNotifyForeground(alerting)|
-|`setConnection`|fn||2257-2263|function setConnection(text, online)|
-|`formatBytes`|fn||2270-2279|function formatBytes(bytes)|
-|`formatUptime`|fn||2286-2293|function formatUptime(seconds)|
-|`pad`|fn||2291-2299|const pad = (value) => String(value).padStart(2, "0")|
-|`renderApplication`|fn||2299-2323|function renderApplication(application)|
-|`renderMeters`|fn||2335-2409|function renderMeters(view)|
-|`renderGaugeMeters`|fn||2420-2502|function renderGaugeMeters(view)|
-|`alertStateLabel`|fn||2509-2520|function alertStateLabel(state)|
-|`renderAlerting`|fn||2527-2629|function renderAlerting(alerting)|
-|`renderThreads`|fn||2635-2663|function renderThreads(threads)|
-|`renderSystem`|fn||2669-2688|function renderSystem(system)|
-|`renderClock`|fn||2694-2707|function renderClock(epoch)|
-|`pad`|fn||2699-2714|const pad = (value) => String(value).padStart(2, "0")|
-|`fetchStatus`|fn||2714-2729|async function fetchStatus()|
-|`resolveLivePowerWatts`|fn||2736-2750|function resolveLivePowerWatts(application)|
-|`poll`|fn||2756-2800|async function poll()|
-|`setActiveTab`|fn||2806-2817|function setActiveTab(tab)|
-|`bindControls`|fn||2822-3016|function bindControls()|
-|`on`|fn||2823-2827|const on = (el, eventName, handler) =>|
-|`refreshProfile`|fn||3010-3013|const refreshProfile = () =>|
+|`STATUS_URL`|const||24||
+|`HISTORY_URL`|const||25||
+|`PUSH_VAPID_URL`|const||26||
+|`PUSH_SUBSCRIBE_URL`|const||27||
+|`PUSH_UNSUBSCRIBE_URL`|const||28||
+|`PUSH_TEST_URL`|const||29||
+|`SW_URL`|const||30||
+|`POLL_INTERVAL_MS`|const||32||
+|`CLOCK_INTERVAL_MS`|const||33||
+|`HISTORY_REFRESH_MS`|const||34||
+|`MIN_ZOOM_SPAN_SECONDS`|const||35||
+|`MAX_ZOOM_SPAN_SECONDS`|const||36||
+|`ENERGY_MIN_PRESET_SECONDS`|const||37||
+|`ENERGY_MINUTE_MAX_SPAN_SECONDS`|const||38||
+|`ENERGY_HOUR_MAX_SPAN_SECONDS`|const||39||
+|`ENERGY_DAY_MAX_SPAN_SECONDS`|const||40||
+|`DEFAULT_THRESHOLD_WATTS`|const||41||
+|`WARNING_MARGIN_RATIO`|const||42||
+|`GAUGE_START_DEG`|const||43||
+|`GAUGE_END_DEG`|const||44||
+|`GAUGE_SPAN_DEG`|const||45||
+|`SVG_NS`|const||46||
+|`IOS_DISMISS_STORAGE_KEY`|const||47||
+|`THEME_FALLBACK_STORAGE_KEY`|const||48||
+|`THEME_SETTING_STORAGE_KEY`|const||56||
+|`THEME_PALETTES`|const||63||
+|`getThemePalette`|fn||270-273|function getThemePalette(theme)|
+|`getSeriesColor`|fn||285-289|function getSeriesColor(index, theme)|
+|`detectThemePreference`|fn||302-348|function detectThemePreference(env)|
+|`queryMedia`|fn||311-322|const queryMedia = (query) => (hasEnvMatchMedia ? source....|
+|`normalizeThemeSetting`|fn||358-360|function normalizeThemeSetting(setting)|
+|`resolveThemeStorage`|fn||372-381|function resolveThemeStorage(env)|
+|`readThemeSetting`|fn||392-402|function readThemeSetting(env)|
+|`persistThemeSetting`|fn||414-425|function persistThemeSetting(setting, env)|
+|`resolveThemePreference`|fn||439-458|function resolveThemePreference(setting, env)|
+|`themeSettingButtons`|fn||468-474|function themeSettingButtons()|
+|`syncThemeSettingUI`|fn||484-493|function syncThemeSettingUI(setting)|
+|`applyTheme`|fn||510-554|function applyTheme(theme, mode, options)|
+|`setThemeSetting`|fn||567-573|function setThemeSetting(setting, env)|
+|`initTheme`|fn||586-619|function initTheme()|
+|`handleChange`|fn||591-599|const handleChange = () =>|
+|`bindMediaListener`|fn||600-614|const bindMediaListener = (query) =>|
+|`detectDeviceProfile`|fn||627-703|function detectDeviceProfile(env)|
+|`safeQueryMatches`|fn||638-648|const safeQueryMatches = (query) =>|
+|`syncIosInstallGuidance`|fn||713-721|function syncIosInstallGuidance(profile)|
+|`isCompactHistoryProfile`|fn||731-734|function isCompactHistoryProfile(profile)|
+|`applyDeviceProfile`|fn||741-767|function applyDeviceProfile(profile)|
+|`computeGaugeMaxScale`|fn||774-788|function computeGaugeMaxScale(thresholdWatts)|
+|`computeGaugeModel`|fn||798-873|function computeGaugeModel(watts, thresholdWatts, options)|
+|`valueToAngle`|fn||810-813|const valueToAngle = (value) =>|
+|`polarToCartesian`|fn||883-889|function polarToCartesian(cx, cy, radius, angleDeg)|
+|`describeArc`|fn||900-905|function describeArc(cx, cy, radius, startDeg, endDeg)|
+|`createSvgEl`|fn||914-928|function createSvgEl(tag, attrs, text)|
+|`formatPower`|fn||935-944|function formatPower(watts)|
+|`formatEnergy`|fn||951-960|function formatEnergy(wh)|
+|`renderPowerGauge`|fn||969-1211|function renderPowerGauge(watts, thresholdWatts, alerting)|
+|`computeZoomWindow`|fn||1223-1233|function computeZoomWindow(from, to, factor, anchorRatio,...|
+|`resolveEnergyBucket`|fn||1244-1256|function resolveEnergyBucket(spanSeconds)|
+|`formatAxisTime`|fn||1265-1278|function formatAxisTime(epoch, spanSeconds, bucketUnit)|
+|`pad`|fn||1267-1270|const pad = (v) => String(v).padStart(2, "0")|
+|`deviceDisplayName`|fn||1288-1294|function deviceDisplayName(dev)|
+|`computeChartModel`|fn||1308-1557|function computeChartModel(historyData, options)|
+|`mapValueToHeight`|fn||1431-1439|const mapValueToHeight = (val) =>|
+|`formatBucketDuration`|fn||1565-1579|function formatBucketDuration(seconds, bucketUnit)|
+|`epochToLocalInput`|fn||1586-1590|function epochToLocalInput(epoch)|
+|`pad`|fn||1588-1597|const pad = (v) => String(v).padStart(2, "0")|
+|`renderHistoryDetail`|fn||1597-1631|function renderHistoryDetail(bar, model)|
+|`renderHistoryTotals`|fn||1641-1682|function renderHistoryTotals(model)|
+|`renderHistoryLegend`|fn||1689-1728|function renderHistoryLegend(model)|
+|`renderHistoryChart`|fn||1735-2000|function renderHistoryChart()|
+|`clientToSvgX`|fn||1908-1917|const clientToSvgX = (clientX) =>|
+|`clampPlotX`|fn||1918-1925|const clampPlotX = (svgX) => Math.max(model.padLeft, Math...|
+|`beginDrag`|fn||1920-1925|const beginDrag = (clientX) =>|
+|`moveDrag`|fn||1926-1935|const moveDrag = (clientX) =>|
+|`endDrag`|fn||1936-1953|const endDrag = (clientX) =>|
+|`activeHistorySpanSeconds`|fn||2006-2014|function activeHistorySpanSeconds()|
+|`syncHistoryControls`|fn||2020-2054|function syncHistoryControls()|
+|`setHistoryWindow`|fn||2062-2072|function setHistoryWindow(from, to, live)|
+|`fetchHistory`|fn||2079-2122|async function fetchHistory()|
+|`showAuthBanner`|fn||2129-2137|function showAuthBanner(statusCode)|
+|`hideAuthBanner`|fn||2142-2146|function hideAuthBanner()|
+|`urlBase64ToUint8Array`|fn||2153-2162|function urlBase64ToUint8Array(base64Url)|
+|`updatePushUi`|fn||2170-2207|function updatePushUi(feedback, isError)|
+|`prefetchVapidPublicKey`|fn||2219-2245|async function prefetchVapidPublicKey()|
+|`initServiceWorkerAndPush`|fn||2256-2283|async function initServiceWorkerAndPush()|
+|`toggleWebPushSubscription`|fn||2294-2384|async function toggleWebPushSubscription()|
+|`sendTestWebPush`|fn||2390-2419|async function sendTestWebPush()|
+|`maybeNotifyForeground`|fn||2425-2446|function maybeNotifyForeground(alerting)|
+|`setConnection`|fn||2453-2459|function setConnection(text, online)|
+|`formatBytes`|fn||2466-2475|function formatBytes(bytes)|
+|`formatUptime`|fn||2482-2489|function formatUptime(seconds)|
+|`pad`|fn||2487-2495|const pad = (value) => String(value).padStart(2, "0")|
+|`renderApplication`|fn||2495-2519|function renderApplication(application)|
+|`renderMeters`|fn||2531-2605|function renderMeters(view)|
+|`renderGaugeMeters`|fn||2616-2698|function renderGaugeMeters(view)|
+|`alertStateLabel`|fn||2705-2716|function alertStateLabel(state)|
+|`renderAlerting`|fn||2723-2825|function renderAlerting(alerting)|
+|`renderThreads`|fn||2831-2859|function renderThreads(threads)|
+|`renderSystem`|fn||2865-2884|function renderSystem(system)|
+|`renderClock`|fn||2890-2903|function renderClock(epoch)|
+|`pad`|fn||2895-2910|const pad = (value) => String(value).padStart(2, "0")|
+|`fetchStatus`|fn||2910-2925|async function fetchStatus()|
+|`resolveLivePowerWatts`|fn||2932-2946|function resolveLivePowerWatts(application)|
+|`poll`|fn||2952-2996|async function poll()|
+|`setActiveTab`|fn||3002-3013|function setActiveTab(tab)|
+|`bindControls`|fn||3018-3218|function bindControls()|
+|`on`|fn||3019-3023|const on = (el, eventName, handler) =>|
+|`refreshProfile`|fn||3212-3215|const refreshProfile = () =>|
 
 
 ---
@@ -4449,7 +4546,7 @@ O(1) per fetch or push event.
 
 ## Definitions
 
-- const `const CACHE_NAME = "eastronsdmmonitor-shell-v6";` (L15)
+- const `const CACHE_NAME = "eastronsdmmonitor-shell-v7";` (L15)
 - const `const SHELL_ASSETS = [` (L16)
 ### fn `async function syncAppBadge(badgeCount)` (L109-122)
 - @brief Update the OS home-screen app badge when supported (iOS 16.4+ PWA, Chromium).
@@ -5472,9 +5569,9 @@ skeleton module stays a valid, testable library unit.
 | **REQ-054** | `src/eastronsdmmonitor/core.rs:dispatch (L242)` |
 | **REQ-056** | `src/eastronsdmmonitor/core.rs:run (L324)` |
 | **REQ-067** | `src/eastronsdmmonitor/core.rs:run (L324)` |
-| **REQ-069** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2714)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
+| **REQ-069** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2910)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
 | **REQ-070** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L509)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L561)` |
-| **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2714)`, `src/eastronsdmmonitor/service/web/app.js:poll (L2756)` |
+| **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2910)`, `src/eastronsdmmonitor/service/web/app.js:poll (L2952)` |
 | **REQ-087** | `src/eastronsdmmonitor/config.rs:parse_meters (L401)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
 | **REQ-088** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
 | **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L153)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
@@ -5484,8 +5581,8 @@ skeleton module stays a valid, testable library unit.
 | **REQ-093** | `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L243)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L277)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L808)` |
 | **REQ-094** | `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
 | **REQ-095** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
-| **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1092)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2335)` |
-| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2335)` |
+| **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1288)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2531)` |
+| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs:publish (L187)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2531)` |
 | **REQ-098** | `src/eastronsdmmonitor/config.rs:validate_data_dir (L434)`, `src/eastronsdmmonitor/config.rs:resolve_data_dir (L448)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L528)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L348)` |
 | **REQ-099** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/capture.rs:publish (L187)` |
 | **REQ-100** | `src/eastronsdmmonitor/config.rs:ALERTING (L572)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L216)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
@@ -5498,29 +5595,29 @@ skeleton module stays a valid, testable library unit.
 | **REQ-107** | `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L539)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
 | **REQ-108** | `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L504)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
 | **REQ-109** | `src/eastronsdmmonitor/config.rs:redact_sensitive_config (L508)`, `src/eastronsdmmonitor/service/alerting.rs:publish (L570)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)` |
-| **REQ-110** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L517)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1974)`, `src/eastronsdmmonitor/service/web/app.js:renderAlerting (L2527)` |
+| **REQ-110** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L713)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2170)`, `src/eastronsdmmonitor/service/web/app.js:renderAlerting (L2723)` |
 | **REQ-111** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L477)`, `src/eastronsdmmonitor/config.rs:LOGGING (L637)` |
 | **REQ-112** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L477)`, `src/eastronsdmmonitor/config.rs:LOGGING (L637)`, `src/eastronsdmmonitor/service/alerting.rs:run (L799)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L135)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L188)`, `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
 | **REQ-113** | `src/eastronsdmmonitor/service/syslog.rs:open (L159)` |
 | **REQ-114** | `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L509)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L561)` |
-| **REQ-115** | `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L1883)` |
+| **REQ-115** | `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1308)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L2079)` |
 | **REQ-116** | `src/eastronsdmmonitor/service/history.rs:days_from_civil (L120)`, `src/eastronsdmmonitor/service/history.rs:build_month_buckets (L150)` |
-| **REQ-117** | `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2023)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2060)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2098)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L402)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L445)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L567)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L1010)` |
+| **REQ-117** | `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2219)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2256)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2294)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L402)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L445)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L567)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L1010)` |
 | **REQ-118** | `src/eastronsdmmonitor/service/web_push.rs:send (L204)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L475)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L567)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L606)` |
 | **REQ-119** | `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1162)`, `src/eastronsdmmonitor/service/web_push.rs:send (L204)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L475)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L520)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L606)` |
-| **REQ-120** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:showAuthBanner (L1933)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2023)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2060)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2098)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2714)` |
-| **REQ-121** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectDeviceProfile (L431)`, `src/eastronsdmmonitor/service/web/app.js:isCompactHistoryProfile (L535)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L545)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)` |
-| **REQ-122** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L517)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L545)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1974)` |
-| **REQ-123** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L1974)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2023)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2060)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2098)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
-| **REQ-124** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeGaugeModel (L602)`, `src/eastronsdmmonitor/service/web/app.js:renderPowerGauge (L773)` |
-| **REQ-125** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:isCompactHistoryProfile (L535)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L545)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1539)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L1824)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L1883)` |
-| **REQ-126** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveEnergyBucket (L1048)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1493)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1539)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L1824)` |
-| **REQ-127** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeZoomWindow (L1027)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1539)` |
-| **REQ-128** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:THEME_PALETTES (L52)`, `src/eastronsdmmonitor/service/web/app.js:getThemePalette (L255)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L270)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L287)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L348)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L393)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryTotals (L1445)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2420)` |
-| **REQ-129** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L287)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L348)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L393)` |
+| **REQ-120** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:showAuthBanner (L2129)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2219)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2256)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2294)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L2910)` |
+| **REQ-121** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectDeviceProfile (L627)`, `src/eastronsdmmonitor/service/web/app.js:isCompactHistoryProfile (L731)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L741)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1308)` |
+| **REQ-122** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L713)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L741)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2170)` |
+| **REQ-123** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2170)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2219)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2256)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2294)`, `src/eastronsdmmonitor/service/web/sw.js (file)` |
+| **REQ-124** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeGaugeModel (L798)`, `src/eastronsdmmonitor/service/web/app.js:renderPowerGauge (L969)` |
+| **REQ-125** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:isCompactHistoryProfile (L731)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L741)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1308)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1735)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L2020)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L2079)` |
+| **REQ-126** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveEnergyBucket (L1244)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1308)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1689)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1735)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L2020)` |
+| **REQ-127** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeZoomWindow (L1223)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1735)` |
+| **REQ-128** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:THEME_PALETTES (L63)`, `src/eastronsdmmonitor/service/web/app.js:getThemePalette (L270)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L285)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L302)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L510)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L586)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryTotals (L1641)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2616)` |
+| **REQ-129** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L302)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L510)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L586)` |
 | **REQ-130** | `src/eastronsdmmonitor/config.rs:HTTP (L304)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L694)`, `src/eastronsdmmonitor/config.rs:validate_config (L954)` |
-| **REQ-132** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1092)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1493)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2335)` |
-| **REQ-133** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L270)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1112)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryTotals (L1445)` |
+| **REQ-132** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1288)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1308)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1689)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2531)` |
+| **REQ-133** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L285)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1308)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryTotals (L1641)` |
 | **REQ-134** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L694)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
 | **REQ-135** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
 | **REQ-136** | `src/eastronsdmmonitor/service/auto_update.rs:validate_https_url (L213)`, `src/eastronsdmmonitor/service/auto_update.rs:get_bytes (L262)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
@@ -5531,6 +5628,12 @@ skeleton module stays a valid, testable library unit.
 | **REQ-141** | `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
 | **REQ-142** | `src/eastronsdmmonitor/service/auto_update.rs:write_pending_update_marker (L816)`, `src/eastronsdmmonitor/service/auto_update.rs:production_restart (L1044)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)` |
 | **REQ-143** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L660)`, `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1162)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1586)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L520)` |
-| **REQ-144** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveEnergyBucket (L1048)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L1824)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L1883)` |
-| **REQ-145** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L270)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2420)` |
+| **REQ-144** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveEnergyBucket (L1244)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L2020)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L2079)` |
+| **REQ-145** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L285)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2616)` |
+| **REQ-146** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:normalizeThemeSetting (L358)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemePreference (L439)`, `src/eastronsdmmonitor/service/web/app.js:themeSettingButtons (L468)`, `src/eastronsdmmonitor/service/web/app.js:syncThemeSettingUI (L484)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L510)`, `src/eastronsdmmonitor/service/web/app.js:setThemeSetting (L567)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L586)` |
+| **REQ-147** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemePreference (L439)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L510)`, `src/eastronsdmmonitor/service/web/app.js:setThemeSetting (L567)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L586)` |
+| **REQ-148** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemePreference (L439)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L510)`, `src/eastronsdmmonitor/service/web/app.js:setThemeSetting (L567)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L586)` |
+| **REQ-149** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemePreference (L439)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L510)` |
+| **REQ-150** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:THEME_SETTING_STORAGE_KEY (L56)`, `src/eastronsdmmonitor/service/web/app.js:normalizeThemeSetting (L358)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemeStorage (L372)`, `src/eastronsdmmonitor/service/web/app.js:readThemeSetting (L392)`, `src/eastronsdmmonitor/service/web/app.js:persistThemeSetting (L414)`, `src/eastronsdmmonitor/service/web/app.js:setThemeSetting (L567)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L586)` |
+| **REQ-151** | `src/eastronsdmmonitor/service/web/app.js (file)` |
 | **TST-008** | `src/eastronsdmmonitor/config.rs:load_display (L1235)` |

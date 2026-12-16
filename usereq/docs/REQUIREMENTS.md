@@ -473,6 +473,12 @@ Options:
 - **REQ-143**: MUST verify and remove `pending_update.json` once `Running`, dispatch Pushover (`auto_update:pushover-priority`, if configured) and Web Push notifications (pruning `404`/`410`, preserving REQ-119 redaction), and log errors as non-fatal warnings.
 - **REQ-144**: MUST sum Energy (`Wh`) bars into fixed intervals by window span: 1 minute (`<= 6h`), 1 hour (`> 6h..7d`), 1 day (`> 7d..90d`), and 1 UTC calendar month (`> 90d`).
 - **REQ-145**: MUST display per-sensor live tiles below gauge KPI boxes with configured labels, active power, load share, voltage/current or error text, and theme-synchronized History series colors.
+- **REQ-146**: MUST display a three-option theme slider (`Auto`, `Light`, `Dark`) as the first control of the application header, with `Auto` selected by default.
+- **REQ-147**: MUST keep the REQ-128 automatic detection and the REQ-129 conditional fallback unchanged while the theme slider stays on `Auto`.
+- **REQ-148**: MUST force the selected `Light` or `Dark` theme while it is selected, ignoring `prefers-color-scheme` changes until the slider returns to `Auto`.
+- **REQ-149**: MUST hide the REQ-129 fallback flag while the slider forces `Light` or `Dark`, showing it only on `Auto` without automatic detection.
+- **REQ-150**: MUST persist the theme slider selection in `localStorage` under a dedicated key on a best-effort basis and restore the valid stored value at application startup, defaulting to `Auto`.
+- **REQ-151**: MUST apply a persisted forced `Light` or `Dark` selection to the root element and theme metadata before first paint to prevent a theme flash.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -550,3 +556,4 @@ Options:
 - **TST-076**: MUST verify REQ-134, REQ-135, REQ-111, DES-112, DES-113, and DES-135 for `auto_update` schema defaults/hot-reload, four-slot supervisor, `update` debug section, `EASTRON_TARGET_TRIPLE`, and `/api/status` `auto_update` telemetry.
 - **TST-077**: MUST verify REQ-136 through REQ-143 and DES-136 to DES-137 with mocked transports and temp dirs: allowlist, SHA-256, extraction, smoke-test, backoff, deferral, marker, Pushover, and Web Push dispatch with `410` pruning.
 - **TST-078**: MUST verify REQ-121, REQ-123, REQ-125, REQ-128, REQ-133, and REQ-145 under Node: compact mobile chart without dead space or label clipping, dashboard sensor tiles, dark/light color parity, totals DOM order, and SW cache bump.
+- **TST-079**: MUST verify REQ-146 to REQ-151 under Node with a stub DOM: default `Auto`, forced `Light`/`Dark` overriding detection changes, fallback flag visibility, `localStorage` persistence and restore, and pre-paint application.

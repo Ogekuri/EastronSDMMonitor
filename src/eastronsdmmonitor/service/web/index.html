@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-device="desktop" data-os="other" data-standalone="false" data-orientation="landscape">
+<html lang="en" data-theme-setting="auto" data-device="desktop" data-os="other" data-standalone="false" data-orientation="landscape">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -10,6 +10,31 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="SDM Monitor">
   <meta name="description" content="Eastron SDM Monitor — live power pressure gauge, historical consumption analytics, and Web Push alerts.">
+  <script>
+    // Apply a persisted forced theme slider selection before first paint (REQ-151).
+    // The storage key literal mirrors THEME_SETTING_STORAGE_KEY in app.js.
+    (function applyPersistedThemeSetting() {
+      var setting = null;
+      try {
+        setting = localStorage.getItem("eastronsdm_theme_mode");
+      } catch {
+        return;
+      }
+      if (setting !== "light" && setting !== "dark") {
+        return;
+      }
+      document.documentElement.setAttribute("data-theme", setting);
+      document.documentElement.setAttribute("data-theme-setting", setting);
+      var metaThemeColor = document.querySelector('meta[name="theme-color"]');
+      var metaColorScheme = document.querySelector('meta[name="color-scheme"]');
+      if (metaThemeColor) {
+        metaThemeColor.setAttribute("content", setting === "light" ? "#f1f5f9" : "#0b1120");
+      }
+      if (metaColorScheme) {
+        metaColorScheme.setAttribute("content", setting);
+      }
+    })();
+  </script>
   <title>Eastron SDM Monitor</title>
   <link rel="manifest" href="./manifest.webmanifest" crossorigin="use-credentials">
   <link rel="icon" href="./favicon.ico" sizes="any">
@@ -33,6 +58,11 @@
       </div>
     </div>
     <div class="header-badges">
+      <div id="theme-mode-switch" class="segmented theme-mode-switch" role="group" aria-label="Theme mode">
+        <button id="theme-mode-auto" type="button" class="seg-btn active" aria-pressed="true" data-setting="auto" title="Follow the browser theme">Auto</button>
+        <button id="theme-mode-light" type="button" class="seg-btn" aria-pressed="false" data-setting="light" title="Always use the light theme">Light</button>
+        <button id="theme-mode-dark" type="button" class="seg-btn" aria-pressed="false" data-setting="dark" title="Always use the dark theme">Dark</button>
+      </div>
       <label id="theme-toggle-wrap" class="theme-toggle" hidden title="Manual theme fallback when automatic browser theme detection is unavailable">
         <input id="theme-dark-toggle" type="checkbox" checked>
         <span>Dark theme</span>
