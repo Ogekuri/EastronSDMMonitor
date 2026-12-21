@@ -2826,7 +2826,12 @@ function renderAlerting(alerting) {
   const webPush = alerting.web_push || {};
   if (elements.pushSubscriberCount) {
     const count = Number(webPush.subscription_count) || 0;
-    elements.pushSubscriberCount.textContent = `${count} push device${count === 1 ? "" : "s"}`;
+    if (typeof webPush.enabled === "boolean") {
+      const status = webPush.enabled ? "enabled" : "disabled";
+      elements.pushSubscriberCount.textContent = `Web Push: ${status} (${count} subscribed)`;
+    } else {
+      elements.pushSubscriberCount.textContent = "Web Push: checking…";
+    }
   }
 
   const nodes = [];

@@ -1633,6 +1633,96 @@ fn test_service_bounded_post_413_proxy_delegation_history_and_push_routes() {
     assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
 }
 
+/// @brief Exercise VAPID key loading and rotation through the running service.
+/// @satisfies DES-132 REQ-058 REQ-109 REQ-119 TST-068
+#[test]
+#[cfg(target_os = "linux")]
+fn test_service_vapid_rotation_and_registered_counts() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use eastronsdmmonitor::service::web_push::{generate_vapid_keypair, WebPushManager};
+    use serde_json::json;
+
+    let _guard = PortGuard::acquire();
+    if !require_loopback_endpoints() {
+        return;
+    }
+    let sandbox = ServiceSandbox::new("vapid-rotation");
+    let key_file = sandbox.home().join("vapid-key.der");
+    let store_path = WebPushManager::default_store_path(sandbox.home());
+    let (private_key, public_key) = generate_vapid_keypair().expect("generate test VAPID identity");
+    fs::write(&key_file, URL_SAFE_NO_PAD.decode(&private_key).unwrap()).expect("write test key");
+    let mut cfg = json!({
+        "version_check": {"disable-version-check": "yes"},
+        "web_push": {"vapid-private-key-file": "~/vapid-key.der"},
+        "auto_update": {"enabled": "no"},
+    });
+    write_config(sandbox.home(), &cfg.to_string());
+
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_ready();
+    let first = http_request(HTTP_ENDPOINT, "GET", "/api/push/vapid-public-key").unwrap().json();
+    assert_eq!(first["public_key"], public_key);
+    assert_eq!(first["subscription_count"], 0);
+
+    let body = json!({
+        "endpoint": "https://push.example.com/test-client",
+        "keys": {"p256dh": public_key, "auth": URL_SAFE_NO_PAD.encode([0x42; 16])},
+    });
+    let subscribe = http_request_with_body(
+        HTTP_ENDPOINT,
+        "POST",
+        "/api/push/subscribe",
+        &[("Content-Type", "application/json"), ("X-Forwarded-Host", "monitor.example.com")],
+        body.to_string().as_bytes(),
+    )
+    .expect("register test client");
+    assert_eq!(subscribe.status, 200);
+    let alerting_count = |status: &Value| {
+        status["application"]["alerting"]["web_push"]["subscription_count"].as_u64()
+    };
+    let status = service.wait_status(|status| alerting_count(status) == Some(1));
+    assert!(!status.to_string().contains(&private_key));
+    assert!(!status.to_string().contains("https://push.example.com/test-client"));
+    cfg["web_push"]["vapid-subject"] = json!("mailto:monitor@example.com");
+    write_config(sandbox.home(), &cfg.to_string());
+    service.send_signal(SIGHUP);
+    let reloaded = service.wait_status(|status| status["application"]["reloads"] == 1);
+    assert_eq!(reloaded["application"]["configuration"]["web_push"]["vapid-subject"], "");
+    assert_eq!(alerting_count(&reloaded), Some(1));
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    let status = service.wait_status(|status| alerting_count(status) == Some(1));
+    assert_eq!(status["application"]["configuration"]["web_push"]["vapid-subject"],
+        "mailto:monitor@example.com");
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+    let saved = fs::read(&store_path).expect("read saved Web Push store before rotation");
+    let store: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(store["vapid"]["subject"], "https://monitor.example.com");
+
+    fs::write(&key_file, b"invalid PKCS#8").expect("write invalid key");
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 1);
+    assert_eq!(fs::read(&store_path).unwrap(), saved);
+
+    let (new_private_key, new_public_key) = generate_vapid_keypair().expect("generate replacement");
+    fs::write(&key_file, URL_SAFE_NO_PAD.decode(new_private_key).unwrap()).unwrap();
+    let mut service = ServiceProcess::spawn(&sandbox, PidFileLocation::RuntimeDir);
+    service.wait_status(|status| alerting_count(status) == Some(0));
+    let rotated = http_request(HTTP_ENDPOINT, "GET", "/api/push/vapid-public-key").unwrap().json();
+    assert_eq!(rotated["public_key"], new_public_key);
+    assert_eq!(rotated["subscription_count"], 0);
+    let persisted: Value = serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+    assert_eq!(persisted["vapid"]["public_key"], new_public_key);
+    assert_eq!(persisted["subscriptions"], json!([]));
+    assert_eq!(fs::metadata(&store_path).unwrap().permissions().mode() & 0o777, 0o600);
+    service.send_signal(SIGTERM);
+    assert_exit_code(service.wait_exit(EXIT_TIMEOUT), 0);
+}
+
 /// @brief TST-050 (REQ-071 to REQ-075): the status document exposes the
 ///        application, thread, time, and system members and refreshes the
 ///        metrics at most one second apart.

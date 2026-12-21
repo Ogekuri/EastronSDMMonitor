@@ -659,6 +659,7 @@ test("alerting panel renders configured settings, hysteresis progress, and Web P
     power_watts: 2100,
     hysteresis_elapsed_seconds: 15,
     hysteresis_remaining_seconds: 45,
+    web_push: {...armed.web_push, subscription_count: 0},
   };
   const app = loadApplication([
     statusWith(TWO_METERS, arming),
@@ -686,7 +687,7 @@ test("alerting panel renders configured settings, hysteresis progress, and Web P
     ["Physical RS-485 alarm", "192.0.2.11:1470/5 (coil 0) — INACTIVE"],
     ["Web Push (PWA)", `2 subscriber(s) — delivered (2) at ${SAMPLE_ISO}`],
   ]);
-  assert.equal(app.document.getElementById("push-subscriber-count").textContent, "2 push devices");
+  assert.equal(app.document.getElementById("push-subscriber-count").textContent, "Web Push: enabled (2 subscribed)");
 
   await app.intervals[0].callback();
   assert.equal(alertingPanel.children[0].children[0].className, "badge alert-armed");
@@ -696,6 +697,10 @@ test("alerting panel renders configured settings, hysteresis progress, and Web P
 
   await app.intervals[0].callback();
   assert.equal(alertingPanel.children[0].children[0].className, "badge alert-disarming");
+  assert.equal(
+    app.document.getElementById("push-subscriber-count").textContent,
+    "Web Push: enabled (0 subscribed)",
+  );
   assert.equal(
     alertingPanel.children[1].children[0].textContent,
     "Hysteresis disarming: 15 s / 60 s (45 s remaining)",

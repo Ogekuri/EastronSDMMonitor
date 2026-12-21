@@ -45,6 +45,8 @@ use crate::eastronsdmmonitor::version_check;
 use crate::eastronsdmmonitor::service::signal_hub::{SignalEvent, SignalHub};
 #[cfg(target_os = "linux")]
 use crate::eastronsdmmonitor::service::web_app::{WebApp, HTTP_LISTEN_ENDPOINT};
+#[cfg(target_os = "linux")]
+use crate::eastronsdmmonitor::service::web_push::WebPushManager;
 
 /// @brief Subcommand word selecting the service mode (REQ-054).
 pub const SERVICE_SUBCOMMAND: &str = "service";
@@ -199,6 +201,7 @@ fn supervise(logger: &Arc<SyslogLogger>) -> i32 {
 /// @param recorded_pid PID recorded in the PID file, logged at start.
 /// @param started_epoch Epoch seconds of the process start.
 /// @return `EXIT_OK`, `EXIT_HARD_RESTART`, or `EXIT_INIT_FAILURE`.
+/// @satisfies DES-132
 #[cfg(target_os = "linux")]
 fn run_until_signal(
     hub: &SignalHub,
@@ -207,8 +210,15 @@ fn run_until_signal(
     recorded_pid: Option<u32>,
     started_epoch: i64,
 ) -> (i32, bool) {
-    let configuration = match load_effective_configuration(logger) {
-        Ok(effective) => {
+    let (configuration, board) = match load_effective_configuration(logger) {
+        Ok((home, effective)) => {
+            let web_push = match WebPushManager::from_config(&home, &effective.schema) {
+                Ok(manager) => Arc::new(manager),
+                Err(error) => {
+                    logger.error(&format!("cannot initialize Web Push: {error}"));
+                    return (EXIT_INIT_FAILURE, false);
+                }
+            };
             let debug_mask = SyslogLogger::debug_mask_from_config(&effective.schema);
             logger.set_debug_mask(debug_mask);
             logger.debug(DebugSection::Lifecycle, || {
@@ -217,14 +227,16 @@ fn run_until_signal(
                     effective.source_path.display()
                 )
             });
-            Arc::new(RwLock::new(effective))
+            (
+                Arc::new(RwLock::new(effective)),
+                Arc::new(ServiceBoard::with_web_push(started_epoch, web_push)),
+            )
         }
         Err(error) => {
             logger.error(&format!("cannot load the configuration: {error}"));
             return (EXIT_INIT_FAILURE, false);
         }
     };
-    let board = Arc::new(ServiceBoard::new(started_epoch));
     let metrics = Arc::new(Mutex::new(SystemSampler::new()));
     let mut supervisor = Supervisor::new(
         Arc::clone(&board),
@@ -355,22 +367,28 @@ fn configured_http_endpoint(configuration: &Arc<RwLock<EffectiveConfig>>) -> Str
 /// @brief Reload the effective configuration from the persisted file (REQ-058, REQ-131).
 /// @details A readable and valid file replaces the published configuration and
 ///          returns `[SlotId::HttpServer]` when its effective `(host, port)`
-///          changed so the caller can rebind the listener live; an
+///          changed so the caller can rebind the listener live. VAPID settings
+///          keep their startup values until a full service restart. An
 ///          unreadable or invalid file keeps the previous value, logs the error
 ///          (REQ-059), and returns an empty list; a poisoned handle also keeps
 ///          the previous value. Complexity: O(file size).
 /// @param configuration Handle refreshed on success.
 /// @param logger Logger receiving the outcome.
 /// @return Listener slots whose configured `(host, port)` changed.
-/// @satisfies REQ-058 REQ-059 REQ-131
+/// @satisfies DES-132 REQ-058 REQ-059 REQ-131
 #[cfg(target_os = "linux")]
 fn reload_configuration(
     configuration: &Arc<RwLock<EffectiveConfig>>,
     logger: &Arc<SyslogLogger>,
 ) -> Vec<SlotId> {
     match load_effective_configuration(logger) {
-        Ok(next) => match configuration.write() {
+        Ok((_, mut next)) => match configuration.write() {
             Ok(mut current) => {
+                let web_push = config::WEB_PUSH.token;
+                if current.schema[web_push] != next.schema[web_push] {
+                    next.schema[web_push] = current.schema[web_push].clone();
+                    logger.notice("Web Push configuration changes require a service restart");
+                }
                 let prev_http = config::listen_endpoint(&current.schema, config::HTTP.token);
                 let next_http = config::listen_endpoint(&next.schema, config::HTTP.token);
                 let mut changed_slots = Vec::new();
@@ -413,10 +431,12 @@ fn reload_configuration(
 ///          read, validated through the configuration schema, and projected
 ///          onto the full schema. Complexity: O(file size).
 /// @param logger Logger receiving the default-fallback record.
-/// @return Effective configuration.
+/// @return Resolved home directory and effective configuration.
 /// @exception `Err(text)` When the file is unreadable or fails validation.
 #[cfg(target_os = "linux")]
-fn load_effective_configuration(logger: &Arc<SyslogLogger>) -> Result<EffectiveConfig, String> {
+fn load_effective_configuration(
+    logger: &Arc<SyslogLogger>,
+) -> Result<(PathBuf, EffectiveConfig), String> {
     let Some(home) = std::env::var_os("HOME")
         .map(PathBuf::from)
         .or_else(std::env::home_dir)
@@ -432,11 +452,14 @@ fn load_effective_configuration(logger: &Arc<SyslogLogger>) -> Result<EffectiveC
         logger.info("configuration file absent; using the schema defaults");
         config::default_config()
     };
-    Ok(EffectiveConfig {
-        schema,
-        source_path: path,
-        loaded_at_epoch: version_check::now_epoch(),
-    })
+    Ok((
+        home,
+        EffectiveConfig {
+            schema,
+            source_path: path,
+            loaded_at_epoch: version_check::now_epoch(),
+        },
+    ))
 }
 
 /// @brief Build the runner of every registry slot (DES-112, DES-113).

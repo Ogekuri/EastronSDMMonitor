@@ -55,7 +55,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 - **Self-upgrade** from crates.io (`--upgrade`), forced full re-download (`--force`), or the GitHub `develop` branch (`--develop`).
 - **One-command removal** (`--uninstall`) — on non-Linux systems the exact manual command is printed instead.
 - **Colored console notifications** (bright green for availability, bright red for errors), hardcoded in the embedded internal color JSON of `src/eastronsdmmonitor/colors.rs`.
-- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `http`, `capture`, `alerting`, `logging`, and `auto_update`.
+- **Configuration CLI** (`--get`, `--set`, `--unset`, `--print`, `--info`, `--print-raw`) with schema validation, default-value pruning, and atomic persistence across `version_check`, `http`, `capture`, `alerting`, `logging`, `auto_update`, and `web_push`.
 - **Release automation**: a GitHub release for every version tag and OIDC Trusted Publishing to crates.io for `master` tags.
 
 # Quick Start
@@ -236,6 +236,8 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | `auto_update` | `enabled` | Selection | `no`, `yes` | `yes` | Enable automatic live self-updating in service mode (checks crates.io, verifies SHA-256 GitHub Release tarball, defers during active alerts, and restarts cleanly). |
 | `auto_update` | `check-seconds` | Positive integer | `60..65535` | `300` | Interval in seconds between automatic release checks in service mode. |
 | `auto_update` | `pushover-priority` | Selection | `-2`, `-1`, `0`, `1`, `2` | `0` | Pushover priority for post-update confirmation notifications (`-2` lowest to `2` emergency). |
+| `web_push` | `vapid-subject` | VAPID contact URI | `mailto:` address, HTTPS URL, or empty | `""` | Overrides the proxy-derived or default contact after restart. |
+| `web_push` | `vapid-private-key-file` | VAPID key file | Absolute path, `~/…`, or empty | `""` | Imports an unencrypted P-256 PKCS#8 DER private key at startup. |
 
 `http:host` accepts IPv4 addresses, bare IPv6 addresses (without brackets), or RFC 1123 hostnames, and `http:port` accepts TCP ports in `1..65535` (default `18080`).
 
@@ -258,7 +260,7 @@ The gateway must carry transparent RTU frames over TCP, not Modbus TCP with an M
 
 ### Configuration commands
 
-Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `http`, `capture`, `alerting`, `logging`, and `auto_update` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
+Configuration paths are case-sensitive, colon-separated canonical tokens (`Section`, `Section:Parameter`); the schema defines the `version_check`, `http`, `capture`, `alerting`, `logging`, `auto_update`, and `web_push` sections, and storage prunes default-valued entries so only non-default overrides are written to `config.json`.
 
 | Command | Behavior |
 | --- | --- |
@@ -305,7 +307,7 @@ In `service` mode, the supervisor runs four slots (`http-server`, `data-capture-
 
 ### Deploying behind nginx (TLS and authentication delegated to nginx)
 
-TLS termination and user authentication (for example `auth_basic`, `auth_request`, or OIDC/SSO middleware) belong in `nginx`. Forward `Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto` so the backend automatically derives its public `https://<host>` VAPID contact claim for Web Push. When nginx returns `HTTP 401` or `403`, the web app displays an authentication banner with a **Reload & Sign In** button rather than failing with script errors.
+TLS termination and user authentication (for example `auth_basic`, `auth_request`, or OIDC/SSO middleware) belong in `nginx`. Forward `Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto` so the backend derives its public `https://<host>` VAPID contact claim when `web_push:vapid-subject` is empty. When nginx returns `HTTP 401` or `403`, the web app displays an authentication banner with a **Reload & Sign In** button rather than failing with script errors.
 
 Root deployment (`https://monitor.example.com/`):
 
@@ -415,8 +417,27 @@ Background Web Push works independently of Pushover (both can run simultaneously
 - **Alert recovered**: displays a recovery notification (`Power Alert Recovered`) reporting current load and armed duration, and clears the app badge (`0`).
 - **Auto-update completed**: once the service reaches the running state after an automatic live self-update, displays a normal-urgency confirmation notification (`eastronsdmmonitor Updated`) reporting the previous and active versions, release target, and restart mode (`systemd` or `exec`) without altering the alert app badge; sent independently of Pushover configuration.
 - **Automatic cleanup**: expired subscriptions returning `HTTP 404` or `410` are pruned automatically without failing the alerting or auto-update runners; tapping a notification focuses or opens the dashboard.
-- **Key and subscription storage**: on first run the service generates a NIST P-256 VAPID keypair and persists keys and up to 64 validated HTTPS subscriptions (rejecting private/loopback hosts) atomically with `0600` permissions at `$HOME/.config/eastronsdmmonitor/webpush.json`, leaving `config.json` untouched.
+- **Key and subscription storage**: the service reuses its saved VAPID keypair or generates one on first use. It atomically persists the active keypair and up to 64 validated HTTPS subscriptions (rejecting private and loopback hosts) with `0600` permissions at `$HOME/.config/eastronsdmmonitor/webpush.json`.
 - **Redacted telemetry**: `/api/status` (`application.alerting.web_push`) and syslog debug logs never expose VAPID private keys, subscription endpoints, `p256dh` keys, or `auth` secrets — only `enabled`, `subscription_count`, `last_outcome`, `last_sent_at`, and `last_error`.
+
+The Web Push badge shows the service status and the number of registered push subscriptions, for example `Web Push: enabled (2 subscribed)`. It updates as devices register, unregister, or are removed after delivery failures for expired subscriptions.
+
+Set either VAPID override through the configuration CLI and restart the service to apply it.
+
+```bash
+eastronsdmmonitor --set web_push:vapid-subject 'mailto:alerts@example.com'
+eastronsdmmonitor --set web_push:vapid-private-key-file '~/.config/eastronsdmmonitor/vapid-key.der'
+systemctl --user restart eastronsdmmonitor.service
+```
+
+To import an existing P-256 PEM key, convert it to unencrypted PKCS#8 DER and restrict access to the output file.
+
+```bash
+umask 077
+openssl pkcs8 -topk8 -nocrypt -outform DER -in vapid-key.pem -out vapid-key.der
+```
+
+The key file must be readable by the service user. The service derives the public key from the imported key and reports a startup error if it cannot load the override. Changing the contact keeps existing subscriptions. Changing the public key clears subscriptions registered with the previous key. Refresh the dashboard and disable and re-enable Push on each affected device to register with the new key. Unsetting the key file setting keeps the active key saved in `webpush.json`.
 
 ### 270-degree analog power gauge
 

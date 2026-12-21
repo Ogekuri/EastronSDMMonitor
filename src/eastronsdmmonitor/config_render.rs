@@ -466,6 +466,8 @@ pub fn build_info_parameter(section: &SectionSpec, param: &ParamSpec) -> ConfigN
                 "Meters" => "127.0.0.1:1470/1",
                 "Device" => "127.0.0.1:1470/5",
                 "Optional token" => "example-token",
+                "VAPID contact URI" => "mailto:alerts@example.com",
+                "VAPID key file" => "/path/to/vapid-key.der",
                 _ => param.default,
             }
         ),

@@ -1,9 +1,8 @@
 //! @file web_push.rs
 //! @brief Safe-Rust RFC 8292 VAPID + RFC 8291 `aes128gcm` Web Push manager (`WebPushManager`, `WebPushSender`, `HttpWebPushSender`, `PushSubscription`, `WebPushPayload`).
-//! @details Generates and atomically persists (`0600` permissions) a P-256 VAPID
-//!          keypair and client push subscriptions at
-//!          `$HOME/.config/eastronsdmmonitor/webpush.json` without modifying
-//!          `config.json` (DES-131, DES-132). Validates incoming browser
+//! @details Generates or imports a P-256 VAPID keypair and atomically persists
+//!          it and the client subscriptions with `0600` permissions at
+//!          `$HOME/.config/eastronsdmmonitor/webpush.json` (DES-131, DES-132). Validates incoming browser
 //!          subscriptions (strict HTTPS endpoint, non-private host, 65-byte
 //!          uncompressed P-256 `p256dh`, 16-byte `auth`), signs RFC 8292 ES256
 //!          VAPID JWT tokens using `ring`, encrypts JSON notification payloads
@@ -17,7 +16,7 @@
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::IpAddr;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -34,6 +33,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde_json::{json, Value};
 
+use crate::eastronsdmmonitor::config;
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
 use crate::eastronsdmmonitor::service::alerting::AlertTransition;
@@ -57,6 +57,9 @@ const VAPID_EXPIRY_SECONDS: i64 = 43_200;
 
 /// @brief Maximum accepted subscription endpoint URL length in bytes.
 const MAX_ENDPOINT_LEN: usize = 2048;
+
+/// @brief Maximum accepted size of a P-256 PKCS#8 private key file.
+const MAX_VAPID_KEY_FILE_BYTES: u64 = 4096;
 
 /// @brief Maximum stored subscriptions retained simultaneously.
 const MAX_SUBSCRIPTIONS: usize = 64;
@@ -260,7 +263,7 @@ struct WebPushState {
     vapid_pkcs8_b64: String,
     /// @brief Base64url-encoded 65-byte uncompressed P-256 VAPID public key.
     vapid_public_b64: String,
-    /// @brief Current VAPID `sub` claim (`https://<host>` or `DEFAULT_VAPID_SUBJECT`).
+    /// @brief Saved VAPID contact from proxy headers or the default fallback.
     vapid_subject: String,
     /// @brief Active push subscriptions deduplicated by endpoint.
     subscriptions: Vec<PushSubscription>,
@@ -276,6 +279,8 @@ struct WebPushState {
 pub struct WebPushManager {
     /// @brief Synchronized VAPID keypair, subscription list, and redacted telemetry.
     state: Mutex<WebPushState>,
+    /// @brief Explicit contact taking precedence over the stored fallback.
+    configured_subject: Option<String>,
     /// @brief Injectable HTTP delivery backend.
     sender: Arc<dyn WebPushSender>,
 }
@@ -336,35 +341,92 @@ impl WebPushManager {
         sender: Arc<dyn WebPushSender>,
         allow_insecure_test_endpoints: bool,
     ) -> Self {
-        let mut state = store_path
+        Self::initialize(store_path, sender, allow_insecure_test_endpoints, None, None)
+            .expect("CSPRNG P-256 VAPID keypair generation")
+    }
+
+    /// @brief Build the production manager from the validated Web Push configuration.
+    /// @param home User home directory for the store and optional key path.
+    /// @param schema Effective configuration at startup.
+    /// @return Initialized Web Push manager.
+    /// @exception String If the configured key cannot be read, validated, or saved.
+    /// @satisfies DES-132 REQ-119
+    pub(crate) fn from_config(home: &Path, schema: &Value) -> Result<Self, String> {
+        let web_push = &schema[config::WEB_PUSH.token];
+        let key_file = web_push["vapid-private-key-file"]
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .map(|value| config::resolve_data_dir(home, value));
+        let subject = web_push["vapid-subject"]
+            .as_str()
+            .filter(|value| !value.is_empty());
+        Self::initialize(
+            Some(Self::default_store_path(home)),
+            Arc::new(HttpWebPushSender::new()),
+            false,
+            key_file.as_deref(),
+            subject,
+        )
+    }
+
+    /// @brief Load the active identity and commit any configured key replacement before serving clients.
+    /// @satisfies DES-131 DES-132 REQ-119
+    fn initialize(
+        store_path: Option<PathBuf>,
+        sender: Arc<dyn WebPushSender>,
+        allow_insecure_test_endpoints: bool,
+        key_file: Option<&Path>,
+        subject: Option<&str>,
+    ) -> Result<Self, String> {
+        let imported_key = key_file.map(load_vapid_key_file).transpose()?;
+        let stored = store_path
             .as_deref()
-            .and_then(|path| load_store(path, allow_insecure_test_endpoints).ok())
-            .unwrap_or_else(|| {
-                let (pkcs8_b64, public_b64) =
-                    generate_vapid_keypair().expect("CSPRNG P-256 VAPID keypair generation");
-                WebPushState {
-                    store_path: store_path.clone(),
+            .and_then(|path| load_store(path, allow_insecure_test_endpoints).ok());
+        let (state, save_import) = match stored {
+            Some(mut state) => {
+                let mut save_import = false;
+                if let Some((private_key, public_key)) = imported_key {
+                    if state.vapid_public_b64 != public_key {
+                        state.vapid_pkcs8_b64 = private_key;
+                        state.vapid_public_b64 = public_key;
+                        state.subscriptions.clear();
+                        save_import = true;
+                    }
+                }
+                (state, save_import)
+            }
+            None => {
+                let (private_key, public_key) = match imported_key {
+                    Some(keypair) => keypair,
+                    None => generate_vapid_keypair()?,
+                };
+                let state = WebPushState {
+                    store_path,
                     allow_insecure_test_endpoints,
-                    vapid_pkcs8_b64: pkcs8_b64,
-                    vapid_public_b64: public_b64,
+                    vapid_pkcs8_b64: private_key,
+                    vapid_public_b64: public_key,
                     vapid_subject: DEFAULT_VAPID_SUBJECT.to_owned(),
                     subscriptions: Vec::new(),
                     last_outcome: None,
                     last_sent_epoch: None,
                     last_error: None,
-                }
-            });
-        state.store_path = store_path;
-        state.allow_insecure_test_endpoints = allow_insecure_test_endpoints;
-        if let Some(ref path) = state.store_path {
-            if !path.exists() {
+                };
+                (state, key_file.is_some())
+            }
+        };
+        if let Some(path) = &state.store_path {
+            if save_import {
+                save_store(path, &state)
+                    .map_err(|_| "cannot persist the configured VAPID key".to_owned())?;
+            } else if !path.exists() {
                 let _ = save_store(path, &state);
             }
         }
-        Self {
+        Ok(Self {
             state: Mutex::new(state),
+            configured_subject: subject.map(str::to_owned),
             sender,
-        }
+        })
     }
 
     /// @brief Return the base64url-encoded 65-byte uncompressed VAPID public key (REQ-117).
@@ -631,7 +693,9 @@ impl WebPushManager {
             (
                 state.vapid_pkcs8_b64.clone(),
                 state.vapid_public_b64.clone(),
-                state.vapid_subject.clone(),
+                self.configured_subject
+                    .clone()
+                    .unwrap_or_else(|| state.vapid_subject.clone()),
                 targets,
                 state.subscriptions.len(),
             )
@@ -825,14 +889,36 @@ pub fn generate_vapid_keypair() -> Result<(String, String), String> {
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
         .map_err(|_| "failed to generate P-256 VAPID keypair".to_owned())?;
-    let keypair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-        .map_err(|_| "failed to parse generated P-256 VAPID keypair".to_owned())?;
+    vapid_keypair_from_der(pkcs8.as_ref())
+}
+
+/// @brief Read and validate a configured, unencrypted P-256 PKCS#8 DER file.
+/// @satisfies DES-132 REQ-119
+fn load_vapid_key_file(path: &Path) -> Result<(String, String), String> {
+    if !fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+        return Err("the configured VAPID private key path must refer to a regular file".to_owned());
+    }
+    let mut der = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_VAPID_KEY_FILE_BYTES + 1).read_to_end(&mut der))
+        .map_err(|_| "cannot read the configured VAPID private key file".to_owned())?;
+    if der.len() as u64 > MAX_VAPID_KEY_FILE_BYTES {
+        return Err("the configured VAPID private key file is too large".to_owned());
+    }
+    vapid_keypair_from_der(&der)
+}
+
+/// @brief Encode a P-256 PKCS#8 private key and its verified public key for persistence.
+/// @satisfies DES-131 DES-132
+fn vapid_keypair_from_der(pkcs8: &[u8]) -> Result<(String, String), String> {
+    let keypair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8, &SystemRandom::new())
+        .map_err(|_| "invalid P-256 VAPID private key (expected unencrypted PKCS#8 DER)".to_owned())?;
     let public_bytes = keypair.public_key().as_ref();
     if public_bytes.len() != P256_UNCOMPRESSED_LEN || public_bytes[0] != 0x04 {
         return Err("unexpected P-256 public key encoding".to_owned());
     }
     Ok((
-        URL_SAFE_NO_PAD.encode(pkcs8.as_ref()),
+        URL_SAFE_NO_PAD.encode(pkcs8),
         URL_SAFE_NO_PAD.encode(public_bytes),
     ))
 }
@@ -1183,12 +1269,14 @@ fn load_store(path: &Path, allow_insecure_test_endpoints: bool) -> Result<WebPus
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_VAPID_SUBJECT)
         .to_owned();
-    // Validate that the stored keypair parses cleanly.
-    let rng = SystemRandom::new();
     let pkcs8_bytes =
         decode_base64_any(&pkcs8_b64).map_err(|_| "corrupt vapid private key".to_owned())?;
-    let _ = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8_bytes, &rng)
-        .map_err(|_| "corrupt vapid PKCS#8".to_owned())?;
+    let (pkcs8_b64, verified_public_b64) = vapid_keypair_from_der(&pkcs8_bytes)?;
+    if decode_base64_any(&public_b64).ok().map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
+        != Some(verified_public_b64.clone())
+    {
+        return Err("stored VAPID keys do not match".to_owned());
+    }
 
     let mut subscriptions = Vec::new();
     if let Some(array) = value["subscriptions"].as_array() {
@@ -1221,7 +1309,7 @@ fn load_store(path: &Path, allow_insecure_test_endpoints: bool) -> Result<WebPus
         store_path: Some(path.to_path_buf()),
         allow_insecure_test_endpoints,
         vapid_pkcs8_b64: pkcs8_b64,
-        vapid_public_b64: public_b64,
+        vapid_public_b64: verified_public_b64,
         vapid_subject: subject,
         subscriptions,
         last_outcome: None,

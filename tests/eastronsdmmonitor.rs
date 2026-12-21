@@ -499,30 +499,33 @@ const GOLDEN_PRINT: &str = r#"Application_Configuration - Current configuration
 │   │   │ [ ] │ "yes" │
 │   │   ╰─────┴───────╯
 │   └── debug-sections = "all" (default)
-└── auto_update - [Path: auto_update] Automatic live service self-update and post-restart notification.
-    ├── enabled = "yes" (default)
-    │   ╭─────┬───────╮
-    │   │ Sel │ Value │
-    │   ╞═════╪═══════╡
-    │   │ [ ] │ "no"  │
-    │   ├─────┼───────┤
-    │   │ [*] │ "yes" │
-    │   ╰─────┴───────╯
-    ├── check-seconds = "300" (default)
-    └── pushover-priority = "0" (default)
-        ╭─────┬───────╮
-        │ Sel │ Value │
-        ╞═════╪═══════╡
-        │ [ ] │ "-2"  │
-        ├─────┼───────┤
-        │ [ ] │ "-1"  │
-        ├─────┼───────┤
-        │ [*] │ "0"   │
-        ├─────┼───────┤
-        │ [ ] │ "1"   │
-        ├─────┼───────┤
-        │ [ ] │ "2"   │
-        ╰─────┴───────╯
+├── auto_update - [Path: auto_update] Automatic live service self-update and post-restart notification.
+│   ├── enabled = "yes" (default)
+│   │   ╭─────┬───────╮
+│   │   │ Sel │ Value │
+│   │   ╞═════╪═══════╡
+│   │   │ [ ] │ "no"  │
+│   │   ├─────┼───────┤
+│   │   │ [*] │ "yes" │
+│   │   ╰─────┴───────╯
+│   ├── check-seconds = "300" (default)
+│   └── pushover-priority = "0" (default)
+│       ╭─────┬───────╮
+│       │ Sel │ Value │
+│       ╞═════╪═══════╡
+│       │ [ ] │ "-2"  │
+│       ├─────┼───────┤
+│       │ [ ] │ "-1"  │
+│       ├─────┼───────┤
+│       │ [*] │ "0"   │
+│       ├─────┼───────┤
+│       │ [ ] │ "1"   │
+│       ├─────┼───────┤
+│       │ [ ] │ "2"   │
+│       ╰─────┴───────╯
+└── web_push - [Path: web_push] Web Push VAPID identity applied at service startup.
+    ├── vapid-subject = "" (default)
+    └── vapid-private-key-file = "" (default)
 "#;
 
 /// @brief Golden `--info` whole-tree output (TST-008).
@@ -626,40 +629,49 @@ const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema an
 │   └── debug-sections - [Debug sections: all or comma-separated section names] Enabled debug sections (all or comma-separated lifecycle,http,rest,capture,modbus,history,alerting,pushover,config,update).
 │       Default : "all" (restored via: --unset logging:debug-sections)
 │       Set cmd : --set logging:debug-sections all
-└── auto_update - [Path: auto_update] Automatic live service self-update and post-restart notification.
-    Full overwrite : --set auto_update '{"enabled":"yes","check-seconds":"300","pushover-priority":"0"}'
-    Reset block : --unset auto_update
-    ├── enabled - [Selection: 2 allowed values] Enable automatic live self-updating in service mode.
-    │   Default : "yes" (restored via: --unset auto_update:enabled)
-    │   Set cmd : --set auto_update:enabled yes
-    │   Allowed Values:
-    │   ╭───────┬─────────┬─────────╮
-    │   │ Value │ Default │ Meaning │
-    │   ╞═══════╪═════════╪═════════╡
-    │   │ no    │         │ -       │
-    │   ├───────┼─────────┼─────────┤
-    │   │ yes   │ default │ -       │
-    │   ╰───────┴─────────┴─────────╯
-    ├── check-seconds - [Positive integer: 60..65535] Interval in seconds between automatic release checks.
-    │   Default : "300" (restored via: --unset auto_update:check-seconds)
-    │   Set cmd : --set auto_update:check-seconds 300
-    └── pushover-priority - [Selection: 5 allowed values] Pushover priority for post-update notifications (-2 lowest to 2 emergency).
-        Default : "0" (restored via: --unset auto_update:pushover-priority)
-        Set cmd : --set auto_update:pushover-priority 0
-        Allowed Values:
-        ╭───────┬─────────┬─────────╮
-        │ Value │ Default │ Meaning │
-        ╞═══════╪═════════╪═════════╡
-        │ -2    │         │ -       │
-        ├───────┼─────────┼─────────┤
-        │ -1    │         │ -       │
-        ├───────┼─────────┼─────────┤
-        │ 0     │ default │ -       │
-        ├───────┼─────────┼─────────┤
-        │ 1     │         │ -       │
-        ├───────┼─────────┼─────────┤
-        │ 2     │         │ -       │
-        ╰───────┴─────────┴─────────╯
+├── auto_update - [Path: auto_update] Automatic live service self-update and post-restart notification.
+│   Full overwrite : --set auto_update '{"enabled":"yes","check-seconds":"300","pushover-priority":"0"}'
+│   Reset block : --unset auto_update
+│   ├── enabled - [Selection: 2 allowed values] Enable automatic live self-updating in service mode.
+│   │   Default : "yes" (restored via: --unset auto_update:enabled)
+│   │   Set cmd : --set auto_update:enabled yes
+│   │   Allowed Values:
+│   │   ╭───────┬─────────┬─────────╮
+│   │   │ Value │ Default │ Meaning │
+│   │   ╞═══════╪═════════╪═════════╡
+│   │   │ no    │         │ -       │
+│   │   ├───────┼─────────┼─────────┤
+│   │   │ yes   │ default │ -       │
+│   │   ╰───────┴─────────┴─────────╯
+│   ├── check-seconds - [Positive integer: 60..65535] Interval in seconds between automatic release checks.
+│   │   Default : "300" (restored via: --unset auto_update:check-seconds)
+│   │   Set cmd : --set auto_update:check-seconds 300
+│   └── pushover-priority - [Selection: 5 allowed values] Pushover priority for post-update notifications (-2 lowest to 2 emergency).
+│       Default : "0" (restored via: --unset auto_update:pushover-priority)
+│       Set cmd : --set auto_update:pushover-priority 0
+│       Allowed Values:
+│       ╭───────┬─────────┬─────────╮
+│       │ Value │ Default │ Meaning │
+│       ╞═══════╪═════════╪═════════╡
+│       │ -2    │         │ -       │
+│       ├───────┼─────────┼─────────┤
+│       │ -1    │         │ -       │
+│       ├───────┼─────────┼─────────┤
+│       │ 0     │ default │ -       │
+│       ├───────┼─────────┼─────────┤
+│       │ 1     │         │ -       │
+│       ├───────┼─────────┼─────────┤
+│       │ 2     │         │ -       │
+│       ╰───────┴─────────┴─────────╯
+└── web_push - [Path: web_push] Web Push VAPID identity applied at service startup.
+    Full overwrite : --set web_push '{"vapid-subject":"","vapid-private-key-file":""}'
+    Reset block : --unset web_push
+    ├── vapid-subject - [VAPID contact URI: mailto: address, HTTPS URL, or empty] VAPID contact URI (empty uses the proxy-derived or default contact).
+    │   Default : "" (restored via: --unset web_push:vapid-subject)
+    │   Set cmd : --set web_push:vapid-subject mailto:alerts@example.com
+    └── vapid-private-key-file - [VAPID key file: absolute path, ~/..., or empty] P-256 PKCS#8 DER private key file (empty uses the stored or generated key).
+        Default : "" (restored via: --unset web_push:vapid-private-key-file)
+        Set cmd : --set web_push:vapid-private-key-file /path/to/vapid-key.der
 "#;
 
 /// @brief Golden `--print` output rooted at the `version_check` section (REQ-019).
@@ -1953,8 +1965,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
     write_config(&home, r#"{"version_check":{"disable-version-check":"no"}}"#);
     let before = fs::read_to_string(config_file(&home)).unwrap();
     let cases: [(&[&str], &str); 15] = [
-        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, http, capture, alerting, logging, auto_update\n"),
-        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, http, capture, alerting, logging, auto_update\n"),
+        (&["--get", "bogus"], "Error: unknown configuration section 'bogus' in path 'bogus'; valid sections: version_check, http, capture, alerting, logging, auto_update, web_push\n"),
+        (&["--get", "Version_Check"], "Error: unknown configuration section 'Version_Check' in path 'Version_Check'; valid sections: version_check, http, capture, alerting, logging, auto_update, web_push\n"),
         (&["--get", "version_check:nope"], "Error: unknown parameter 'nope' in section version_check; valid parameters: disable-version-check\n"),
         (&["--get", "version_check:disable-version-check:extra"], "Error: invalid configuration path 'version_check:disable-version-check:extra': the schema defines at most Section:Parameter; array, map, and index tokens are not part of this schema\n"),
         (&["--get", ""], "Error: configuration path must not be empty\n"),
@@ -1965,7 +1977,7 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         (&["--set", "version_check:disable-version-check"], "Error: --set expects exactly 2 operand(s); usage examples: '--set version_check:disable-version-check no' or '--set version_check {\"disable-version-check\":\"no\"}'\n"),
         (&["--set", "version_check", "nope"], "Error: value for section version_check is not valid JSON: "),
         (&["--set", "version_check", "{\"disable-version-check\":\"maybe\"}"], "Error: invalid value for version_check:disable-version-check: \"maybe\"; allowed values: no, yes\n"),
-        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, capture, alerting, logging, auto_update\n"),
+        (&["--unset", "a:b:c"], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, capture, alerting, logging, auto_update, web_push\n"),
         (&["--print-raw", "extra"], "Error: --print-raw expects exactly 0 operand(s); usage examples: '--print-raw' or '--print-raw version_check'\n"),
         (&["--info", "x", "y"], "Error: --info expects 0 or 1 operand(s); usage examples: '--info' or '--info version_check'\n"),
     ];
@@ -1986,8 +1998,8 @@ fn test_config_cli_rejects_unknown_or_misplaced_paths() {
         assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), before);
     }
     for (args, diagnostic) in [
-        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, http, capture, alerting, logging, auto_update"),
-        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, capture, alerting, logging, auto_update"),
+        (&["--print", "a:b"][..], "Error: unknown configuration section 'a' in path 'a:b'; valid sections: version_check, http, capture, alerting, logging, auto_update, web_push"),
+        (&["--print", "a:b:c"][..], "Error: unknown configuration section 'a' in path 'a:b:c'; valid sections: version_check, http, capture, alerting, logging, auto_update, web_push"),
         (&["--info", "version_check:nope"][..], "Error: unknown parameter 'nope' in section version_check"),
         (&["--print", ""][..], "Error: configuration path must not be empty"),
     ] {
@@ -3775,4 +3787,38 @@ fn test_auto_update_config_cli_round_trip_and_build_target_contract() {
     let build_sh = fixture("scripts/build.sh");
     assert!(build_sh.contains("BUILD_TARGET"));
     assert!(build_sh.contains("--target \"${TARGET_TRIPLE}\""));
+}
+
+/// @brief Validate VAPID overrides through the normal configuration CLI.
+/// @satisfies DES-132
+#[test]
+fn test_web_push_vapid_config_round_trip() {
+    let sandbox = TempDir::new("web-push-cli");
+    let mut runtime = gated_runtime(&sandbox.home());
+
+    for (path, value) in [
+        ("web_push:vapid-subject", "mailto:alerts+energy@example.com"),
+        ("web_push:vapid-subject", "https://example.com:8443/contact"),
+        ("web_push:vapid-private-key-file", "~/keys/vapid.der"),
+    ] {
+        assert_eq!(run(&["--set", path, value], &mut runtime).code, 0);
+        assert_eq!(
+            run(&["--get", path], &mut runtime).stdout.trim_end(),
+            serde_json::json!(value).to_string()
+        );
+    }
+
+    for (path, invalid) in [
+        ("web_push:vapid-subject", "mailto:example.com"),
+        ("web_push:vapid-subject", "http://example.com/contact"),
+        ("web_push:vapid-subject", "https://user@example.com/contact"),
+        ("web_push:vapid-private-key-file", "relative/key.der"),
+    ] {
+        assert_eq!(run(&["--set", path, invalid], &mut runtime).code, 1);
+    }
+    assert_eq!(run(&["--unset", "web_push"], &mut runtime).code, 0);
+    assert_eq!(
+        run(&["--get", "web_push:vapid-private-key-file"], &mut runtime).stdout,
+        "\"\"\n"
+    );
 }

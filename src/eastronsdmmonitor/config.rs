@@ -144,6 +144,8 @@ impl ParamSpec {
             "Non-negative integer" => "0..65535".to_owned(),
             "Directory path" => "absolute path or ~/...".to_owned(),
             "Optional token" => "non-whitespace string or empty".to_owned(),
+            "VAPID contact URI" => "mailto: address, HTTPS URL, or empty".to_owned(),
+            "VAPID key file" => "absolute path, ~/..., or empty".to_owned(),
             "Debug sections" => {
                 "all or comma-separated section names".to_owned()
             }
@@ -181,6 +183,8 @@ impl ParamSpec {
             "Non-negative integer" => value.parse::<u16>().is_ok(),
             "Directory path" => validate_data_dir(value),
             "Optional token" => validate_optional_token(value),
+            "VAPID contact URI" => validate_vapid_subject(value),
+            "VAPID key file" => value.is_empty() || (value != "~" && validate_data_dir(value)),
             "Debug sections" => parse_debug_sections(value).is_some(),
             _ => self.enum_values.contains(&value),
         }
@@ -497,6 +501,33 @@ pub fn parse_debug_sections(text: &str) -> Option<u32> {
     (mask != 0).then_some(mask)
 }
 
+/// @brief Validate an optional configured VAPID contact URI.
+/// @param text Raw configuration value.
+/// @return Whether the value is empty, a mailto address, or an HTTPS URL.
+/// @satisfies DES-132
+fn validate_vapid_subject(text: &str) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    if !text.is_ascii() || text.bytes().any(|byte| byte.is_ascii_control() || byte == b' ') {
+        return false;
+    }
+    if let Some(address) = text.strip_prefix("mailto:") {
+        return address.split_once('@').is_some_and(|(local, host)| {
+            !local.is_empty() && !local.contains(['/', '?', '#', ':']) && validate_host(host)
+        });
+    }
+    if let Ok(uri) = text.parse::<ureq::http::Uri>() {
+        return uri.scheme_str() == Some("https")
+            && uri.authority().is_some_and(|authority| {
+                !authority.as_str().contains('@')
+                    && validate_host(authority.host().trim_matches(['[', ']']))
+                    && (authority.as_str() == authority.host() || authority.port_u16().is_some())
+            });
+    }
+    false
+}
+
 /// @brief Redact sensitive credential values from an effective configuration projection.
 /// @details Replaces non-empty `alerting:pushover-token` and `alerting:pushover-user` values
 ///          with `"***"` for safe exposure through the unauthenticated REST status document
@@ -685,12 +716,35 @@ pub const AUTO_UPDATE: SectionSpec = SectionSpec {
     ],
 };
 
+/// @brief Optional VAPID identity settings for Web Push.
+/// @satisfies DES-132
+pub const WEB_PUSH: SectionSpec = SectionSpec {
+    token: "web_push",
+    description: "Web Push VAPID identity applied at service startup.",
+    params: &[
+        ParamSpec {
+            token: "vapid-subject",
+            type_label: "VAPID contact URI",
+            description: "VAPID contact URI (empty uses the proxy-derived or default contact).",
+            default: "",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "vapid-private-key-file",
+            type_label: "VAPID key file",
+            description: "P-256 PKCS#8 DER private key file (empty uses the stored or generated key).",
+            default: "",
+            enum_values: &[],
+        },
+    ],
+};
+
 /// @brief Canonical configuration schema (DES-010).
 /// @details Declaration order defines canonical display order: `version_check`,
-///          `http`, `capture`, `alerting`, `logging`, and `auto_update`.
+///          `http`, `capture`, `alerting`, `logging`, `auto_update`, and `web_push`.
 ///          Transport constants of the version check stay hardcoded (CTN-008)
 ///          and notification colors stay hardcoded in `colors.rs` (REQ-040).
-/// @satisfies CTN-015 DES-010 REQ-130 REQ-134
+/// @satisfies CTN-015 DES-010 DES-132 REQ-130 REQ-134
 pub const SCHEMA: &[SectionSpec] = &[
     VERSION_CHECK_SECTION,
     HTTP,
@@ -698,6 +752,7 @@ pub const SCHEMA: &[SectionSpec] = &[
     ALERTING,
     LOGGING,
     AUTO_UPDATE,
+    WEB_PUSH,
 ];
 
 /// @brief Access the canonical configuration schema.

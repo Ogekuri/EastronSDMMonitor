@@ -295,7 +295,12 @@ Assumptions (non-normative; reversible interpretations of unspecified details):
 - **DES-129**: MUST bound per-line HTTP request-head reads to the remaining `MAX_REQUEST_HEAD_BYTES` budget and set accepted client sockets to blocking mode before reading.
 - **DES-130**: MUST delegate `/api/*` routes from the HTTP server to the shared REST handler so an nginx reverse proxy forwards one upstream at root or subpath.
 - **DES-131**: MUST implement RFC 8292 VAPID ES256 signing and RFC 8291 `aes128gcm` Web Push payload encryption in safe Rust under `src/eastronsdmmonitor/service/web_push.rs` using `ring` and `base64`.
-- **DES-132**: MUST persist auto-generated VAPID keys and push subscriptions atomically with `0600` permissions at `$HOME/.config/eastronsdmmonitor/webpush.json` without altering `config.json` schema.
+- **DES-132**: MUST load optional validated VAPID overrides at startup and atomically persist the active keypair and its subscriptions with `0600` permissions at `$HOME/.config/eastronsdmmonitor/webpush.json`, clearing subscriptions when the public key changes.
+
+  | Configuration path | Default | Contract |
+  | --- | --- | --- |
+  | `web_push:vapid-subject` | Empty | A `mailto:` contact or HTTPS URL overrides the derived or fallback contact. |
+  | `web_push:vapid-private-key-file` | Empty | A P-256 PKCS#8 private key in DER format from an absolute path or a path starting with `~/`. Derive the public key from this file. Empty reuses the saved keypair or generates one on first use. |
 - **DES-133**: MUST share reading `History` across capture and REST threads through `Arc<RwLock<History>>` without holding write locks across Modbus or disk I/O.
 - **DES-134**: MUST provide vector icon sources and pre-rendered multi-format raster icons (`favicon.ico`, PNG favicons, opaque iOS `apple-touch-icon` files, PWA 192/512 any and maskable icons, and notification badge) under `web/icons/`.
 - **DES-135**: MUST provide `build.rs` included in `Cargo.toml` `package.include` emitting `cargo:rustc-env=EASTRON_TARGET_TRIPLE` for compiled target identification during self-update.
@@ -384,7 +389,7 @@ Options:
 - **REQ-055**: MUST launch one runner thread per implemented slot at service start and MUST stop every running thread in software at service shutdown.
 - **REQ-056**: MUST stop softly on `SIGTERM`: set every stop token, join every runner thread within a 10-second grace period, and exit `0`.
 - **REQ-057**: MUST handle `SIGINT` identically to `SIGTERM`.
-- **REQ-058**: MUST reload the configuration on `SIGHUP`: re-read `$HOME/.config/eastronsdmmonitor/config.json`, validate it through the configuration schema, and publish the new effective configuration.
+- **REQ-058**: MUST read and validate `$HOME/.config/eastronsdmmonitor/config.json` on `SIGHUP`, then publish the new effective configuration with startup-only settings retained until service restart.
 - **REQ-059**: MUST keep the previous effective configuration and log an error when a `SIGHUP` reload reads an invalid configuration.
 - **REQ-060**: MUST perform a soft restart on `SIGUSR1`: stop every runner thread softly, then start every implemented slot again within the same process.
 - **REQ-061**: MUST perform a hard restart on `SIGUSR2`: stop every runner thread softly and exit with status `3`.
@@ -437,7 +442,7 @@ Options:
 - **REQ-107**: MUST activate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0xFF00`) throughout the active alarm phase (`armed` and `disarming`) over the shared endpoint TCP connection.
 - **REQ-108**: MUST deactivate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0x0000`, with bounded retry) on alarm recovery, alarm-device removal, or graceful service shutdown while active.
 - **REQ-109**: MUST publish alerting settings, live state, hysteresis progress, active power, Pushover status, physical alarm status, and redacted Web Push telemetry under `application.alerting` in `/api/status`, redacting Pushover credentials.
-- **REQ-110**: MUST display alerting settings, live alerting state with `arming` and `disarming` hysteresis progress, Pushover status, physical alarm state, and Web Push notification controls in the web status application.
+- **REQ-110**: MUST display alerting settings, live alerting state with `arming` and `disarming` hysteresis progress, Pushover status, physical alarm state, and Web Push controls with enabled status and live subscription count in the web status application.
 - **REQ-111**: MUST provide configurable syslog debug logging via `logging:debug` (`no` or `yes`, default `no`) and `logging:debug-sections` (`all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config,update`, default `all`).
 - **REQ-112**: MUST emit `LOG_DEBUG` diagnostic records only for enabled sections when `logging:debug` equals `yes`, apply changes live on `SIGHUP`, and emit no debug logs when disabled.
 - **REQ-113**: MUST preserve the `openlog(3)` identity string in memory for the full lifetime of `SyslogLogger` until `closelog(3)` executes on drop.
