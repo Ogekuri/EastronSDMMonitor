@@ -7,13 +7,20 @@
 //!          automatically includes `retry` and `expire` parameters mandated by
 //!          the Pushover API (REQ-105). Trait injection (`PushoverSender`)
 //!          isolates unit and integration tests from the live network.
+//!          `PushoverCredentials` decodes the `alerting` account from the
+//!          effective configuration and `format_test_notification` builds the
+//!          test message dispatched by `POST /api/push/test` (REQ-153).
 //!          Complexity: O(message length) per request.
-//! @satisfies DES-127 REQ-103 REQ-104 REQ-105
+//! @satisfies DES-127 REQ-103 REQ-104 REQ-105 REQ-153
 
+use std::fmt::Debug;
 use std::time::Duration;
+
+use serde_json::Value;
 
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
+use crate::eastronsdmmonitor::version_check;
 
 /// @brief Production Pushover Messages HTTPS API endpoint (REQ-104).
 pub const PUSHOVER_ENDPOINT: &str = "https://api.pushover.net/1/messages.json";
@@ -69,8 +76,9 @@ pub fn build_form_fields(payload: &PushoverMessage) -> Vec<(&'static str, String
 /// @brief Side-effect boundary delivering one Pushover notification.
 /// @details Production code binds `HttpPushoverSender`; tests bind an
 ///          in-memory recorder or loopback fake so tests never contact
-///          `api.pushover.net`.
-pub trait PushoverSender: Send + Sync {
+///          `api.pushover.net`. Implementors are `Debug` so shared holders
+///          such as `ServiceBoard` keep their derived `Debug` representation.
+pub trait PushoverSender: Send + Sync + Debug {
     /// @brief Deliver one Pushover notification.
     /// @param payload Complete notification payload.
     /// @return `Ok(())` when accepted by Pushover; `Err(reason)` on failure.
@@ -165,5 +173,74 @@ impl PushoverSender for HttpPushoverSender {
         } else {
             Err(format!("HTTP {status}"))
         }
+    }
+}
+
+/// @brief Pushover account credentials decoded from the effective `alerting` configuration (REQ-103, REQ-153).
+/// @details Mirrors the sparse-read tolerance of the alerting and auto-update
+///          loaders: missing or non-string members decode as empty (Pushover
+///          disabled); an out-of-range priority falls back to the schema
+///          default `1`. Complexity: O(1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushoverCredentials {
+    /// @brief Pushover application API token (empty disables Pushover).
+    pub token: String,
+    /// @brief Pushover recipient user key (empty disables Pushover).
+    pub user: String,
+    /// @brief Pushover notification priority in `-2..=2` (REQ-103).
+    pub priority: i8,
+}
+
+impl PushoverCredentials {
+    /// @brief Decode the `alerting` Pushover credentials from the effective configuration.
+    /// @param schema Full-schema effective configuration projection.
+    /// @return Decoded credentials; empty strings denote an unconfigured account.
+    /// @satisfies REQ-103 REQ-153
+    pub fn from_schema(schema: &Value) -> Self {
+        let branch = &schema["alerting"];
+        let text = |name: &str| {
+            branch[name]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Self {
+            token: text("pushover-token"),
+            user: text("pushover-user"),
+            priority: branch["pushover-priority"]
+                .as_str()
+                .and_then(|value| value.parse::<i8>().ok())
+                .filter(|value| (-2..=2).contains(value))
+                .unwrap_or(1),
+        }
+    }
+
+    /// @brief Report whether both user and token are configured (REQ-104).
+    /// @return `true` when both fields are non-empty.
+    #[must_use]
+    pub fn configured(&self) -> bool {
+        !self.user.is_empty() && !self.token.is_empty()
+    }
+}
+
+/// @brief Build the Pushover test notification dispatched by `POST /api/push/test` (REQ-153).
+/// @details The title follows the `<UTC timestamp> *** <Event> ***` convention
+///          of the alarm notifications so one Pushover account groups test and
+///          alert messages consistently. Complexity: O(1).
+/// @param credentials Configured Pushover account credentials.
+/// @return Complete notification payload.
+/// @satisfies REQ-153
+pub fn format_test_notification(credentials: &PushoverCredentials) -> PushoverMessage {
+    let timestamp = version_check::human_timestamp(version_check::now_epoch());
+    PushoverMessage {
+        token: credentials.token.clone(),
+        user: credentials.user.clone(),
+        title: format!("{timestamp} *** Test Notification ***"),
+        message: concat!(
+            "Test notification from Eastron SDM Monitor: ",
+            "alerts are delivered to all subscribers and to this Pushover account."
+        )
+        .to_owned(),
+        priority: credentials.priority,
     }
 }

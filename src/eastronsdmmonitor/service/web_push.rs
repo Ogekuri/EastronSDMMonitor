@@ -11,8 +11,9 @@
 //!          REQ-118). Automatically prunes expired `404` / `410` subscriptions
 //!          and exposes strictly redacted telemetry for `/api/status`
 //!          (REQ-119). Also dispatches post-restart auto-update notifications
-//!          (PRJ-015, REQ-143). Complexity: O(subscriptions x payload size) per dispatch.
-//! @satisfies PRJ-015 DES-111 DES-131 DES-132 REQ-109 REQ-117 REQ-118 REQ-119 REQ-143
+//!          (PRJ-015, REQ-143) and broadcasts the test notification to every
+//!          subscriber (REQ-152). Complexity: O(subscriptions x payload size) per dispatch.
+//! @satisfies PRJ-015 DES-111 DES-131 DES-132 REQ-109 REQ-117 REQ-118 REQ-119 REQ-143 REQ-152
 
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -541,7 +542,7 @@ impl WebPushManager {
         logger: &SyslogLogger,
     ) -> Option<WebPushDispatchReport> {
         let payload = format_alert_payload(transition, threshold_watts)?;
-        let report = self.dispatch_payload(&payload, None, "high");
+        let report = self.dispatch_payload(&payload, "high");
         logger.debug(DebugSection::Alerting, || {
             format!(
                 "web push {} dispatch: sent={} pruned={} failed={} active={}",
@@ -589,7 +590,7 @@ impl WebPushManager {
     ) -> WebPushDispatchReport {
         let now = version_check::now_epoch();
         let payload = format_update_payload(from_version, to_version, target, restart_mode, now);
-        let report = self.dispatch_payload(&payload, None, "normal");
+        let report = self.dispatch_payload(&payload, "normal");
         logger.debug(DebugSection::Update, || {
             format!(
                 "web push {} dispatch: sent={} pruned={} failed={} active={}",
@@ -621,16 +622,13 @@ impl WebPushManager {
         report
     }
 
-    /// @brief Dispatch a test Web Push notification to one or all active subscribers (REQ-117).
-    /// @param target_endpoint Optional specific endpoint; `None` broadcasts to every subscriber.
+    /// @brief Broadcast the test Web Push notification to every active subscriber (REQ-117, REQ-152).
+    /// @details No per-endpoint targeting exists: every registered subscription receives the
+    ///          notification with urgency `high`. Complexity: O(subscriptions x payload size).
     /// @param forwarded_host Optional proxy host refreshing the VAPID `sub` claim.
     /// @return Dispatch summary report.
-    /// @satisfies REQ-117 REQ-118
-    pub fn send_test(
-        &self,
-        target_endpoint: Option<&str>,
-        forwarded_host: Option<&str>,
-    ) -> WebPushDispatchReport {
+    /// @satisfies REQ-117 REQ-118 REQ-152
+    pub fn send_test(&self, forwarded_host: Option<&str>) -> WebPushDispatchReport {
         if let Ok(mut state) = self.state.lock() {
             if let Some(subject) = derive_vapid_subject(forwarded_host) {
                 if state.vapid_subject != subject {
@@ -653,22 +651,20 @@ impl WebPushManager {
             badge_count: None,
             timestamp_epoch: now,
         };
-        self.dispatch_payload(&payload, target_endpoint, "high")
+        self.dispatch_payload(&payload, "high")
     }
 
-    /// @brief Encrypt and dispatch `payload` to matching subscriptions, pruning `404`/`410` entries (REQ-118).
+    /// @brief Encrypt and dispatch `payload` to every subscription, pruning `404`/`410` entries (REQ-118, REQ-152).
     /// @details Releases the state mutex before performing any blocking HTTP I/O so
     ///          `/api/status` and concurrent subscriptions never stall behind network calls.
     ///          Complexity: O(subscriptions x payload size).
     /// @param payload Notification payload to encrypt and transmit.
-    /// @param target_endpoint Optional endpoint filter.
     /// @param urgency Push urgency header value (`high` or `normal`).
     /// @return Summary of sent, pruned, failed, and remaining subscriptions.
-    /// @satisfies DES-131 REQ-118 REQ-119
+    /// @satisfies DES-131 REQ-118 REQ-119 REQ-152
     pub fn dispatch_payload(
         &self,
         payload: &WebPushPayload,
-        target_endpoint: Option<&str>,
         urgency: &'static str,
     ) -> WebPushDispatchReport {
         let snapshot = {
@@ -681,15 +677,7 @@ impl WebPushManager {
                     last_error: Some("web push state lock poisoned".to_owned()),
                 };
             };
-            let targets: Vec<PushSubscription> = match target_endpoint {
-                Some(endpoint) => state
-                    .subscriptions
-                    .iter()
-                    .filter(|sub| sub.endpoint == endpoint)
-                    .cloned()
-                    .collect(),
-                None => state.subscriptions.clone(),
-            };
+            let targets: Vec<PushSubscription> = state.subscriptions.clone();
             (
                 state.vapid_pkcs8_b64.clone(),
                 state.vapid_public_b64.clone(),

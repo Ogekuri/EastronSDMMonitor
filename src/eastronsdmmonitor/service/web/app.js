@@ -16,9 +16,11 @@
  *          dark-theme fallback toggle (enabled by default) only when automatic detection is
  *          unavailable (REQ-128, REQ-129). A header theme slider (`Auto`, `Light`, `Dark`)
  *          persists its selection in `localStorage` and lets `Light`/`Dark` override detection
- *          while `Auto` keeps the automatic behavior (REQ-146 to REQ-151).
+ *          while `Auto` keeps the automatic behavior (REQ-146 to REQ-151). The
+ *          **Send Test Alert** control broadcasts the test notification to every
+ *          subscriber and to the Pushover account (REQ-152, REQ-154).
  *          Complexity: O(buckets x devices) per chart render.
- * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151
+ * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 REQ-152 REQ-154
  */
 
 const STATUS_URL = "./api/status";
@@ -2474,19 +2476,62 @@ async function toggleWebPushSubscription() {
 }
 
 /**
- * @brief Trigger a live server-side Web Push test notification via `POST ./api/push/test` (REQ-117).
- * @return {Promise<void>} Resolves once server dispatch report returns.
+ * @brief Build the status feedback of one test notification dispatch report (REQ-154).
+ * @details Renders one Web Push clause (`sent`, `subscription_count`, `error`) and one Pushover
+ * clause (`pushover.configured`, `pushover.sent`, `pushover.error`). The feedback is an error
+ * when a registered subscriber or the configured Pushover account could not be reached, or when
+ * nothing at all can be delivered. Complexity: O(1). Side effects: none.
+ * @param {object} report JSON response of `POST ./api/push/test`.
+ * @return {{text: string, isError: boolean}} Feedback for `updatePushUi`.
+ * @satisfies REQ-154
  */
-async function sendTestWebPush() {
+function testNotificationFeedback(report) {
+  const pushover = (report && report.pushover) || {};
+  const sent = (report && Number(report.sent)) || 0;
+  const subscriptionCount = (report && Number(report.subscription_count)) || 0;
+  const configured = Boolean(pushover.configured);
+  const pushoverSent = Boolean(pushover.sent);
+  if (sent === 0 && !pushoverSent && subscriptionCount === 0 && !configured) {
+    return {
+      text: "No push devices subscribed and Pushover is not configured. Enable Push first.",
+      isError: true,
+    };
+  }
+  const parts = [];
+  if (sent > 0) {
+    parts.push(`Test alert sent to ${sent} subscribed device(s).`);
+  } else if (subscriptionCount === 0) {
+    parts.push("No push devices subscribed yet.");
+  } else {
+    parts.push(`Web Push test failed: ${(report && report.error) || "unknown error"}.`);
+  }
+  if (!configured) {
+    parts.push("Pushover not configured.");
+  } else if (pushoverSent) {
+    parts.push("Pushover test notification sent.");
+  } else {
+    parts.push(`Pushover test failed: ${pushover.error || "unknown error"}.`);
+  }
+  const webPushFailed = subscriptionCount > 0 && sent === 0;
+  return { text: parts.join(" "), isError: webPushFailed || (configured && !pushoverSent) };
+}
+
+/**
+ * @brief Trigger the server-side test notification broadcast to every subscriber and to the Pushover account via `POST ./api/push/test` (REQ-117, REQ-152).
+ * @details Posts an empty JSON object: the server targets every registered subscriber and the
+ * configured Pushover account, never this device alone (REQ-152). Reverse-proxy `401`/`403`
+ * responses surface the re-authentication banner (REQ-120). Complexity: O(1). Side effects: one
+ * same-origin `fetch` and one `#push-status-text` update through `updatePushUi`.
+ * @return {Promise<void>} Resolves once the server dispatch report returns.
+ * @satisfies REQ-117 REQ-120 REQ-152 REQ-154
+ */
+async function sendTestNotification() {
   try {
-    const body = appState.pushSubscription
-      ? JSON.stringify({ endpoint: appState.pushSubscription.endpoint })
-      : "{}";
     const response = await fetch(PUSH_TEST_URL, {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body,
+      body: "{}",
     });
     if (response.status === 401 || response.status === 403) {
       showAuthBanner(response.status);
@@ -2495,14 +2540,8 @@ async function sendTestWebPush() {
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
-    const report = await response.json();
-    if (report.sent > 0) {
-      updatePushUi(`Test alert sent to ${report.sent} subscribed device(s).`, false);
-    } else if (report.subscription_count === 0) {
-      updatePushUi("No push devices subscribed yet. Enable Push first.", true);
-    } else {
-      updatePushUi(`Test delivery failed: ${report.error || "unknown error"}`, true);
-    }
+    const feedback = testNotificationFeedback(await response.json());
+    updatePushUi(feedback.text, feedback.isError);
   } catch (error) {
     updatePushUi(`Test alert error: ${error.message}`, true);
   }
@@ -3307,7 +3346,7 @@ function bindControls() {
   });
 
   on(elements.pushTestBtn, "click", () => {
-    sendTestWebPush();
+    sendTestNotification();
   });
 
   on(elements.pushIosGuideBtn, "click", () => {
@@ -3491,7 +3530,8 @@ window.EastronSDMMonitor = {
   initServiceWorkerAndPush,
   prefetchVapidPublicKey,
   toggleWebPushSubscription,
-  sendTestWebPush,
+  sendTestNotification,
+  testNotificationFeedback,
   updatePushUi,
   appState,
 };

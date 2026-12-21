@@ -2884,3 +2884,75 @@ test("theme slider supports pointer drag/swipe, keyboard arrow navigation, and n
   assert.equal(root.getAttribute("data-theme-setting"), "light");
   assert.equal(api.appState.themeSetting, "light");
 });
+
+// @satisfies REQ-117 REQ-120 REQ-152 REQ-154 TST-080
+test("Send Test Alert posts an empty body so the server broadcasts to every subscriber and the Pushover account, then renders both channel outcomes", async () => {
+  // Level 0: pure feedback mapping of the dispatch report (REQ-154).
+  const feedback = loadApplication([statusWith(null)]).api.testNotificationFeedback;
+  const delivered = feedback({ sent: 2, pruned: 0, failed: 0, subscription_count: 2, error: null, pushover: { configured: true, sent: true, error: null } });
+  assert.equal(delivered.text, "Test alert sent to 2 subscribed device(s). Pushover test notification sent.");
+  assert.equal(delivered.isError, false);
+  const pushoverOnly = feedback({ sent: 0, pruned: 0, failed: 0, subscription_count: 0, error: null, pushover: { configured: true, sent: true, error: null } });
+  assert.equal(pushoverOnly.text, "No push devices subscribed yet. Pushover test notification sent.");
+  assert.equal(pushoverOnly.isError, false);
+  const nothingConfigured = feedback({ sent: 0, pruned: 0, failed: 0, subscription_count: 0, error: null, pushover: { configured: false, sent: false, error: null } });
+  assert.equal(nothingConfigured.text, "No push devices subscribed and Pushover is not configured. Enable Push first.");
+  assert.equal(nothingConfigured.isError, true);
+  assert.equal(feedback(null).text, nothingConfigured.text, "a missing report degrades to the nothing-configured hint");
+  const pushoverFailed = feedback({ sent: 2, pruned: 0, failed: 0, subscription_count: 2, error: null, pushover: { configured: true, sent: false, error: "HTTP 503" } });
+  assert.equal(pushoverFailed.text, "Test alert sent to 2 subscribed device(s). Pushover test failed: HTTP 503.");
+  assert.equal(pushoverFailed.isError, true, "a configured channel that fails is reported as an error");
+  const webPushFailed = feedback({ sent: 0, pruned: 0, failed: 1, subscription_count: 1, error: "transport error", pushover: { configured: false, sent: false, error: null } });
+  assert.equal(webPushFailed.text, "Web Push test failed: transport error. Pushover not configured.");
+  assert.equal(webPushFailed.isError, true);
+
+  // Level 1: the control posts `{}` (no per-endpoint filter) with same-origin credentials (REQ-152)
+  // and renders the report returned by the server (REQ-154).
+  const app = loadApplication([statusWith(null), statusWith(null)], {
+    pushFetch: async (url) => {
+      if (url !== "./api/push/test") {
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          sent: 3,
+          pruned: 0,
+          failed: 0,
+          subscription_count: 3,
+          error: null,
+          pushover: { configured: true, sent: true, error: null },
+        }),
+      };
+    },
+  });
+  app.api.appState.pushSubscription = { endpoint: "https://web.push.apple.com/ThisDeviceOnly" };
+  await settled();
+  assert.equal(
+    app.requests.filter((req) => req.url === "./api/push/test").length,
+    0,
+    "no test notification is sent before the control is used",
+  );
+
+  await app.api.sendTestNotification();
+  const calls = app.requests.filter((req) => req.url === "./api/push/test");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].options.method, "POST");
+  assert.equal(calls[0].options.credentials, "same-origin");
+  assert.equal(calls[0].options.body, "{}", "broadcasts to every subscriber instead of targeting this device");
+  const pushFeedback = app.document.getElementById("push-feedback");
+  assert.equal(pushFeedback.textContent, "Test alert sent to 3 subscribed device(s). Pushover test notification sent.");
+  assert.equal(pushFeedback.className, "push-feedback");
+
+  // A reverse-proxy 401 on the test endpoint surfaces the re-authentication banner (REQ-120).
+  const authApp = loadApplication([statusWith(null), statusWith(null)], {
+    pushFetch: async (url) =>
+      url === "./api/push/test"
+        ? { ok: false, status: 401, json: async () => ({}) }
+        : { ok: true, status: 200, json: async () => ({}) },
+  });
+  await settled();
+  await authApp.api.sendTestNotification();
+  assert.equal(authApp.document.getElementById("auth-banner").hidden, false, "401 on the test endpoint shows the auth banner");
+});

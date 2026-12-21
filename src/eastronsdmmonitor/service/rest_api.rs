@@ -3,7 +3,9 @@
 //! @details Serves `GET /api/status` (REQ-071), `GET /api/history` (REQ-115,
 //!          REQ-116), `GET /api/push/vapid-public-key`,
 //!          `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and
-//!          `POST /api/push/test` (REQ-117) via same-origin reverse-proxy
+//!          `POST /api/push/test` (REQ-117) broadcasting the test notification
+//!          to every subscriber and to the configured Pushover account
+//!          (REQ-152, REQ-153) via same-origin reverse-proxy
 //!          delegation inside `WebHandler` (DES-130). `GET /api/status`
 //!          renders one JSON document via `serde_json` preserving member order
 //!          `application`, `threads`, `time`, `system` (DES-124) with redacted
@@ -11,7 +13,7 @@
 //!          and unsupported methods yield `405` with an accurate per-route
 //!          `Allow` header (REQ-070). Complexity: O(slots) for status,
 //!          O(samples in window) for history, O(subscriptions) for push test.
-//! @satisfies DES-124 DES-130 DES-133 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-087 REQ-095 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-135
+//! @satisfies DES-124 DES-130 DES-133 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-087 REQ-095 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-135 REQ-152 REQ-153 REQ-154
 
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +26,7 @@ use crate::eastronsdmmonitor::service::history::BucketRequest;
 use crate::eastronsdmmonitor::service::http::{
     self, Request, Response, ALLOWED_METHODS, ALLOWED_POST_METHODS,
 };
+use crate::eastronsdmmonitor::service::pushover::{format_test_notification, PushoverCredentials};
 use crate::eastronsdmmonitor::service::supervisor::{ConfigHandle, ServiceBoard};
 use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
@@ -44,7 +47,7 @@ pub const PUSH_SUBSCRIBE_PATH: &str = "/api/push/subscribe";
 /// @brief Path removing a browser Web Push subscription (REQ-117).
 pub const PUSH_UNSUBSCRIBE_PATH: &str = "/api/push/unsubscribe";
 
-/// @brief Path triggering a test Web Push alert notification (REQ-117).
+/// @brief Path triggering the test notification broadcast to every subscriber and to the Pushover account (REQ-117, REQ-152, REQ-153).
 pub const PUSH_TEST_PATH: &str = "/api/push/test";
 
 /// @brief Default history query span in seconds (`24` hours) when `from` is omitted.
@@ -341,40 +344,63 @@ impl RestHandler {
         }
     }
 
-    /// @brief Answer `POST /api/push/test` by sending a live test Web Push notification (REQ-117).
-    /// @param request Incoming POST request with optional `{"endpoint": "..."}` filter.
+    /// @brief Answer `POST /api/push/test` by broadcasting the test notification to every subscriber and to the Pushover account (REQ-152, REQ-153).
+    /// @details The request body is ignored: the Web Push notification always reaches every
+    ///          registered subscriber without per-endpoint targeting (REQ-152). The Pushover
+    ///          leg uses the effective `alerting` credentials and is skipped when either
+    ///          credential is empty (REQ-153); delivery errors of either channel never fail
+    ///          the request. The JSON response reports the Web Push dispatch counts and the
+    ///          Pushover outcome (REQ-154). Complexity: O(subscriptions).
+    /// @param request Incoming POST request (body ignored).
     /// @return `200 OK` JSON dispatch report.
-    /// @satisfies REQ-117 REQ-118
+    /// @satisfies REQ-117 REQ-118 REQ-152 REQ-153 REQ-154
     fn handle_push_test(&self, request: &Request) -> Response {
-        let target_endpoint = if request.body.is_empty() {
-            None
-        } else {
-            match serde_json::from_slice::<Value>(&request.body) {
-                Ok(value) => value["endpoint"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned),
-                Err(_) => {
-                    return Response::json_with_status(
-                        400,
-                        "Bad Request",
-                        &json!({ "error": "invalid JSON body" }),
-                    );
-                }
-            }
-        };
         let proxy_host = request.forwarded_host().or_else(|| request.host());
-        let report = self
-            .board
-            .web_push
-            .send_test(target_endpoint.as_deref(), proxy_host);
+        let credentials = self
+            .configuration
+            .read()
+            .map(|effective| PushoverCredentials::from_schema(&effective.schema))
+            .unwrap_or_default();
+        let report = self.board.web_push.send_test(proxy_host);
+        let pushover = self.dispatch_test_pushover(&credentials);
         Response::json(&json!({
             "sent": report.sent,
             "pruned": report.pruned,
             "failed": report.failed,
             "subscription_count": report.subscription_count,
             "error": report.last_error,
+            "pushover": pushover,
         }))
+    }
+
+    /// @brief Deliver the Pushover test notification when the account is configured (REQ-153).
+    /// @details Complexity: O(message length) plus one bounded HTTPS request.
+    /// @param credentials Effective `alerting` Pushover credentials.
+    /// @return JSON outcome holding `configured`, `sent`, and `error` (REQ-154).
+    /// @satisfies REQ-153 REQ-154
+    fn dispatch_test_pushover(&self, credentials: &PushoverCredentials) -> Value {
+        if !credentials.configured() {
+            self.logger.debug(DebugSection::Pushover, || {
+                "skipping test Pushover notification: pushover-user or pushover-token is not configured"
+                    .to_owned()
+            });
+            return json!({ "configured": false, "sent": false, "error": null });
+        }
+        match self
+            .board
+            .pushover
+            .send(&format_test_notification(credentials))
+        {
+            Ok(()) => {
+                self.logger.notice("test Pushover notification delivered");
+                json!({ "configured": true, "sent": true, "error": null })
+            }
+            Err(error) => {
+                self.logger
+                    .warning(&format!("test Pushover notification failed: {error}"));
+                json!({ "configured": true, "sent": false, "error": error })
+            }
+        }
     }
 }
 

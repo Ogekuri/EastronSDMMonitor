@@ -35,34 +35,34 @@ Keyword substitution mapping (historical template instantiation):
 | `%REPOSITORY%` | EastronSDMMonitor |
 
 Assumptions (non-normative; reversible interpretations of unspecified details):
-- **A-01**: The literal `(x.y.z)` in the help usage line is a runtime placeholder for the current installed version; all remaining help text is printed verbatim.
-- **A-02**: The six configuration commands are documented in the help screen under a `Configuration Commands:` section; the former `Commands:` section ending with the literal `...` line is removed.
-- **A-03**: Cache JSON key names are unspecified; the implementation MUST choose stable descriptive keys (e.g., `last_check_epoch`, `last_check_human`, `idle_time_epoch`, `idle_time_human`) and use them consistently.
-- **A-04**: A successful check with no newer release prints no notification and refreshes the cache with the standard 3600-second idle-delay.
-- **A-05**: On a failed check, the cache last-check timestamp records the failed attempt time and idle-time equals attempt time plus 86400 seconds.
-- **A-06**: After the automatic version check, execution always continues with normal argument parsing, regardless of the check outcome.
-- **A-07**: Version-check messages use English wording, preserving the user-request semantics "version available" versus "installed version".
-- **A-08**: The HTTPS client uses a synchronous blocking Rust HTTP client crate (e.g., `ureq`); no async runtime is mandated.
-- **A-09**: "Linux" detection MAY use `std::env::consts::OS == "linux"` or equivalent; all other platforms take the manual-command branch.
-- **A-10**: No unit tests were explicitly requested; Section 4 defines verification procedures for downstream development.
-- **A-11**: The binary target names equal `%PROGRAM%` (`eastronsdmmonitor`, long name) and `%SHORTNAME%` (`sdm`, short name); both deploy the identical CLI dispatch, and the help usage line keeps the `%PROGRAM%` name verbatim.
-- **A-12**: The renamed skeleton copy (`src/sdm/`) and the distributed application sources (`src/eastronsdmmonitor/`) coexist as prescribed by the user request.
-- **A-13**: The GitHub breaking change rolling the `ubuntu-latest` label to Ubuntu 26.04 (October 19 - November 19, 2026) is mitigated by pinning the release-workflow runner to the explicit `ubuntu-24.04` label (behavior-preserving mitigation) instead of adopting `ubuntu-26.04`.
-- **A-16**: `cargo install --force` subsumes the full re-download and reinstallation semantics of the forcing flags of the reference toolchain; every forced `--upgrade` variant therefore executes its non-forced argv with one additional `--force` flag.
-- **A-17**: Ephemeral on-the-fly execution without persistent installation has no standard Cargo equivalent; the equivalent capability is `cargo install eastronsdmmonitor` followed by executing the installed binary from `PATH`.
-- **A-18**: Every HTTPS request carries a `User-Agent` header identifying the application, as required by the crates.io API access policy.
-- **A-19**: The `--ver` label column pads to 18 characters because `Latest @ crates.io` (18 characters) is the longest report label.
-- **A-20**: The release distribution formats are the `.crate` archive produced by `cargo package` and the pre-built bundle archive `eastronsdmmonitor-<version>-<triple>.tar.gz`; `scripts/build.sh` assembles both plus `SHA256SUMS` into `dist/`, and the release workflow rebuilds `dist/` from the tagged source tree; the `dist/` distribution artifacts are tracked repository content preserved across cleanup (DES-089, DES-090), while no `target/` content is tracked.
-- **A-21**: The default local target triple equals the `host:` field of `cargo -vV`; `scripts/build.sh` also accepts an optional target triple argument or `BUILD_TARGET` environment variable used by the multi-target release matrix (`x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`).
-- **A-22**: The GitHub Actions artifact exchanging `dist/` between workflow jobs is named `dist`; `actions/upload-artifact@v5` and `actions/download-artifact@v6` declare a Node24 runtime.
-- **A-23**: The `--ver` and `--version` report is a plain aligned text listing without borders or header row; the table style mandates (DES-053 to DES-056) do not apply to it.
-- **A-24**: Service-mode exit statuses: `0` clean stop, `1` initialization failure (including the non-Linux diagnostic of CTN-014), `2` PID file lock held by another process, `3` hard restart requested.
-- **A-25**: `systemctl --user restart eastronsdmmonitor.service` is the systemd-level hard restart; `systemctl --user kill --signal=SIGUSR1 eastronsdmmonitor.service` triggers the in-process soft restart and `--signal=SIGUSR2` the in-process hard restart.
-- **A-26**: The unified HTTP server uses `std::net` on loopback by default while host/IP and port are configurable via the `http` configuration section; this stack choice is reversible.
-- **A-27**: `TimeoutStopSec=20` exceeds the REQ-056 grace period so systemd never sends `SIGKILL` before the soft shutdown completes.
-- **A-28**: Under systemd the service stdout and stderr reach the journal and the syslog stream reaches the same journal through `/dev/log`; outside a user manager the logger echoes to a terminal stderr only.
-- **A-29**: The effective configuration exposed by the REST service equals the persisted schema configuration (`version_check:disable-version-check`); future service slots add their parameters to the same reload pipeline.
-- **A-30**: The subcommand word `service` is a subcommand, not a command flag; it is listed in the `Management Commands:` section of the REQ-001 help template next to the management flags.
+- **A-01** — The literal `(x.y.z)` in the help usage line is a runtime placeholder for the current installed version; all remaining help text is printed verbatim.
+- **A-02** — The six configuration commands are documented in the help screen under a `Configuration Commands:` section; the former `Commands:` section ending with the literal `...` line is removed.
+- **A-03** — Cache JSON key names are unspecified; the implementation MUST choose stable descriptive keys (e.g., `last_check_epoch`, `last_check_human`, `idle_time_epoch`, `idle_time_human`) and use them consistently.
+- **A-04** — A successful check with no newer release prints no notification and refreshes the cache with the standard 3600-second idle-delay.
+- **A-05** — On a failed check, the cache last-check timestamp records the failed attempt time and idle-time equals attempt time plus 86400 seconds.
+- **A-06** — After the automatic version check, execution always continues with normal argument parsing, regardless of the check outcome.
+- **A-07** — Version-check messages use English wording, preserving the user-request semantics "version available" versus "installed version".
+- **A-08** — The HTTPS client uses a synchronous blocking Rust HTTP client crate (e.g., `ureq`); no async runtime is mandated.
+- **A-09** — "Linux" detection MAY use `std::env::consts::OS == "linux"` or equivalent; all other platforms take the manual-command branch.
+- **A-10** — No unit tests were explicitly requested; Section 4 defines verification procedures for downstream development.
+- **A-11** — The binary target names equal `%PROGRAM%` (`eastronsdmmonitor`, long name) and `%SHORTNAME%` (`sdm`, short name); both deploy the identical CLI dispatch, and the help usage line keeps the `%PROGRAM%` name verbatim.
+- **A-12** — The renamed skeleton copy (`src/sdm/`) and the distributed application sources (`src/eastronsdmmonitor/`) coexist as prescribed by the user request.
+- **A-13** — The GitHub breaking change rolling the `ubuntu-latest` label to Ubuntu 26.04 (October 19 - November 19, 2026) is mitigated by pinning the release-workflow runner to the explicit `ubuntu-24.04` label (behavior-preserving mitigation) instead of adopting `ubuntu-26.04`.
+- **A-16** — `cargo install --force` subsumes the full re-download and reinstallation semantics of the forcing flags of the reference toolchain; every forced `--upgrade` variant therefore executes its non-forced argv with one additional `--force` flag.
+- **A-17** — Ephemeral on-the-fly execution without persistent installation has no standard Cargo equivalent; the equivalent capability is `cargo install eastronsdmmonitor` followed by executing the installed binary from `PATH`.
+- **A-18** — Every HTTPS request carries a `User-Agent` header identifying the application, as required by the crates.io API access policy.
+- **A-19** — The `--ver` label column pads to 18 characters because `Latest @ crates.io` (18 characters) is the longest report label.
+- **A-20** — The release distribution formats are the `.crate` archive produced by `cargo package` and the pre-built bundle archive `eastronsdmmonitor-<version>-<triple>.tar.gz`; `scripts/build.sh` assembles both plus `SHA256SUMS` into `dist/`, and the release workflow rebuilds `dist/` from the tagged source tree; the `dist/` distribution artifacts are tracked repository content preserved across cleanup (DES-089, DES-090), while no `target/` content is tracked.
+- **A-21** — The default local target triple equals the `host:` field of `cargo -vV`; `scripts/build.sh` also accepts an optional target triple argument or `BUILD_TARGET` environment variable used by the multi-target release matrix (`x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`).
+- **A-22** — The GitHub Actions artifact exchanging `dist/` between workflow jobs is named `dist`; `actions/upload-artifact@v5` and `actions/download-artifact@v6` declare a Node24 runtime.
+- **A-23** — The `--ver` and `--version` report is a plain aligned text listing without borders or header row; the table style mandates (DES-053 to DES-056) do not apply to it.
+- **A-24** — Service-mode exit statuses: `0` clean stop, `1` initialization failure (including the non-Linux diagnostic of CTN-014), `2` PID file lock held by another process, `3` hard restart requested.
+- **A-25** — `systemctl --user restart eastronsdmmonitor.service` is the systemd-level hard restart; `systemctl --user kill --signal=SIGUSR1 eastronsdmmonitor.service` triggers the in-process soft restart and `--signal=SIGUSR2` the in-process hard restart.
+- **A-26** — The unified HTTP server uses `std::net` on loopback by default while host/IP and port are configurable via the `http` configuration section; this stack choice is reversible.
+- **A-27** — `TimeoutStopSec=20` exceeds the REQ-056 grace period so systemd never sends `SIGKILL` before the soft shutdown completes.
+- **A-28** — Under systemd the service stdout and stderr reach the journal and the syslog stream reaches the same journal through `/dev/log`; outside a user manager the logger echoes to a terminal stderr only.
+- **A-29** — The effective configuration exposed by the REST service equals the persisted schema configuration (`version_check:disable-version-check`); future service slots add their parameters to the same reload pipeline.
+- **A-30** — The subcommand word `service` is a subcommand, not a command flag; it is listed in the `Management Commands:` section of the REQ-001 help template next to the management flags.
 
 ## 2. Project Requirements
 
@@ -450,7 +450,7 @@ Options:
 - **REQ-115**: MUST serve `GET /api/history` with optional `from`, `to`, and `bucket` (`auto`, seconds `>= 10`, or `month`) returning labels, bucket unit, stacked energy (`Wh`), average/peak power (`W`), and bounds.
 - **REQ-116**: MUST auto-select clean durations or UTC calendar-month buckets clamped to at most 360 buckets, fit 6h/60s windows within 360 buckets, and fall back to power integration on zero energy deltas.
 - **REQ-117**: MUST expose `GET /api/push/vapid-public-key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and `POST /api/push/test` endpoints with strict HTTPS subscription validation and test notification dispatch.
-- **REQ-118**: MUST dispatch Web Push notifications on alert arming and disarming transitions independently of Pushover configuration, pruning `404` and `410` expired subscriptions without failing the alerting runner.
+- **REQ-118**: MUST dispatch Web Push notifications to all registered subscribers on alert arming and disarming transitions independently of Pushover configuration, pruning `404` and `410` expired subscriptions without failing the alerting runner.
 - **REQ-119**: MUST never expose VAPID private keys, subscription endpoints, `p256dh` keys, or `auth` secrets in `/api/status` responses or debug logs.
 - **REQ-120**: MUST handle reverse-proxy `401` and `403` responses in the web application by displaying a clear re-authentication prompt without uncaught script errors.
 - **REQ-121**: MUST classify client runtime into `desktop`, `tablet`, or `mobile`, OS (including iPadOS), PWA mode, and orientation on `documentElement`, adapting layout and compact mobile portrait chart geometry.
@@ -484,6 +484,9 @@ Options:
 - **REQ-149**: MUST hide the REQ-129 fallback flag while the slider forces `Light` or `Dark`, showing it only on `Auto` without automatic detection.
 - **REQ-150**: MUST persist the theme slider selection in `localStorage` under a dedicated key on a best-effort basis and restore the valid stored value at application startup, defaulting to `Auto`.
 - **REQ-151**: MUST apply a persisted forced `Light` or `Dark` selection to the root element and theme metadata before first paint to prevent a theme flash.
+- **REQ-152**: MUST broadcast every `POST /api/push/test` notification to all registered Web Push subscribers without per-endpoint targeting.
+- **REQ-153**: MUST dispatch a Pushover test notification through the configured `alerting` credentials on every `POST /api/push/test`, skipping it when either credential is empty.
+- **REQ-154**: MUST report the Web Push dispatch counts and the Pushover outcome (`configured`, `sent`, `error`) in the `POST /api/push/test` JSON response.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -562,3 +565,4 @@ Options:
 - **TST-077**: MUST verify REQ-136 through REQ-143 and DES-136 to DES-137 with mocked transports and temp dirs: allowlist, SHA-256, extraction, smoke-test, backoff, deferral, marker, Pushover, and Web Push dispatch with `410` pruning.
 - **TST-078**: MUST verify REQ-121, REQ-123, REQ-125, REQ-128, REQ-133, and REQ-145 under Node: compact mobile chart without dead space or label clipping, dashboard sensor tiles, dark/light color parity, totals DOM order, and SW cache bump.
 - **TST-079**: MUST verify REQ-146 to REQ-151 under Node with a stub DOM: default `Auto`, forced `Light`/`Dark` overriding detection changes, fallback flag visibility, `localStorage` persistence and restore, and pre-paint application.
+- **TST-080**: MUST verify REQ-152 to REQ-154 with mocked Web Push and Pushover transports: `POST /api/push/test` reaches every subscriber, delivers or skips one Pushover test notification, and reports both outcomes.

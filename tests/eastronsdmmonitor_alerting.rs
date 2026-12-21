@@ -18,7 +18,7 @@
 //!            `cargo test --test eastronsdmmonitor_alerting`.
 //!          - Quality checklist: deterministic, isolated, zero real-system I/O, explicit expected outcomes,
 //!            happy + boundary + error coverage per UUT.
-//! @satisfies TST-056 TST-061 TST-062 TST-063 TST-064 TST-065
+//! @satisfies TST-056 TST-061 TST-062 TST-063 TST-064 TST-065 TST-080
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -44,11 +44,13 @@ use eastronsdmmonitor::service::alerting::{
 };
 use eastronsdmmonitor::service::bus::ModbusBus;
 use eastronsdmmonitor::service::capture::Capture;
+use eastronsdmmonitor::service::http::{Handler, Request};
 use eastronsdmmonitor::service::meter::{crc, write_single_coil, COIL_OFF, COIL_ON};
 use eastronsdmmonitor::service::pushover::{
-    build_form_fields, HttpPushoverSender, PushoverMessage, PushoverSender,
-    EMERGENCY_EXPIRE_SECONDS, EMERGENCY_RETRY_SECONDS,
+    build_form_fields, format_test_notification, HttpPushoverSender, PushoverCredentials,
+    PushoverMessage, PushoverSender, EMERGENCY_EXPIRE_SECONDS, EMERGENCY_RETRY_SECONDS,
 };
+use eastronsdmmonitor::service::rest_api::RestHandler;
 use eastronsdmmonitor::service::web_push::{
     WebPushHttpRequest, WebPushManager, WebPushPayload, WebPushSendOutcome, WebPushSender,
 };
@@ -103,7 +105,7 @@ fn frame(payload: &[u8]) -> Vec<u8> {
 }
 
 /// @brief In-memory mock `PushoverSender` recording every delivered notification.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct MockPushoverSender {
     /// @brief Captured notifications in delivery order.
     sent: Mutex<Vec<PushoverMessage>>,
@@ -1105,7 +1107,7 @@ fn test_web_push_rfc8292_jwt_rfc8291_roundtrip_0600_store_pruning_and_redaction(
         badge_count: Some(1),
         timestamp_epoch: 1_797_156_000,
     };
-    let report = manager.dispatch_payload(&payload, None, "high");
+    let report = manager.dispatch_payload(&payload, "high");
     assert_eq!(report.sent, 1);
     assert_eq!(report.pruned, 1);
     assert_eq!(report.failed, 0);
@@ -1205,7 +1207,8 @@ fn test_web_push_rfc8292_jwt_rfc8291_roundtrip_0600_store_pruning_and_redaction(
 }
 
 /// @brief REQ-118, REQ-119 (TST-068): `Alerting` runner dispatches Web Push on arming and
-///        disarming transitions even when Pushover is completely unconfigured.
+///        disarming transitions to every registered subscriber, even when Pushover is completely
+///        unconfigured.
 /// @satisfies REQ-118 REQ-119 TST-068
 #[test]
 fn test_alerting_dispatches_web_push_without_pushover() {
@@ -1229,6 +1232,15 @@ fn test_alerting_dispatches_web_push_without_pushover() {
             &ua_public_b64,
             &auth_b64,
             "ios/mobile",
+            None,
+        )
+        .unwrap();
+    wp_manager
+        .subscribe(
+            "https://fcm.googleapis.com/fcm/send/QTestAlertSubTwo",
+            &ua_public_b64,
+            &auth_b64,
+            "android/mobile",
             None,
         )
         .unwrap();
@@ -1257,11 +1269,151 @@ fn test_alerting_dispatches_web_push_without_pushover() {
     supervisor.start_all();
     wait_until(Duration::from_secs(6), || !wp_sender.requests().is_empty());
 
-    // Drop power below threshold to trigger Disarmed Web Push too.
+    // Drop power below threshold to trigger Disarmed Web Push too; each transition must
+    // reach every registered subscriber (REQ-118).
     board.set_total_active_power(Some(1000.0));
-    wait_until(Duration::from_secs(6), || wp_sender.requests().len() >= 2);
-    assert_eq!(wp_sender.requests().len(), 2);
+    wait_until(Duration::from_secs(6), || wp_sender.requests().len() >= 4);
+    let requests = wp_sender.requests();
+    assert_eq!(requests.len(), 4);
+    for endpoint in [
+        "https://web.push.apple.com/QTestAlertSub",
+        "https://fcm.googleapis.com/fcm/send/QTestAlertSubTwo",
+    ] {
+        assert_eq!(
+            requests.iter().filter(|req| req.endpoint == endpoint).count(),
+            2,
+            "armed and disarmed notifications reach {endpoint}"
+        );
+    }
 
     let outcome = supervisor.stop_all(Duration::from_secs(5));
     assert_eq!(outcome.joined, 1);
+}
+
+/// @brief REQ-152, REQ-153, REQ-154 (TST-080): `POST /api/push/test` broadcasts the Web Push
+///        test notification to every registered subscriber (ignoring any request body), delivers
+///        exactly one Pushover test notification to the configured account, skips Pushover when
+///        either credential is empty, and reports both channel outcomes without failing on
+///        delivery errors.
+/// @satisfies REQ-117 REQ-118 REQ-152 REQ-153 REQ-154 TST-080
+#[test]
+fn test_rest_push_test_broadcasts_to_all_subscribers_and_pushover() {
+    let sandbox = TempDir::new("push-test-broadcast");
+    let rng = SystemRandom::new();
+    let ua_private = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+    let ua_public_b64 = URL_SAFE_NO_PAD.encode(ua_private.compute_public_key().unwrap().as_ref());
+    let mut auth = [0_u8; 16];
+    rng.fill(&mut auth).unwrap();
+    let auth_b64 = URL_SAFE_NO_PAD.encode(auth);
+
+    // Level 0: `PushoverCredentials::from_schema` decodes the alerting account; schema defaults
+    // leave the account unconfigured, explicit credentials configure it (REQ-153).
+    let mut schema = config::default_config();
+    assert!(!PushoverCredentials::from_schema(&schema).configured());
+    schema["alerting"]["pushover-token"] = json!("test-app-token");
+    schema["alerting"]["pushover-user"] = json!("test-user-key");
+    schema["alerting"]["pushover-priority"] = json!("1");
+    let configured = PushoverCredentials::from_schema(&schema);
+    assert!(configured.configured());
+    assert_eq!(configured.priority, 1);
+    let message = format_test_notification(&configured);
+    assert_eq!(message.token, "test-app-token");
+    assert_eq!(message.user, "test-user-key");
+    assert_eq!(message.priority, 1);
+    assert!(message.title.ends_with("*** Test Notification ***"));
+
+    // Level 1: two registered subscribers, one Pushover recorder, and the shared REST handler.
+    let wp_sender = Arc::new(MockWebPushSender::new(None));
+    let wp_manager = Arc::new(WebPushManager::new(
+        Some(sandbox.path().join("webpush.json")),
+        wp_sender.clone(),
+        false,
+    ));
+    let first = "https://web.push.apple.com/QPushTestSubOne";
+    let second = "https://fcm.googleapis.com/fcm/send/QPushTestSubTwo";
+    wp_manager
+        .subscribe(first, &ua_public_b64, &auth_b64, "ios/mobile", None)
+        .unwrap();
+    wp_manager
+        .subscribe(second, &ua_public_b64, &auth_b64, "android/mobile", None)
+        .unwrap();
+    let pushover = Arc::new(MockPushoverSender::default());
+    let board = Arc::new(
+        ServiceBoard::with_web_push(0, Arc::clone(&wp_manager))
+            .with_pushover(Arc::clone(&pushover) as Arc<dyn PushoverSender>),
+    );
+    let configuration = Arc::new(RwLock::new(EffectiveConfig {
+        schema,
+        source_path: PathBuf::new(),
+        loaded_at_epoch: 0,
+    }));
+    let logger = Arc::new(SyslogLogger::open("eastronsdmmonitor-push-test"));
+    let rest = RestHandler::new(
+        Arc::clone(&board),
+        Arc::clone(&configuration),
+        Arc::new(Mutex::new(SystemSampler::new())),
+        logger,
+        4242,
+    );
+    let post_test = |body: &[u8]| {
+        rest.handle(&Request {
+            method: "POST".to_owned(),
+            target: "/api/push/test".to_owned(),
+            headers: vec![
+                ("Host".to_owned(), "monitor.example.com".to_owned()),
+                ("Content-Type".to_owned(), "application/json".to_owned()),
+            ],
+            body: body.to_vec(),
+        })
+    };
+
+    // Level 2: a stale per-endpoint filter in the body is ignored; every subscriber is served
+    // (REQ-152) and exactly one Pushover test notification reaches the account (REQ-153).
+    let response = post_test(br#"{"endpoint":"https://web.push.apple.com/QPushTestSubOne"}"#);
+    assert_eq!(response.status, 200);
+    let doc: Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(doc["sent"], 2);
+    assert_eq!(doc["pruned"], 0);
+    assert_eq!(doc["failed"], 0);
+    assert_eq!(doc["subscription_count"], 2);
+    assert_eq!(doc["pushover"]["configured"], true);
+    assert_eq!(doc["pushover"]["sent"], true);
+    assert!(doc["pushover"]["error"].is_null());
+    let requests = wp_sender.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.iter().filter(|req| req.endpoint == first).count(), 1);
+    assert_eq!(requests.iter().filter(|req| req.endpoint == second).count(), 1);
+    let delivered = pushover.messages();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].token, "test-app-token");
+    assert_eq!(delivered[0].user, "test-user-key");
+    assert_eq!(delivered[0].priority, 1);
+    assert_eq!(delivered[0].message, message.message);
+    assert!(delivered[0].title.ends_with("*** Test Notification ***"));
+
+    // A Pushover delivery error is reported (REQ-154), never fatal, and never blocks the
+    // Web Push broadcast.
+    pushover.set_error(Some("simulated 503"));
+    let response = post_test(b"{}");
+    assert_eq!(response.status, 200);
+    let doc: Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(doc["sent"], 2);
+    assert_eq!(doc["pushover"]["configured"], true);
+    assert_eq!(doc["pushover"]["sent"], false);
+    assert_eq!(doc["pushover"]["error"], "simulated 503");
+    assert_eq!(wp_sender.requests().len(), 4);
+    assert_eq!(pushover.messages().len(), 2);
+
+    // An empty credential skips the Pushover leg while the broadcast continues (REQ-153).
+    pushover.set_error(None);
+    configuration.write().unwrap().schema["alerting"]["pushover-token"] = json!("");
+    let response = post_test(b"{}");
+    assert_eq!(response.status, 200);
+    let doc: Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(doc["sent"], 2);
+    assert_eq!(doc["pushover"]["configured"], false);
+    assert_eq!(doc["pushover"]["sent"], false);
+    assert!(doc["pushover"]["error"].is_null());
+    assert_eq!(pushover.messages().len(), 2);
+    assert_eq!(wp_manager.subscription_count(), 2);
 }

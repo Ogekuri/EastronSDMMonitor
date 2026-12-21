@@ -34,6 +34,7 @@ use serde_json::Value;
 use crate::eastronsdmmonitor::service::alerting::AlertPhase;
 use crate::eastronsdmmonitor::service::bus::ModbusBus;
 use crate::eastronsdmmonitor::service::history::History;
+use crate::eastronsdmmonitor::service::pushover::{HttpPushoverSender, PushoverSender};
 use crate::eastronsdmmonitor::service::syslog::SyslogLogger;
 use crate::eastronsdmmonitor::service::system_metrics::SystemSampler;
 use crate::eastronsdmmonitor::service::web_push::WebPushManager;
@@ -210,6 +211,8 @@ pub struct ServiceBoard {
     pub history: Arc<RwLock<History>>,
     /// @brief Shared Web Push VAPID keypair, subscription store, and dispatcher (DES-131, DES-132).
     pub web_push: Arc<WebPushManager>,
+    /// @brief Shared Pushover delivery channel of the `alerting` account used by the REST test notification (REQ-153).
+    pub pushover: Arc<dyn PushoverSender>,
     /// @brief Latest combined active power in Watts published by capture for alerting (REQ-099).
     total_active_power: Mutex<Option<f64>>,
     /// @brief Current alerting FSM phase published by alerting for auto-update deferral (DES-137, REQ-141).
@@ -238,11 +241,12 @@ impl ServiceBoard {
     }
 
     /// @brief Build the board with an injected `WebPushManager` (for isolated tests).
-    /// @details Complexity: O(number of slots).
+    /// @details The Pushover channel defaults to the production `HttpPushoverSender`;
+    ///          `with_pushover` binds a mock for isolated tests. Complexity: O(number of slots).
     /// @param started_epoch Epoch seconds of the process start.
     /// @param web_push Shared Web Push manager.
     /// @return Board with the initial records.
-    /// @satisfies DES-131 DES-133
+    /// @satisfies DES-131 DES-133 REQ-153
     pub fn with_web_push(started_epoch: i64, web_push: Arc<WebPushManager>) -> Self {
         Self {
             meters: Mutex::new(Value::Null),
@@ -250,6 +254,7 @@ impl ServiceBoard {
             auto_update: Mutex::new(Value::Null),
             history: Arc::new(RwLock::new(History::default())),
             web_push,
+            pushover: Arc::new(HttpPushoverSender::new()),
             total_active_power: Mutex::new(None),
             alert_phase: Mutex::new(AlertPhase::Normal),
             exec_restart_requested: AtomicBool::new(false),
@@ -259,6 +264,16 @@ impl ServiceBoard {
             soft_restarts: AtomicU64::new(0),
             started_epoch,
         }
+    }
+
+    /// @brief Bind an injected `PushoverSender` to the board (for isolated tests of the REST test notification).
+    /// @details Complexity: O(1).
+    /// @param sender Custom or mock Pushover delivery backend.
+    /// @return Board whose Pushover channel is `sender`.
+    /// @satisfies REQ-153
+    pub fn with_pushover(mut self, sender: Arc<dyn PushoverSender>) -> Self {
+        self.pushover = sender;
+        self
     }
 
     /// @brief Publish the live alerting phase for auto-update restart deferral (DES-137, REQ-141).

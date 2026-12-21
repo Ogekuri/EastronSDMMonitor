@@ -156,6 +156,7 @@ impl UpdateTransport for MockUpdateTransport {
 }
 
 /// @brief In-memory Pushover recorder for verifying post-restart notifications.
+#[derive(Debug)]
 struct MockPushover {
     messages: Mutex<Vec<PushoverMessage>>,
     fail_with: Mutex<Option<String>>,
