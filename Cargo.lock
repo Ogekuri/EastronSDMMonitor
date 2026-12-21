@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "eastronsdmmonitor"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "base64",
  "flate2",

@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.4.6](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.6) - 2026-12-21
+## [0.4.7](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.7) - 2026-12-21
 ### ⛰️  Features
 - add persisted Auto/Light/Dark header theme slider [useReq] *(web-ui)*
   Add a three-option theme slider (Auto, Light, Dark) as the first control of the header, selected on Auto by default and persisted in localStorage under eastronsdm_theme_mode.
@@ -12,6 +12,16 @@
 - fix theme slider SW cache skew, recovery, and drag handling [useReq] *(web)*
 
 ### 🚜  Changes
+- broadcast test notification to all subscribers and Pushover [useReq] *(web-push)*
+  REQ-118 mandates Web Push alerts to every registered subscriber; REQ-152..REQ-154
+  and TST-080 add the POST /api/push/test broadcast to all subscribers (no endpoint
+  targeting) plus the Pushover test notification via the alerting credentials, with
+  both outcomes reported in the JSON response and rendered by Send Test Alert.
+  Source: send_test/dispatch_payload drop the endpoint filter; PushoverCredentials,
+  format_test_notification, ServiceBoard::with_pushover, dispatch_test_pushover
+  added; app.js sendTestNotification replaces sendTestWebPush; PushoverSender: Debug.
+  Tests: REST broadcast, two-subscriber alert broadcast, Node feedback (# pass 29).
+  SRS: lint-gate separator reformat of the non-normative A-xx bullets (no text change).
 - configure VAPID and show subscriber counts [useReq] *(web-push)*
 - retry failed FC04 reads once after settle pause [useReq] *(modbus)*
 - add post-update Web Push and retention disk purge [useReq] *(service)*
@@ -103,9 +113,9 @@
 - \[0.2.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 - \[0.3.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.3.0
 - \[0.4.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.0
-- \[0.4.6\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.6
+- \[0.4.7\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.7
 
 [0.2.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 [0.3.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0
 [0.4.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.3.0..v0.4.0
-[0.4.6]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.6
+[0.4.7]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.7
