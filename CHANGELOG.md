@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.4.7](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.7) - 2026-12-21
+## [0.4.8](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.8) - 2026-12-24
 ### ⛰️  Features
 - add persisted Auto/Light/Dark header theme slider [useReq] *(web-ui)*
   Add a three-option theme slider (Auto, Light, Dark) as the first control of the header, selected on Auto by default and persisted in localStorage under eastronsdm_theme_mode.
@@ -12,6 +12,7 @@
 - fix theme slider SW cache skew, recovery, and drag handling [useReq] *(web)*
 
 ### 🚜  Changes
+- make peak-hold window configurable (default 600s) [useReq] *(dashboard)*
 - broadcast test notification to all subscribers and Pushover [useReq] *(web-push)*
   REQ-118 mandates Web Push alerts to every registered subscriber; REQ-152..REQ-154
   and TST-080 add the POST /api/push/test broadcast to all subscribers (no endpoint
@@ -113,9 +114,9 @@
 - \[0.2.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 - \[0.3.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.3.0
 - \[0.4.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.0
-- \[0.4.7\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.7
+- \[0.4.8\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.8
 
 [0.2.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 [0.3.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0
 [0.4.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.3.0..v0.4.0
-[0.4.7]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.7
+[0.4.8]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.4.8
