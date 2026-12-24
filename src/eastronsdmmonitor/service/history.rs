@@ -11,7 +11,7 @@
 //!          stays unresponsive for more than one shard (DES-114); the final
 //!          `commit` ignores the token to guarantee the last checkpoint.
 //!          Complexity: O(records) per load or save, O(log records) per insert.
-//! @satisfies DES-114 DES-133 REQ-092 REQ-093 REQ-094 REQ-115 REQ-116
+//! @satisfies DES-114 DES-133 REQ-092 REQ-093 REQ-094 REQ-115 REQ-116 REQ-124 REQ-155
 
 use super::meter::METRICS;
 use super::supervisor::StopToken;
@@ -442,6 +442,105 @@ impl History {
             }
         }
         (earliest, latest)
+    }
+
+    /// @brief Compute maximum combined active power across `configured_meters` within `[from_epoch, to_epoch]` (REQ-124, REQ-155).
+    /// @details Seeds each configured device from its latest finite reading strictly before
+    ///          `from_epoch` (matching live `publish` semantics), collects all in-window
+    ///          finite `Active power` readings, and aligns sequential multi-meter samples from
+    ///          the same acquisition sweep before summing so load transfers inside one sweep
+    ///          do not fabricate phantom spikes. Equal peaks prefer the latest epoch so
+    ///          window eviction tracks the most recent occurrence. Complexity: O(samples in window x log(samples)).
+    /// @param from_epoch Inclusive UTC start epoch seconds.
+    /// @param to_epoch Inclusive UTC end epoch seconds.
+    /// @param configured_meters Ordered list of configured meters.
+    /// @param poll_seconds Configured acquisition period in seconds used to bound sweep alignment.
+    /// @return `Some((peak_watts, peak_epoch))` rounded to two decimals, or `None` when empty or incomplete.
+    /// @satisfies DES-133 REQ-124 REQ-155
+    #[must_use]
+    pub fn peak_active_power(
+        &self,
+        from_epoch: i64,
+        to_epoch: i64,
+        configured_meters: &[ConfiguredMeter],
+        poll_seconds: u16,
+    ) -> Option<(f64, i64)> {
+        if configured_meters.is_empty() || from_epoch > to_epoch {
+            return None;
+        }
+        let from_day = from_epoch.div_euclid(DAY);
+        let to_day = to_epoch.div_euclid(DAY);
+        let device_count = configured_meters.len();
+        let mut current: Vec<Option<f64>> = vec![None; device_count];
+        let mut events: Vec<(i64, usize, f64)> = Vec::new();
+
+        for (idx, meter) in configured_meters.iter().enumerate() {
+            let device = (meter.socket, meter.unit);
+            for (_, shard) in self.0.range((device, i64::MIN)..=(device, from_day)).rev() {
+                if let Some(&(_, values)) = shard
+                    .rows
+                    .iter()
+                    .rev()
+                    .find(|&&(epoch, values)| epoch < from_epoch && values[ACTIVE_POWER_IDX].is_finite())
+                {
+                    current[idx] = Some(f64::from(values[ACTIVE_POWER_IDX]));
+                    break;
+                }
+            }
+            for (_, shard) in self.0.range((device, from_day)..=(device, to_day)) {
+                for &(epoch, values) in &shard.rows {
+                    if epoch < from_epoch {
+                        continue;
+                    }
+                    if epoch > to_epoch {
+                        break;
+                    }
+                    let power = values[ACTIVE_POWER_IDX];
+                    if power.is_finite() {
+                        events.push((epoch, idx, f64::from(power)));
+                    }
+                }
+            }
+        }
+
+        if events.is_empty() {
+            return None;
+        }
+        events.sort_by_key(|&(epoch, idx, _)| (epoch, idx));
+
+        let max_sweep_gap = i64::from(poll_seconds).saturating_sub(1).min(2);
+        let mut seen = vec![false; device_count];
+        let mut group_start: Option<i64> = None;
+        let mut group_end: i64 = 0;
+        let mut best: Option<(f64, i64)> = None;
+
+        let flush = |state: &[Option<f64>], epoch: i64, best: &mut Option<(f64, i64)>| {
+            if state.iter().all(Option::is_some) {
+                let sum: f64 = state.iter().filter_map(|&v| v).sum();
+                if best.is_none_or(|(prev, _)| sum >= prev) {
+                    *best = Some((sum, epoch));
+                }
+            }
+        };
+
+        for (epoch, idx, power) in events {
+            if group_start.is_some_and(|start| seen[idx] || epoch - start > max_sweep_gap) {
+                flush(&current, group_end, &mut best);
+                seen.fill(false);
+                group_start = None;
+            }
+            if group_start.is_none() {
+                group_start = Some(epoch);
+            }
+            group_end = epoch;
+            seen[idx] = true;
+            current[idx] = Some(power);
+        }
+        if group_start.is_some() {
+            flush(&current, group_end, &mut best);
+        }
+
+        best.map(|(watts, epoch)| (round2(watts), epoch))
     }
 
     /// @brief Select a clean bucket duration in seconds clamped to `MAX_HISTORY_BUCKETS` (REQ-116).

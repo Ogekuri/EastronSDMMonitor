@@ -13,7 +13,7 @@
 //!          and unsupported methods yield `405` with an accurate per-route
 //!          `Allow` header (REQ-070). Complexity: O(slots) for status,
 //!          O(samples in window) for history, O(subscriptions) for push test.
-//! @satisfies DES-124 DES-130 DES-133 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-087 REQ-095 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-135 REQ-152 REQ-153 REQ-154
+//! @satisfies DES-124 DES-130 DES-133 REQ-070 REQ-071 REQ-072 REQ-073 REQ-074 REQ-087 REQ-095 REQ-109 REQ-115 REQ-116 REQ-117 REQ-119 REQ-124 REQ-135 REQ-152 REQ-153 REQ-154 REQ-155
 
 use std::sync::{Arc, Mutex};
 
@@ -52,6 +52,12 @@ pub const PUSH_TEST_PATH: &str = "/api/push/test";
 
 /// @brief Default history query span in seconds (`24` hours) when `from` is omitted.
 const DEFAULT_HISTORY_SPAN_SECONDS: i64 = 86_400;
+
+/// @brief Default sliding peak-hold window in seconds matching `capture:peak-hold-seconds` (REQ-155).
+const DEFAULT_PEAK_HOLD_SECONDS: u16 = 600;
+
+/// @brief Default acquisition poll period in seconds matching `capture:poll-seconds`.
+const DEFAULT_POLL_SECONDS: u16 = 5;
 
 /// @brief Shared REST request handler delegated by `WebHandler` for `/api/*` routes (DES-130).
 #[derive(Debug)]
@@ -136,9 +142,63 @@ impl RestHandler {
             "soft_restarts": self.board.soft_restarts(),
             "configuration": configuration,
             "meters": self.board.meters.lock().ok().map(|view| view.clone()),
+            "peak_power": self.peak_power_document(now),
             "alerting": alerting,
             "auto_update": self.board.auto_update.lock().ok().map(|view| view.clone()),
         })
+    }
+
+    /// @brief Read `capture:peak-hold-seconds` and `capture:poll-seconds` from effective config (REQ-155).
+    /// @return `(window_seconds, poll_seconds)` with schema defaults on fallback.
+    fn configured_peak_settings(&self) -> (u16, u16) {
+        self.configuration
+            .read()
+            .ok()
+            .map(|effective| {
+                let capture = &effective.schema["capture"];
+                let parse_positive = |key: &str, default: u16| -> u16 {
+                    capture[key]
+                        .as_str()
+                        .and_then(|raw| raw.parse::<u16>().ok())
+                        .filter(|&value| value > 0)
+                        .unwrap_or(default)
+                };
+                (
+                    parse_positive("peak-hold-seconds", DEFAULT_PEAK_HOLD_SECONDS),
+                    parse_positive("poll-seconds", DEFAULT_POLL_SECONDS),
+                )
+            })
+            .unwrap_or((DEFAULT_PEAK_HOLD_SECONDS, DEFAULT_POLL_SECONDS))
+    }
+
+    /// @brief Build the `application.peak_power` sliding-window summary (REQ-124, REQ-155).
+    /// @details Queries `History::peak_active_power` under a brief read lock (DES-133) over
+    ///          `[now - window_seconds, now]`. Complexity: O(samples in window x log(samples)).
+    /// @param now Current UTC epoch seconds.
+    /// @return JSON object `{ window_seconds, watts, epoch }`.
+    /// @satisfies DES-133 REQ-124 REQ-155
+    fn peak_power_document(&self, now: i64) -> Value {
+        let (window_seconds, poll_seconds) = self.configured_peak_settings();
+        let meters = self.configured_meters();
+        let from_epoch = now.saturating_sub(i64::from(window_seconds));
+        let peak = self
+            .board
+            .history
+            .read()
+            .ok()
+            .and_then(|guard| guard.peak_active_power(from_epoch, now, &meters, poll_seconds));
+        match peak {
+            Some((watts, epoch)) => json!({
+                "window_seconds": window_seconds,
+                "watts": watts,
+                "epoch": epoch,
+            }),
+            None => json!({
+                "window_seconds": window_seconds,
+                "watts": Value::Null,
+                "epoch": Value::Null,
+            }),
+        }
     }
 
     /// @brief Build the `threads` member (REQ-072).

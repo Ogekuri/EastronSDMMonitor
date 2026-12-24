@@ -19,7 +19,7 @@
 //!          JSON object (REQ-050, REQ-051, DES-101), bootstrap writes that
 //!          empty object (REQ-052), and validation accepts files with
 //!          absent schema members while rejecting unknown members (REQ-053).
-//! @satisfies CTN-015 DES-010 DES-011 DES-014 DES-101 REQ-016 REQ-017 REQ-018 REQ-022 REQ-023 REQ-042 REQ-043 REQ-044 REQ-049 REQ-050 REQ-051 REQ-052 REQ-053 REQ-087 REQ-111 REQ-130 REQ-134 PRJ-006
+//! @satisfies CTN-015 DES-010 DES-011 DES-014 DES-101 REQ-016 REQ-017 REQ-018 REQ-022 REQ-023 REQ-042 REQ-043 REQ-044 REQ-049 REQ-050 REQ-051 REQ-052 REQ-053 REQ-087 REQ-111 REQ-130 REQ-134 REQ-155 PRJ-006
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -65,6 +65,9 @@ pub const DEFAULT_HTTP_PORT: &str = "18080";
 
 /// @brief Default history database directory path (`capture:data-dir`, REQ-098).
 pub const DEFAULT_DATA_DIR: &str = "~/.cache/eastronsdmmonitor";
+
+/// @brief Default sliding peak-hold lookback window in seconds (`capture:peak-hold-seconds`, REQ-155).
+pub const DEFAULT_PEAK_HOLD_SECONDS: &str = "600";
 
 /// @brief Ordered allowed values of `alerting:pushover-priority` (REQ-103).
 pub const PUSHOVER_PRIORITY_ENUM: &[&str] = &["-2", "-1", "0", "1", "2"];
@@ -555,7 +558,7 @@ pub fn redact_sensitive_config(effective: &Value) -> Value {
 }
 
 /// @brief Capture settings stored as schema-validated string operands.
-/// @satisfies REQ-087 REQ-088 REQ-092 REQ-093 REQ-098
+/// @satisfies REQ-087 REQ-088 REQ-092 REQ-093 REQ-098 REQ-155
 pub const CAPTURE: SectionSpec = SectionSpec {
     token: "capture",
     description: "Meter acquisition and history.",
@@ -593,6 +596,13 @@ pub const CAPTURE: SectionSpec = SectionSpec {
             type_label: "Directory path",
             description: "History database directory path.",
             default: DEFAULT_DATA_DIR,
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "peak-hold-seconds",
+            type_label: "Positive integer",
+            description: "Sliding peak-hold lookback window in seconds.",
+            default: DEFAULT_PEAK_HOLD_SECONDS,
             enum_values: &[],
         },
     ],

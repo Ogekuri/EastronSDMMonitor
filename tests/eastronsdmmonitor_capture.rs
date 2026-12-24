@@ -229,11 +229,12 @@ fn test_parse_meters_accepts_ordered_entries_and_rejects_invalid_lists() {
     }
 }
 
-/// @brief REQ-088, REQ-092, REQ-093 (TST-056): the capture schema defaults equal `5`, `300`,
-///        and `12` and the section exposes all five canonical parameters.
+/// @brief REQ-088, REQ-092, REQ-093, REQ-098, REQ-155 (TST-056, TST-070): the capture schema
+///        defaults equal `5`, `300`, `12`, `~/.cache/eastronsdmmonitor`, and `600`, and the
+///        section exposes all six canonical parameters.
 /// @details expected_output = the `capture` section of `default_config`; expected_exception =
 ///          none.
-/// @satisfies REQ-088 REQ-092 REQ-093 REQ-098 TST-056
+/// @satisfies REQ-088 REQ-092 REQ-093 REQ-098 REQ-155 TST-056 TST-070
 #[test]
 fn test_capture_schema_defaults_match_srs() {
     let defaults = config::default_config();
@@ -245,6 +246,7 @@ fn test_capture_schema_defaults_match_srs() {
             "save-seconds": "300",
             "retention-months": "12",
             "data-dir": "~/.cache/eastronsdmmonitor",
+            "peak-hold-seconds": "600",
         })
     );
     let section = config::section("capture").expect("capture section");
@@ -257,6 +259,7 @@ fn test_capture_schema_defaults_match_srs() {
             "save-seconds",
             "retention-months",
             "data-dir",
+            "peak-hold-seconds",
         ]
     );
 }
@@ -593,7 +596,7 @@ fn test_read_metric_validates_replies_over_loopback() {
 /// @details expected_output = `node --test --test-reporter=tap` exits `0` with twenty-nine
 ///          passing subtests and no failing line; expected_exception = none. Installed-only
 ///          condition: Node absent prints `SKIP:` and returns.
-/// @satisfies REQ-077 REQ-096 REQ-097 REQ-110 REQ-115 REQ-117 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 REQ-152 REQ-154 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075 TST-078 TST-079 TST-080
+/// @satisfies REQ-077 REQ-096 REQ-097 REQ-110 REQ-115 REQ-117 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 REQ-152 REQ-154 REQ-155 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075 TST-078 TST-079 TST-080
 #[test]
 fn test_status_application_node_suite_renders_cached_meters() {
     let node = match optional_tool("node") {
@@ -618,7 +621,7 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 29\n"), "{stdout}");
+    assert!(stdout.contains("# pass 30\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
 }
@@ -1547,4 +1550,91 @@ fn test_capture_runner_mid_sweep_timeout_recovers_and_persistent_failure_records
     let _ = supervisor_err.stop_all(Duration::from_secs(5));
     server_err.join().unwrap();
     assert_eq!(conns_err.load(Ordering::SeqCst), 2);
+}
+
+/// @brief REQ-124, REQ-155 (TST-070): `History::peak_active_power` tracks combined active power
+///        over a sliding lookback window, aligns sequential multi-meter sweeps without phantom
+///        spikes, prefers the latest timestamp on ties, handles empty/incomplete meters, and
+///        evicts spikes as soon as they exit the window.
+/// @satisfies DES-133 REQ-124 REQ-155 TST-070
+#[test]
+fn test_history_peak_active_power_sliding_window() {
+    let power_sample = |power_w: f32| -> Values {
+        let mut values = [f32::NAN; METRICS.len()];
+        values[2] = power_w;
+        values
+    };
+    let sock: std::net::SocketAddr = "127.0.0.1:1470".parse().unwrap();
+    let meters = vec![
+        config::ConfiguredMeter {
+            socket: sock,
+            unit: 1,
+            label: Some("Main".into()),
+        },
+        config::ConfiguredMeter {
+            socket: sock,
+            unit: 2,
+            label: Some("Aux".into()),
+        },
+    ];
+    let mut history = History::default();
+
+    // Empty history and empty meter list yield None.
+    assert_eq!(history.peak_active_power(1000, 1600, &meters, 5), None);
+    assert_eq!(history.peak_active_power(1000, 1600, &[], 5), None);
+
+    // Single meter incomplete (unit 2 has no reading yet) yields None.
+    history.insert((sock, 1), (1000, power_sample(3000.0)));
+    assert_eq!(history.peak_active_power(1000, 1600, &meters, 5), None);
+
+    // Complete sweep at t=1000..1001 => combined 3000 + 2000 = 5000 W at epoch 1001.
+    history.insert((sock, 2), (1001, power_sample(2000.0)));
+    assert_eq!(
+        history.peak_active_power(1000, 1600, &meters, 5),
+        Some((5000.0, 1001))
+    );
+
+    // Simultaneous load transfer inside next sweep (M1 drops 3000->500, M2 rises 2000->3500):
+    // must align as 500 + 3500 = 4000 W, NOT phantom 3000 + 3500 = 6500 W.
+    history.insert((sock, 1), (1005, power_sample(500.0)));
+    history.insert((sock, 2), (1006, power_sample(3500.0)));
+    assert_eq!(
+        history.peak_active_power(1005, 1605, &meters, 5),
+        Some((4000.0, 1006))
+    );
+
+    // Lower steady sweep at t=1010..1011 => combined 1200 W.
+    history.insert((sock, 1), (1010, power_sample(700.0)));
+    history.insert((sock, 2), (1011, power_sample(500.0)));
+    assert_eq!(
+        history.peak_active_power(1005, 1605, &meters, 5),
+        Some((4000.0, 1006))
+    );
+    // Once t=1006 exits the 600s window (from_epoch = 1007), peak drops to 1200 W.
+    assert_eq!(
+        history.peak_active_power(1007, 1607, &meters, 5),
+        Some((1200.0, 1011))
+    );
+
+    // Tie prefers latest occurrence so eviction tracks the most recent peak.
+    history.insert((sock, 1), (1100, power_sample(700.0)));
+    history.insert((sock, 2), (1101, power_sample(500.0)));
+    assert_eq!(
+        history.peak_active_power(1007, 1607, &meters, 5),
+        Some((1200.0, 1101))
+    );
+
+    // Poll interval of 1s must not merge consecutive 1-second samples into one sweep.
+    let mut fast_history = History::default();
+    fast_history.insert((sock, 1), (2000, power_sample(500.0)));
+    fast_history.insert((sock, 2), (2001, power_sample(2000.0)));
+    fast_history.insert((sock, 1), (2002, power_sample(3000.0)));
+    fast_history.insert((sock, 2), (2003, power_sample(500.0)));
+    assert_eq!(
+        fast_history.peak_active_power(2000, 2600, &meters, 1),
+        Some((5000.0, 2002))
+    );
+
+    // Window with no events yields None.
+    assert_eq!(history.peak_active_power(1800, 2400, &meters, 5), None);
 }

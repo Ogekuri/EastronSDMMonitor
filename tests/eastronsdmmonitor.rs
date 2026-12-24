@@ -466,7 +466,8 @@ const GOLDEN_PRINT: &str = r#"Application_Configuration - Current configuration
 │   ├── poll-seconds = "5" (default)
 │   ├── save-seconds = "300" (default)
 │   ├── retention-months = "12" (default)
-│   └── data-dir = "~/.cache/eastronsdmmonitor" (default)
+│   ├── data-dir = "~/.cache/eastronsdmmonitor" (default)
+│   └── peak-hold-seconds = "600" (default)
 ├── alerting - [Path: alerting] Power threshold alerting, Pushover notifications, and RS-485 physical alarm.
 │   ├── check-seconds = "15" (default)
 │   ├── threshold-watts = "4200" (default)
@@ -554,7 +555,7 @@ const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema an
 │       Default : "18080" (restored via: --unset http:port)
 │       Set cmd : --set http:port 18080
 ├── capture - [Path: capture] Meter acquisition and history.
-│   Full overwrite : --set capture '{"devices":"","poll-seconds":"5","save-seconds":"300","retention-months":"12","data-dir":"~/.cache/eastronsdmmonitor"}'
+│   Full overwrite : --set capture '{"devices":"","poll-seconds":"5","save-seconds":"300","retention-months":"12","data-dir":"~/.cache/eastronsdmmonitor","peak-hold-seconds":"600"}'
 │   Reset block : --unset capture
 │   ├── devices - [Meters: comma-separated IP:port/unit[=Label] entries] Meter addresses, unit numbers, and optional labels.
 │   │   Default : "" (restored via: --unset capture:devices)
@@ -568,9 +569,12 @@ const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema an
 │   ├── retention-months - [Positive integer: 1..65535] Rolling UTC calendar months.
 │   │   Default : "12" (restored via: --unset capture:retention-months)
 │   │   Set cmd : --set capture:retention-months 12
-│   └── data-dir - [Directory path: absolute path or ~/...] History database directory path.
-│       Default : "~/.cache/eastronsdmmonitor" (restored via: --unset capture:data-dir)
-│       Set cmd : --set capture:data-dir ~/.cache/eastronsdmmonitor
+│   ├── data-dir - [Directory path: absolute path or ~/...] History database directory path.
+│   │   Default : "~/.cache/eastronsdmmonitor" (restored via: --unset capture:data-dir)
+│   │   Set cmd : --set capture:data-dir ~/.cache/eastronsdmmonitor
+│   └── peak-hold-seconds - [Positive integer: 1..65535] Sliding peak-hold lookback window in seconds.
+│       Default : "600" (restored via: --unset capture:peak-hold-seconds)
+│       Set cmd : --set capture:peak-hold-seconds 600
 ├── alerting - [Path: alerting] Power threshold alerting, Pushover notifications, and RS-485 physical alarm.
 │   Full overwrite : --set alerting '{"check-seconds":"15","threshold-watts":"4200","hysteresis-seconds":"60","pushover-token":"","pushover-user":"","pushover-priority":"1","alarm-device":"","alarm-coil":"0"}'
 │   Reset block : --unset alerting
@@ -2027,6 +2031,7 @@ fn test_capture_parameters_config_cli_round_trip() {
         ("capture:save-seconds", "\"300\"\n"),
         ("capture:retention-months", "\"12\"\n"),
         ("capture:data-dir", "\"~/.cache/eastronsdmmonitor\"\n"),
+        ("capture:peak-hold-seconds", "\"600\"\n"),
     ] {
         let outcome = run(&["--get", path], &mut gated_runtime(&home));
         assert_eq!(
@@ -2055,6 +2060,10 @@ fn test_capture_parameters_config_cli_round_trip() {
         ("capture:poll-seconds", "0"),
         ("capture:poll-seconds", "abc"),
         ("capture:retention-months", "-1"),
+        ("capture:peak-hold-seconds", "0"),
+        ("capture:peak-hold-seconds", "-1"),
+        ("capture:peak-hold-seconds", "65536"),
+        ("capture:peak-hold-seconds", "abc"),
     ] {
         let before = fs::read_to_string(config_file(&home)).unwrap();
         let outcome = run(&["--set", path, raw], &mut gated_runtime(&home));
@@ -2070,6 +2079,20 @@ fn test_capture_parameters_config_cli_round_trip() {
             "{path} {raw}: a rejected write leaves the file untouched"
         );
     }
+    let outcome = run(
+        &["--set", "capture:peak-hold-seconds", "120"],
+        &mut gated_runtime(&home),
+    );
+    assert_eq!((outcome.code, outcome.stderr.as_str()), (0, ""));
+    let outcome = run(&["--get", "capture:peak-hold-seconds"], &mut gated_runtime(&home));
+    assert_eq!(outcome.stdout, "\"120\"\n");
+    let outcome = run(
+        &["--unset", "capture:peak-hold-seconds"],
+        &mut gated_runtime(&home),
+    );
+    assert_eq!((outcome.code, outcome.stderr.as_str()), (0, ""));
+    let outcome = run(&["--get", "capture:peak-hold-seconds"], &mut gated_runtime(&home));
+    assert_eq!(outcome.stdout, "\"600\"\n");
     let outcome = run(&["--unset", "capture"], &mut gated_runtime(&home));
     assert_eq!((outcome.code, outcome.stderr.as_str()), (0, ""));
     assert_eq!(fs::read_to_string(config_file(&home)).unwrap(), "{}\n");

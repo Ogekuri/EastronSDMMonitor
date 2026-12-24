@@ -95,16 +95,16 @@
       <div class="card-head">
         <div>
           <h2>Active Power Gauge</h2>
-          <p class="card-sub">Pressure-gauge dial with 80% warning margin &amp; alert setpoint</p>
+          <p id="gauge-subtitle" class="card-sub">Pressure-gauge dial with 80% warning margin, alert setpoint &amp; 10m peak hold</p>
         </div>
-        <button id="gauge-reset-peak" type="button" class="btn btn-ghost btn-sm" title="Reset peak-hold needle">Reset Peak</button>
+        <button id="gauge-reset-peak" type="button" class="btn btn-ghost btn-sm" title="Reset 10m peak-hold needle">Reset Peak</button>
       </div>
       <div id="power-gauge" class="gauge-stage" aria-live="polite"></div>
       <div id="gauge-kpis" class="kpi-grid">
         <div class="kpi"><span class="kpi-label">Live Load</span><strong id="kpi-power" class="kpi-value">—</strong></div>
         <div class="kpi"><span class="kpi-label">Alert Setpoint</span><strong id="kpi-threshold" class="kpi-value">—</strong></div>
         <div class="kpi"><span class="kpi-label">Warning Margin</span><strong id="kpi-margin" class="kpi-value">—</strong></div>
-        <div class="kpi"><span class="kpi-label">Peak Hold</span><strong id="kpi-peak" class="kpi-value">—</strong></div>
+        <div class="kpi"><span id="kpi-peak-label" class="kpi-label">Peak Hold (10m)</span><strong id="kpi-peak" class="kpi-value">—</strong></div>
       </div>
       <div id="gauge-meters" class="gauge-meters" aria-live="polite" hidden></div>
     </section>

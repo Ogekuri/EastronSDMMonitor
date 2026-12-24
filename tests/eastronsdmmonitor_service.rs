@@ -1183,15 +1183,25 @@ fn test_service_rest_exposes_alerting_and_redacts_pushover_secrets() {
         status["application"]["alerting"]["physical_alarm"]["device"],
         "127.0.0.1:19999/5"
     );
+    assert_eq!(
+        status["application"]["configuration"]["capture"]["peak-hold-seconds"],
+        "600"
+    );
+    assert_eq!(status["application"]["peak_power"]["window_seconds"], 600);
+    assert!(status["application"]["peak_power"].get("watts").is_some());
+    assert!(status["application"]["peak_power"].get("epoch").is_some());
 
     cfg["alerting"]["threshold-watts"] = serde_json::json!("3800");
     cfg["logging"]["debug"] = serde_json::json!("no");
+    cfg["capture"] = serde_json::json!({ "peak-hold-seconds": "120" });
     write_config(sandbox.home(), &cfg.to_string());
     service.send_signal(SIGHUP);
     let updated = service.wait_status(|s| {
         s["application"]["reloads"] == 1
             && s["application"]["alerting"]["threshold_watts"] == 3800
             && s["application"]["configuration"]["logging"]["debug"] == "no"
+            && s["application"]["configuration"]["capture"]["peak-hold-seconds"] == "120"
+            && s["application"]["peak_power"]["window_seconds"] == 120
     });
     assert_eq!(
         updated["application"]["configuration"]["alerting"]["pushover-token"],

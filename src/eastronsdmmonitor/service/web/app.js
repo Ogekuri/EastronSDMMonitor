@@ -7,7 +7,7 @@
  *          `credentials: "same-origin"` so nginx can terminate TLS and authentication at root
  *          or any subpath (REQ-069, REQ-077, REQ-120). Detects desktop, tablet (including
  *          iPadOS), and mobile/iPhone runtimes (REQ-121), renders a 270-degree pressure-gauge
- *          analog power dial with green/yellow/red arcs and peak-hold (REQ-124), renders an
+ *          analog power dial with green/yellow/red arcs and sliding-window peak-hold (REQ-124, REQ-155), renders an
  *          interactive stacked historical consumption bar chart with variable window, scale
  *          switching, legend filtering, and brush/wheel/button zoom (REQ-125 to REQ-127), and
  *          manages Service Worker registration and RFC 8291/8292 Web Push subscriptions
@@ -20,7 +20,7 @@
  *          **Send Test Alert** control broadcasts the test notification to every
  *          subscriber and to the Pushover account (REQ-152, REQ-154).
  *          Complexity: O(buckets x devices) per chart render.
- * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 REQ-152 REQ-154
+ * @satisfies DES-119 REQ-069 REQ-077 REQ-096 REQ-097 REQ-110 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 REQ-152 REQ-154 REQ-155
  */
 
 const STATUS_URL = "./api/status";
@@ -41,6 +41,7 @@ const ENERGY_MINUTE_MAX_SPAN_SECONDS = 6 * 3600;
 const ENERGY_HOUR_MAX_SPAN_SECONDS = 7 * 86400;
 const ENERGY_DAY_MAX_SPAN_SECONDS = 90 * 86400;
 const DEFAULT_THRESHOLD_WATTS = 4200;
+const DEFAULT_PEAK_HOLD_SECONDS = 600;
 const WARNING_MARGIN_RATIO = 0.8;
 const GAUGE_START_DEG = -135;
 const GAUGE_END_DEG = 135;
@@ -185,10 +186,12 @@ const elements = {
   dashboard: document.getElementById("dashboard"),
   mobileNav: document.getElementById("mobile-nav"),
   powerGauge: document.getElementById("power-gauge"),
+  gaugeSubtitle: document.getElementById("gauge-subtitle"),
   gaugeResetPeak: document.getElementById("gauge-reset-peak"),
   kpiPower: document.getElementById("kpi-power"),
   kpiThreshold: document.getElementById("kpi-threshold"),
   kpiMargin: document.getElementById("kpi-margin"),
+  kpiPeakLabel: document.getElementById("kpi-peak-label"),
   kpiPeak: document.getElementById("kpi-peak"),
   gaugeMeters: document.getElementById("gauge-meters"),
   alerting: document.getElementById("alerting-panel"),
@@ -238,6 +241,10 @@ const appState = {
   themeSetting: "auto",
   deviceProfile: null,
   peakPowerWatts: 0,
+  peakWindowSeconds: DEFAULT_PEAK_HOLD_SECONDS,
+  peakSamples: [],
+  peakResetEpoch: null,
+  lastServerEpoch: null,
   lastPowerWatts: null,
   lastThresholdWatts: DEFAULT_THRESHOLD_WATTS,
   lastAlertState: null,
@@ -1023,6 +1030,147 @@ function formatEnergy(wh) {
 }
 
 /**
+ * @brief Parse configured sliding peak-hold window duration in seconds from `/api/status` application object (REQ-155).
+ * @param {object|null|undefined} application Application object from `/api/status`.
+ * @return {number} Positive integer window duration in seconds (default `600`).
+ * @satisfies REQ-124 REQ-155
+ */
+function parsePeakHoldSeconds(application) {
+  const candidates = [
+    application &&
+      application.configuration &&
+      application.configuration.capture &&
+      application.configuration.capture["peak-hold-seconds"],
+    application && application.peak_power && application.peak_power.window_seconds,
+  ];
+  for (const raw of candidates) {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_PEAK_HOLD_SECONDS;
+}
+
+/**
+ * @brief Format a peak-hold lookback duration concisely for dashboard labels (REQ-124, REQ-155).
+ * @param {number} seconds Positive window duration in seconds.
+ * @return {string} Compact label such as `"10m"`, `"45s"`, `"1m 30s"`, or `"1h"`.
+ * @satisfies REQ-124 REQ-155
+ */
+function formatPeakWindowLabel(seconds) {
+  const total = Number.isInteger(Number(seconds)) && Number(seconds) > 0
+    ? Number(seconds)
+    : DEFAULT_PEAK_HOLD_SECONDS;
+  if (total < 60) {
+    return `${total}s`;
+  }
+  if (total < 3600) {
+    const mins = Math.floor(total / 60);
+    const secs = total % 60;
+    return secs === 0 ? `${mins}m` : `${mins}m ${secs}s`;
+  }
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  return mins === 0 ? `${hours}h` : `${hours}h ${mins}m`;
+}
+
+/**
+ * @brief Retain only peak-hold samples inside the active sliding window and at/after any reset watermark (REQ-124).
+ * @param {Array<{epoch: number, watts: number}>} samples Existing tracked samples.
+ * @param {number} nowEpoch Current server epoch seconds.
+ * @param {number} windowSeconds Sliding lookback window in seconds.
+ * @param {number|null|undefined} resetEpoch Optional client-side Reset Peak epoch watermark.
+ * @return {Array<{epoch: number, watts: number}>} Pruned sample list.
+ * @satisfies REQ-124
+ */
+function prunePeakSamples(samples, nowEpoch, windowSeconds, resetEpoch) {
+  const windowStart = nowEpoch - windowSeconds;
+  const minEpoch = resetEpoch != null && Number.isFinite(Number(resetEpoch))
+    ? Math.max(windowStart, Number(resetEpoch))
+    : windowStart;
+  return (Array.isArray(samples) ? samples : []).filter(
+    (entry) =>
+      entry &&
+      Number.isFinite(Number(entry.epoch)) &&
+      Number.isFinite(Number(entry.watts)) &&
+      Number(entry.watts) >= 0 &&
+      Number(entry.epoch) >= minEpoch,
+  );
+}
+
+/**
+ * @brief Update sliding-window peak-hold state using server epoch time and backend `peak_power` (REQ-124, REQ-155).
+ * @param {number|null|undefined} watts Live combined active power in Watts.
+ * @param {number} nowEpoch Current server epoch seconds.
+ * @param {number} windowSeconds Effective sliding lookback window in seconds.
+ * @param {object|null|undefined} backendPeak Optional `application.peak_power` object from `/api/status`.
+ * @return {number} Effective peak power in Watts within the window (`0` when empty/unavailable).
+ * @satisfies REQ-124 REQ-155
+ */
+function updatePeakHold(watts, nowEpoch, windowSeconds, backendPeak) {
+  const effectiveWindow = Number.isInteger(Number(windowSeconds)) && Number(windowSeconds) > 0
+    ? Number(windowSeconds)
+    : DEFAULT_PEAK_HOLD_SECONDS;
+  appState.peakWindowSeconds = effectiveWindow;
+  appState.lastServerEpoch = nowEpoch;
+
+  const windowStart = nowEpoch - effectiveWindow;
+  if (appState.peakResetEpoch != null && appState.peakResetEpoch < windowStart) {
+    appState.peakResetEpoch = null;
+  }
+
+  const samples = prunePeakSamples(appState.peakSamples, nowEpoch, effectiveWindow, appState.peakResetEpoch);
+  if (watts != null && Number.isFinite(Number(watts))) {
+    samples.push({ epoch: nowEpoch, watts: Math.max(0, Number(watts)) });
+  }
+  appState.peakSamples = samples;
+
+  let peakWatts = 0;
+  for (const entry of samples) {
+    if (entry.watts > peakWatts) {
+      peakWatts = entry.watts;
+    }
+  }
+
+  if (
+    backendPeak &&
+    backendPeak.watts != null &&
+    Number.isFinite(Number(backendPeak.watts)) &&
+    backendPeak.epoch != null &&
+    Number.isFinite(Number(backendPeak.epoch))
+  ) {
+    const backendEpoch = Number(backendPeak.epoch);
+    const backendWatts = Math.max(0, Number(backendPeak.watts));
+    const afterReset = appState.peakResetEpoch == null || backendEpoch > appState.peakResetEpoch;
+    if (afterReset && backendEpoch >= windowStart && backendEpoch <= nowEpoch + 5 && backendWatts > peakWatts) {
+      peakWatts = backendWatts;
+    }
+  }
+
+  appState.peakPowerWatts = peakWatts;
+  return peakWatts;
+}
+
+/**
+ * @brief Synchronize gauge subtitle, Reset Peak tooltip, and Peak Hold KPI label with the configured window (REQ-124, REQ-155).
+ * @param {number} windowSeconds Effective sliding lookback window in seconds.
+ * @satisfies REQ-124 REQ-155
+ */
+function syncPeakWindowLabels(windowSeconds) {
+  const label = formatPeakWindowLabel(windowSeconds);
+  if (elements.kpiPeakLabel) {
+    elements.kpiPeakLabel.textContent = `Peak Hold (${label})`;
+  }
+  if (elements.gaugeSubtitle) {
+    elements.gaugeSubtitle.textContent = `Pressure-gauge dial with 80% warning margin, alert setpoint & ${label} peak hold`;
+  }
+  if (elements.gaugeResetPeak && typeof elements.gaugeResetPeak.setAttribute === "function") {
+    elements.gaugeResetPeak.setAttribute("title", `Reset ${label} peak-hold needle`);
+  }
+}
+
+/**
  * @brief Render the precision SVG 270-degree analog pressure-gauge power dial (REQ-124).
  * @param {number|null} watts Combined active power in Watts.
  * @param {number} thresholdWatts Alert threshold in Watts.
@@ -1030,9 +1178,7 @@ function formatEnergy(wh) {
  * @satisfies REQ-124
  */
 function renderPowerGauge(watts, thresholdWatts, alerting) {
-  if (watts != null && Number.isFinite(watts) && watts > appState.peakPowerWatts) {
-    appState.peakPowerWatts = watts;
-  }
+  syncPeakWindowLabels(appState.peakWindowSeconds);
   const model = computeGaugeModel(watts, thresholdWatts, {
     peakWatts: appState.peakPowerWatts > 0 ? appState.peakPowerWatts : null,
     alertState: alerting ? alerting.state : null,
@@ -3094,6 +3240,16 @@ async function poll() {
     maybeNotifyForeground(status.application.alerting);
 
     const liveWatts = resolveLivePowerWatts(status.application);
+    const serverEpoch =
+      status.time && status.time.epoch != null && Number.isFinite(Number(status.time.epoch))
+        ? Number(status.time.epoch)
+        : Math.floor(Date.now() / 1000);
+    const peakWindowSeconds = parsePeakHoldSeconds(status.application);
+    const backendPeak =
+      status.application && status.application.peak_power
+        ? status.application.peak_power
+        : null;
+    updatePeakHold(liveWatts, serverEpoch, peakWindowSeconds, backendPeak);
     const threshold =
       status.application &&
       status.application.alerting &&
@@ -3337,7 +3493,18 @@ function bindControls() {
   });
 
   on(elements.gaugeResetPeak, "click", () => {
-    appState.peakPowerWatts = appState.lastPowerWatts != null ? appState.lastPowerWatts : 0;
+    const resetEpoch = appState.lastServerEpoch != null
+      ? appState.lastServerEpoch
+      : Math.floor(Date.now() / 1000);
+    appState.peakResetEpoch = resetEpoch;
+    if (appState.lastPowerWatts != null && Number.isFinite(Number(appState.lastPowerWatts))) {
+      const currentWatts = Math.max(0, Number(appState.lastPowerWatts));
+      appState.peakSamples = [{ epoch: resetEpoch, watts: currentWatts }];
+      appState.peakPowerWatts = currentWatts;
+    } else {
+      appState.peakSamples = [];
+      appState.peakPowerWatts = 0;
+    }
     renderPowerGauge(appState.lastPowerWatts, appState.lastThresholdWatts, appState.lastAlerting);
   });
 
@@ -3512,6 +3679,10 @@ window.EastronSDMMonitor = {
   isCompactHistoryProfile,
   applyDeviceProfile,
   computeGaugeModel,
+  parsePeakHoldSeconds,
+  formatPeakWindowLabel,
+  prunePeakSamples,
+  updatePeakHold,
   computeChartModel,
   computeZoomWindow,
   resolveEnergyBucket,

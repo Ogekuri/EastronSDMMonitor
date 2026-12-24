@@ -925,7 +925,7 @@ test("PWA manifest, HTML iOS metadata, Service Worker, and multi-format icon ass
   assert.match(HTML_SOURCE, /id="push-ios-guide-btn"/);
   assert.match(HTML_SOURCE, /src="\.\/app\.js"/);
 
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v8"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v9"/);
   assert.match(SW_SOURCE, /"\.\/apple-touch-icon\.png"/, "Service Worker precaches root apple-touch-icon.png");
   assert.match(SW_SOURCE, /"\.\/icons\/apple-touch-icon-180\.png"/, "Service Worker precaches 180x180 apple-touch-icon");
   assert.match(SW_SOURCE, /\/api\//, "Service Worker bypasses /api/* cache");
@@ -1637,7 +1637,7 @@ test("Power (W) is default active tab, meter labels render in cards/legend/detai
   assert.ok(powerIdx > 0 && energyIdx > powerIdx, "Power (W) button precedes Energy (Wh)");
   assert.match(HTML_SOURCE, /id="metric-power"[^>]*class="seg-btn active"/);
   assert.doesNotMatch(HTML_SOURCE, /id="metric-energy"[^>]*class="seg-btn active"/);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v8"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v9"/);
 
   const LABELED_METERS = {
     devices: [
@@ -2285,7 +2285,7 @@ test("History displays color-matched visible-window totals box between #history-
   );
   assert.match(HTML_SOURCE, /id="history-totals"[^>]*class="chart-totals"[^>]*hidden/);
   assert.match(CSS_SOURCE, /\.chart-totals\[hidden\]\s*\{[^}]*display:\s*none;/s);
-  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v8"/);
+  assert.match(SW_SOURCE, /CACHE_NAME\s*=\s*"eastronsdmmonitor-shell-v9"/);
 
   const TOTALS_HISTORY = {
     from: 1735682400,
@@ -2518,6 +2518,7 @@ test("sw.js uses network-first with offline fallback for app-shell code assets, 
     initialCaches: {
       "eastronsdmmonitor-shell-v6": { "https://monitor.example.com/sdm/app.js": makeResp("stale-v6-app") },
       "eastronsdmmonitor-shell-v7": { "https://monitor.example.com/sdm/app.js": makeResp("stale-v7-app") },
+      "eastronsdmmonitor-shell-v8": { "https://monitor.example.com/sdm/app.js": makeResp("stale-v8-app") },
     },
     fetchHandler: async (url) => {
       if (failNetwork) {
@@ -2529,7 +2530,7 @@ test("sw.js uses network-first with offline fallback for app-shell code assets, 
 
   await sw.dispatchLifecycle("install");
   assert.equal(sw.getSkipWaitingCalls(), 1);
-  assert.ok(sw.cacheBuckets.has("eastronsdmmonitor-shell-v8"), "install populates eastronsdmmonitor-shell-v8");
+  assert.ok(sw.cacheBuckets.has("eastronsdmmonitor-shell-v9"), "install populates eastronsdmmonitor-shell-v9");
   assert.ok(
     sw.fetchCalls.length >= 5 && sw.fetchCalls.every((call) => call.init && call.init.cache === "no-cache"),
     "install precaches shell assets with cache: 'no-cache'",
@@ -2539,10 +2540,11 @@ test("sw.js uses network-first with offline fallback for app-shell code assets, 
   assert.equal(sw.getClaimCalls(), 1);
   assert.equal(sw.cacheBuckets.has("eastronsdmmonitor-shell-v6"), false, "activate deletes v6 cache");
   assert.equal(sw.cacheBuckets.has("eastronsdmmonitor-shell-v7"), false, "activate deletes v7 cache");
-  assert.equal(sw.cacheBuckets.has("eastronsdmmonitor-shell-v8"), true, "activate keeps v8 cache");
+  assert.equal(sw.cacheBuckets.has("eastronsdmmonitor-shell-v8"), false, "activate deletes v8 cache");
+  assert.equal(sw.cacheBuckets.has("eastronsdmmonitor-shell-v9"), true, "activate keeps v9 cache");
 
-  // Seed v8 cache with older versions of shell assets and an icon to test fetch strategies.
-  const v8 = sw.cacheBuckets.get("eastronsdmmonitor-shell-v8");
+  // Seed v9 cache with older versions of shell assets and an icon to test fetch strategies.
+  const v8 = sw.cacheBuckets.get("eastronsdmmonitor-shell-v9");
   v8.set("https://monitor.example.com/sdm/app.js", makeResp("cached-old-app"));
   v8.set("https://monitor.example.com/sdm/styles.css", makeResp("cached-old-css"));
   v8.set("https://monitor.example.com/sdm/manifest.webmanifest", makeResp("cached-old-manifest"));
@@ -2770,7 +2772,7 @@ test("index.html post-app.js recovery guard clears stale shell caches and reload
   // Healthy app.js with setThemeSetting present is a complete no-op.
   const healthyRun = await runRecovery({
     hasSetThemeSetting: true,
-    cacheKeys: ["eastronsdmmonitor-shell-v8"],
+    cacheKeys: ["eastronsdmmonitor-shell-v9"],
   });
   assert.equal(healthyRun.reloadCount, 0);
   assert.deepEqual(healthyRun.deletedCaches, []);
@@ -2955,4 +2957,93 @@ test("Send Test Alert posts an empty body so the server broadcasts to every subs
   await settled();
   await authApp.api.sendTestNotification();
   assert.equal(authApp.document.getElementById("auth-banner").hidden, false, "401 on the test endpoint shows the auth banner");
+});
+
+// @satisfies REQ-124 REQ-155 TST-070
+test("dashboard peak-hold needle tracks configured sliding window, evicts expired peaks, handles warmup, and supports Reset Peak", async () => {
+  const baseEpoch = 1735689600;
+  const makeStatus = (epoch, liveWatts, windowSeconds, backendPeak) => {
+    const doc = statusWith(null);
+    doc.time.epoch = epoch;
+    doc.application.configuration = {
+      capture: windowSeconds == null ? {} : { "peak-hold-seconds": String(windowSeconds) },
+    };
+    doc.application.peak_power = backendPeak;
+    doc.application.alerting = {
+      state: "normal",
+      threshold_watts: 4200,
+      power_watts: liveWatts,
+    };
+    return doc;
+  };
+  const hasPeakNeedle = (doc) => {
+    const svg = doc.getElementById("power-gauge").children[0];
+    return Boolean(svg && svg.children.some((c) => c.getAttribute("data-peak-needle") === "true"));
+  };
+
+  // Warmup / empty state: no peak needle and dash KPI with default 10m label.
+  const warmupApp = loadApplication([
+    makeStatus(baseEpoch, null, null, { window_seconds: 600, watts: null, epoch: null }),
+  ]);
+  await settled();
+  assert.equal(warmupApp.api.parsePeakHoldSeconds(null), 600);
+  assert.equal(warmupApp.api.formatPeakWindowLabel(600), "10m");
+  assert.equal(warmupApp.api.formatPeakWindowLabel(90), "1m 30s");
+  assert.equal(warmupApp.api.formatPeakWindowLabel(45), "45s");
+  assert.equal(warmupApp.api.formatPeakWindowLabel(3600), "1h");
+  assert.equal(warmupApp.document.getElementById("kpi-peak-label").textContent, "Peak Hold (10m)");
+  assert.equal(warmupApp.document.getElementById("kpi-peak").textContent, "—");
+  assert.equal(hasPeakNeedle(warmupApp.document), false, "warmup hides dashed peak needle");
+
+  // Initial load with historical backend peak immediately positions dashed needle and KPI.
+  const app = loadApplication([
+    makeStatus(baseEpoch, 1200, 120, { window_seconds: 120, watts: 3800, epoch: baseEpoch - 100 }),
+  ]);
+  await settled();
+  assert.equal(app.api.appState.peakWindowSeconds, 120);
+  assert.equal(app.api.appState.peakPowerWatts, 3800);
+  assert.equal(app.document.getElementById("kpi-peak-label").textContent, "Peak Hold (2m)");
+  assert.equal(hasPeakNeedle(app.document), true, "backend sliding-window peak renders dashed needle immediately");
+
+  // Sliding-window eviction: advancing past peak epoch + 120s drops peak to live load.
+  app.api.updatePeakHold(1400, baseEpoch + 25, 120, {
+    window_seconds: 120,
+    watts: 1400,
+    epoch: baseEpoch + 25,
+  });
+  assert.equal(app.api.appState.peakPowerWatts, 1400);
+
+  // Hot-reload shrinking window immediately evicts older client-side samples.
+  app.api.updatePeakHold(3500, baseEpoch + 30, 120, null);
+  assert.equal(app.api.appState.peakPowerWatts, 3500);
+  app.api.updatePeakHold(900, baseEpoch + 100, 60, null);
+  assert.equal(app.api.appState.peakWindowSeconds, 60);
+  assert.equal(app.api.appState.peakPowerWatts, 900, "shrinking window evicts sample older than 60s");
+
+  // Theme changes preserve current peak without mutation.
+  app.api.applyTheme("light", "auto", { setting: "light" });
+  assert.equal(app.api.appState.peakPowerWatts, 900);
+
+  // Reset Peak sets watermark to current epoch/load and ignores pre-reset backend peak.
+  app.api.appState.lastPowerWatts = 900;
+  app.api.appState.lastServerEpoch = baseEpoch + 100;
+  app.document.getElementById("gauge-reset-peak").dispatch("click");
+  assert.equal(app.api.appState.peakPowerWatts, 900);
+  assert.equal(app.api.appState.peakResetEpoch, baseEpoch + 100);
+  app.api.updatePeakHold(950, baseEpoch + 105, 60, {
+    window_seconds: 60,
+    watts: 4100,
+    epoch: baseEpoch + 90,
+  });
+  assert.equal(app.api.appState.peakPowerWatts, 950, "pre-reset backend peak is suppressed after Reset Peak");
+  // New post-reset backend peak IS accepted.
+  app.api.updatePeakHold(950, baseEpoch + 110, 60, {
+    window_seconds: 60,
+    watts: 3100,
+    epoch: baseEpoch + 108,
+  });
+  assert.equal(app.api.appState.peakPowerWatts, 3100, "post-reset backend peak is accepted");
+  // Reset watermark clears once older than windowStart.
+  app.api.updatePeakHold(800, baseEpoch + 200, 60, null);
+  assert.equal(app.api.appState.peakResetEpoch, null, "expired reset watermark clears automatically");
 });

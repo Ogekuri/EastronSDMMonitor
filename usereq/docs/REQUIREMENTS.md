@@ -456,7 +456,7 @@ Options:
 - **REQ-121**: MUST classify client runtime into `desktop`, `tablet`, or `mobile`, OS (including iPadOS), PWA mode, and orientation on `documentElement`, adapting layout and compact mobile portrait chart geometry.
 - **REQ-122**: MUST provide iOS PWA metadata (`viewport-fit=cover`, `apple-mobile-web-app-capable`, `black-translucent` status bar, opaque `apple-touch-icon` assets), web manifest, safe-area padding, and an iOS Safari Home-Screen install guide.
 - **REQ-123**: MUST register a relative-scope Service Worker precaching app-shell assets while bypassing `/api/*` cache, rendering OS push notifications with app badges, focusing windows on click, and handling subscription renewal.
-- **REQ-124**: MUST render a 270-degree analog pressure-gauge SVG power dial with green normal arc, yellow warning margin arc (80% to 100% threshold), red alert zone, setpoint marker, needle, and peak-hold.
+- **REQ-124**: MUST render a 270-degree analog SVG power gauge with green/yellow/red arcs, setpoint marker, needle, and dashed peak-hold indicator tracking maximum combined active power over the configured sliding window.
 - **REQ-125**: MUST render an interactive stacked bar chart tightly fitting its container without clipped edge X-axis labels, with presets (omitting/promoting Energy `15m` to `1h`), custom pickers, pan, and live mode.
 - **REQ-126**: MUST display Power (`W`) first before Energy (`Wh`), supporting linear/logarithmic scales, clickable legend filters, selectable Power buckets, and fixed Energy summation intervals per time scale.
 - **REQ-127**: MUST support interactive detail zoom on the historical chart via zoom buttons, pointer/touch drag brush selection, mouse wheel zoom, and bucket tap inspection with high-resolution refetch.
@@ -487,6 +487,7 @@ Options:
 - **REQ-152**: MUST broadcast every `POST /api/push/test` notification to all registered Web Push subscribers without per-endpoint targeting.
 - **REQ-153**: MUST dispatch a Pushover test notification through the configured `alerting` credentials on every `POST /api/push/test`, skipping it when either credential is empty.
 - **REQ-154**: MUST report the Web Push dispatch counts and the Pushover outcome (`configured`, `sent`, `error`) in the `POST /api/push/test` JSON response.
+- **REQ-155**: MUST define hot-reloadable parameter `capture:peak-hold-seconds` (positive integer `1..65535`, default `600`) configuring the sliding peak-hold window, exposed in `/api/status` alongside the computed backend `application.peak_power` peak.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -555,7 +556,7 @@ Options:
 - **TST-067**: MUST verify REQ-115, REQ-116, and DES-133 across multiple meters: energy counter deltas, power-integration fallback, 360-bucket clamping, 6h/60s unaligned fit, and UTC calendar-month bucketing.
 - **TST-068**: MUST verify DES-131, DES-132, and REQ-117 to REQ-119 with mocked push transport: RFC 8292 JWT, RFC 8291 `aes128gcm` encryption, atomic `0600` persistence, `410` pruning, and status redaction.
 - **TST-069**: MUST verify REQ-120 to REQ-123 under Node with a stub DOM: relative proxy URLs, `401`/`403` prompt, desktop/tablet/iPadOS/iPhone detection, iOS install guide, and Web Push controls.
-- **TST-070**: MUST verify REQ-124 under Node by validating analog pressure-gauge geometry, green/yellow/red zone boundaries, needle angle clamping, over-range indicator, and peak-hold tracking.
+- **TST-070**: MUST verify REQ-124 and REQ-155 across Rust and Node: gauge geometry, zones, clamping, config defaults/validation/reload, sliding-window peak eviction, warmup empty state, and Reset Peak behavior.
 - **TST-071**: MUST verify REQ-125 to REQ-127 and REQ-144 under Node: presets (Energy `15m` hiding and `1h` promotion), fixed Energy buckets, linear/log scaling, tab switching, legend filtering, and zoom.
 - **TST-072**: MUST verify DES-134 and end-to-end rendering across desktop, tablet, and iPhone viewports: valid icon dimensions, manifest schema, zero console errors, and working gauge/chart interactions.
 - **TST-073**: MUST verify REQ-128 and REQ-129 under Node with a stub DOM: automatic dark/light detection hiding the flag, reactive listeners, missing `matchMedia` dark fallback, manual toggle with `localStorage`, and themed SVG output.
