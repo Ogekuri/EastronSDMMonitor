@@ -2331,7 +2331,7 @@ async function fetchHistory() {
 }
 
 /**
- * @brief Display the reverse-proxy re-authentication prompt on HTTP 401/403 (REQ-120).
+ * @brief Display the reverse-proxy re-authentication and mTLS client-certificate prompt on HTTP 401/403 (REQ-120).
  * @param {number} statusCode HTTP status code (`401` or `403`).
  * @satisfies REQ-120
  */
@@ -2341,7 +2341,7 @@ function showAuthBanner(statusCode) {
   }
   if (elements.authBannerText) {
     elements.authBannerText.textContent =
-      `Proxy returned HTTP ${statusCode}. Reload to re-authenticate your session.`;
+      `Proxy returned HTTP ${statusCode}. Reload to re-authenticate or re-present your mTLS client certificate.`;
   }
 }
 

@@ -452,7 +452,7 @@ Options:
 - **REQ-117**: MUST expose `GET /api/push/vapid-public-key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and `POST /api/push/test` endpoints with strict HTTPS subscription validation and test notification dispatch.
 - **REQ-118**: MUST dispatch Web Push notifications to all registered subscribers on alert arming and disarming transitions independently of Pushover configuration, pruning `404` and `410` expired subscriptions without failing the alerting runner.
 - **REQ-119**: MUST never expose VAPID private keys, subscription endpoints, `p256dh` keys, or `auth` secrets in `/api/status` responses or debug logs.
-- **REQ-120**: MUST handle reverse-proxy `401` and `403` responses in the web application by displaying a clear re-authentication prompt without uncaught script errors.
+- **REQ-120**: MUST handle reverse-proxy `401` and `403` responses in the web application by displaying a clear re-authentication and mTLS client-certificate prompt without uncaught script errors.
 - **REQ-121**: MUST classify client runtime into `desktop`, `tablet`, or `mobile`, OS (including iPadOS), PWA mode, and orientation on `documentElement`, adapting layout and compact mobile portrait chart geometry.
 - **REQ-122**: MUST provide iOS PWA metadata (`viewport-fit=cover`, `apple-mobile-web-app-capable`, `black-translucent` status bar, opaque `apple-touch-icon` assets), web manifest, safe-area padding, and an iOS Safari Home-Screen install guide.
 - **REQ-123**: MUST register a relative-scope Service Worker precaching app-shell assets while bypassing `/api/*` cache, rendering OS push notifications with app badges, focusing windows on click, and handling subscription renewal.

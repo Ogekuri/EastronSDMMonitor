@@ -4439,7 +4439,7 @@ Side effects: mutates `#history-totals` DOM subtree and `hidden` state.
 - @satisfies REQ-115 REQ-125 REQ-144
 
 ### fn `function showAuthBanner(statusCode)` (L2338-2346)
-- @brief Display the reverse-proxy re-authentication prompt on HTTP 401/403 (REQ-120).
+- @brief Display the reverse-proxy re-authentication and mTLS client-certificate prompt on HTTP 401/403 (REQ-120).
 - @param {number} statusCode HTTP status code (`401` or `403`).
 - @satisfies REQ-120
 

@@ -514,6 +514,11 @@ test("the application uses strictly relative reverse-proxy URLs with same-origin
 
 // @satisfies REQ-120 TST-069
 test("HTTP 401 and 403 proxy responses surface the re-authentication banner cleanly", async () => {
+  assert.match(
+    HTML_SOURCE,
+    /id="auth-banner-text"[^>]*>[^<]*mTLS client certificate/i,
+    "static auth banner mentions mTLS client certificate",
+  );
   const app = loadApplication([
     { __status: 401 },
     statusWith(TWO_METERS),
@@ -522,14 +527,18 @@ test("HTTP 401 and 403 proxy responses surface the re-authentication banner clea
   await settled();
   const authBanner = app.document.getElementById("auth-banner");
   assert.equal(authBanner.hidden, false, "401 shows auth banner");
-  assert.match(app.document.getElementById("auth-banner-text").textContent, /401/);
+  const text401 = app.document.getElementById("auth-banner-text").textContent;
+  assert.match(text401, /401/);
+  assert.match(text401, /re-authenticate or re-present your mTLS client certificate/i);
 
   await app.intervals[0].callback();
   assert.equal(authBanner.hidden, true, "successful poll hides auth banner");
 
   await app.intervals[0].callback();
   assert.equal(authBanner.hidden, false, "403 shows auth banner");
-  assert.match(app.document.getElementById("auth-banner-text").textContent, /403/);
+  const text403 = app.document.getElementById("auth-banner-text").textContent;
+  assert.match(text403, /403/);
+  assert.match(text403, /re-authenticate or re-present your mTLS client certificate/i);
 });
 
 // @satisfies REQ-096 REQ-097 TST-060
