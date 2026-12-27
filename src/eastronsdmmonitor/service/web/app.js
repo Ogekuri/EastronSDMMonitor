@@ -40,7 +40,7 @@ const ENERGY_MIN_PRESET_SECONDS = 3600;
 const ENERGY_MINUTE_MAX_SPAN_SECONDS = 6 * 3600;
 const ENERGY_HOUR_MAX_SPAN_SECONDS = 7 * 86400;
 const ENERGY_DAY_MAX_SPAN_SECONDS = 90 * 86400;
-const DEFAULT_THRESHOLD_WATTS = 4200;
+const DEFAULT_THRESHOLD_WATTS = 3600;
 const DEFAULT_PEAK_HOLD_SECONDS = 600;
 const WARNING_MARGIN_RATIO = 0.8;
 const GAUGE_START_DEG = -135;
@@ -248,6 +248,7 @@ const appState = {
   lastPowerWatts: null,
   lastThresholdWatts: DEFAULT_THRESHOLD_WATTS,
   lastAlertState: null,
+  lastProlongedState: null,
   lastAlerting: null,
   latestMeters: {},
   lastMetersView: null,
@@ -2696,6 +2697,7 @@ async function sendTestNotification() {
 /**
  * @brief Emit a deduplicated foreground browser notification on alert edge transitions when no push subscription is active.
  * @param {object|null} alerting Current alerting snapshot.
+ * @satisfies REQ-160
  */
 function maybeNotifyForeground(alerting) {
   if (!alerting || !alerting.state) {
@@ -2703,19 +2705,53 @@ function maybeNotifyForeground(alerting) {
   }
   const previous = appState.lastAlertState;
   appState.lastAlertState = alerting.state;
-  if (!previous || previous === alerting.state || appState.pushSubscription) {
+  const prolonged = alerting.prolonged || null;
+  const previousProlonged = appState.lastProlongedState;
+  appState.lastProlongedState = prolonged ? prolonged.state : null;
+
+  if (appState.pushSubscription) {
     return;
   }
   if (typeof Notification === "undefined" || Notification.permission !== "granted") {
     return;
   }
-  if (alerting.state === "armed" || (previous === "armed" && alerting.state === "normal")) {
-    const title = alerting.state === "armed" ? "Power Alert ARMED" : "Power Alert Recovered";
-    const body = `Current load: ${formatPower(alerting.power_watts)} (threshold ${alerting.threshold_watts} W)`;
-    try {
-      new Notification(title, { body, tag: "eastronsdm-alert" });
-    } catch {
-      // Some mobile browsers only allow notifications via ServiceWorkerRegistration.showNotification.
+
+  if (previous && previous !== alerting.state) {
+    if (alerting.state === "armed" || (previous === "armed" && alerting.state === "normal")) {
+      const title = alerting.state === "armed"
+        ? "Rapid-Trip Alarm ARMED"
+        : "Rapid-Trip Alarm Recovered";
+      const body = `Rapid-trip curve: current load ${formatPower(alerting.power_watts)} (threshold ${alerting.threshold_watts} W)`;
+      try {
+        new Notification(title, { body, tag: "eastronsdm-alert" });
+      } catch {
+        // Some mobile browsers only allow notifications via ServiceWorkerRegistration.showNotification.
+      }
+    }
+  }
+
+  if (prolonged && prolonged.state && previousProlonged && previousProlonged !== prolonged.state) {
+    let title = null;
+    let body = null;
+    if (previousProlonged !== "counting" && previousProlonged !== "disarming_counting" && prolonged.state === "counting") {
+      title = "Prolonged Tolerance Started";
+      body = `Prolonged-tolerance curve: current load ${formatPower(alerting.power_watts)} >= ${prolonged.threshold_watts} W (${prolonged.minutes} min countdown, no physical alarm)`;
+    } else if (prolonged.state === "armed") {
+      title = "Prolonged Tolerance Alarm ARMED";
+      body = `Prolonged-tolerance curve expired: current load ${formatPower(alerting.power_watts)} >= ${prolonged.threshold_watts} W. Physical alarm activated.`;
+    } else if (
+      (previousProlonged === "disarming_counting" || previousProlonged === "counting" || previousProlonged === "armed" || previousProlonged === "disarming") &&
+      prolonged.state === "normal"
+    ) {
+      title = "Prolonged Tolerance Recovered";
+      body = `Prolonged-tolerance curve recovered (unlimited-time zone): current load ${formatPower(alerting.power_watts)} < ${prolonged.threshold_watts} W`;
+    }
+    if (title && body) {
+      try {
+        new Notification(title, { body, tag: "eastronsdm-prolonged" });
+      } catch {
+        // Some mobile browsers only allow notifications via ServiceWorkerRegistration.showNotification.
+      }
     }
   }
 }
@@ -2991,6 +3027,28 @@ function alertStateLabel(state) {
 }
 
 /**
+ * @brief Map one prolonged-tolerance FSM state token to a human-readable label (REQ-110, REQ-157).
+ * @param {string} state Canonical prolonged state.
+ * @return {string} Display label.
+ */
+function prolongedStateLabel(state) {
+  switch (state) {
+    case "arming":
+      return "Starting (hysteresis)";
+    case "counting":
+      return "Counting (no alarm)";
+    case "disarming_counting":
+      return "Cancelling (hysteresis)";
+    case "armed":
+      return "Alarm Armed (expired)";
+    case "disarming":
+      return "Disarming (hysteresis)";
+    default:
+      return "Normal";
+  }
+}
+
+/**
  * @brief Render configured alerting settings, live state, hysteresis progress, Pushover, RS-485 physical alarm, and redacted Web Push status (REQ-110).
  * @param {object|null|undefined} alerting REST snapshot from `application.alerting`.
  * @satisfies REQ-110
@@ -3051,6 +3109,41 @@ function renderAlerting(alerting) {
     nodes.push(hysteresisBox);
   }
 
+  const prolonged = alerting.prolonged || null;
+  if (prolonged && (prolonged.state === "counting" || prolonged.state === "disarming_counting")) {
+    const countBox = document.createElement("div");
+    countBox.className = "hysteresis";
+    const total = Number(prolonged.duration_seconds) || 0;
+    const elapsed = Number(prolonged.elapsed_seconds) || 0;
+    const remaining = Number(prolonged.remaining_seconds) || 0;
+    const label = document.createElement("div");
+    label.className = "hysteresis-label";
+    label.textContent = `Prolonged tolerance countdown: ${formatUptime(elapsed)} / ${formatUptime(total)} (${formatUptime(remaining)} remaining)`;
+    const progress = document.createElement("progress");
+    progress.max = total > 0 ? total : 1;
+    progress.value = total > 0 ? Math.min(elapsed, total) : 1;
+    countBox.append(label, progress);
+    nodes.push(countBox);
+  }
+  if (
+    prolonged &&
+    (prolonged.state === "arming" || prolonged.state === "disarming_counting" || prolonged.state === "disarming")
+  ) {
+    const pHystBox = document.createElement("div");
+    pHystBox.className = "hysteresis";
+    const total = Number(prolonged.hysteresis_seconds) || 0;
+    const elapsed = Number(prolonged.hysteresis_elapsed_seconds) || 0;
+    const remaining = Number(prolonged.hysteresis_remaining_seconds) || 0;
+    const label = document.createElement("div");
+    label.className = "hysteresis-label";
+    label.textContent = `Prolonged hysteresis (${prolonged.state}): ${elapsed} s / ${total} s (${remaining} s remaining)`;
+    const progress = document.createElement("progress");
+    progress.max = total > 0 ? total : 1;
+    progress.value = total > 0 ? Math.min(elapsed, total) : 1;
+    pHystBox.append(label, progress);
+    nodes.push(pHystBox);
+  }
+
   const powerText = alerting.power_watts == null
     ? `— / ${alerting.threshold_watts} W`
     : `${alerting.power_watts.toLocaleString()} W / ${alerting.threshold_watts} W`;
@@ -3086,12 +3179,20 @@ function renderAlerting(alerting) {
     ["Power / Threshold", powerText],
     ["Check interval", `${alerting.check_seconds} s`],
     ["Hysteresis window", `${alerting.hysteresis_seconds} s`],
+  ];
+  if (prolonged) {
+    rows.push(
+      ["Prolonged tolerance", `${prolongedStateLabel(prolonged.state)} (${prolonged.threshold_watts} W / ${prolonged.minutes} min)`],
+      ["Prolonged hysteresis", `${prolonged.hysteresis_seconds} s`],
+    );
+  }
+  rows.push(
     ["Armed since (UTC)", alerting.armed_since || "—"],
     ["Last evaluation (UTC)", alerting.last_check_at || "—"],
     ["Pushover", pushoverText],
     ["Physical RS-485 alarm", physicalText],
     ["Web Push (PWA)", webPushText],
-  ];
+  );
   const list = document.createElement("dl");
   for (const [term, value] of rows) {
     const dt = document.createElement("dt");

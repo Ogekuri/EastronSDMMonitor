@@ -621,7 +621,7 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 30\n"), "{stdout}");
+    assert!(stdout.contains("# pass 31\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
 }

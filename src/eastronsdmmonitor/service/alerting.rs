@@ -1,24 +1,25 @@
 //! @file alerting.rs
-//! @brief `alerting` registry slot: four-state hysteresis FSM (`AlertPhase`, `AlertTransition`, `AlertStateMachine`) and `Alerting` service runner.
+//! @brief `alerting` registry slot: rapid-trip and prolonged-tolerance FSMs and `Alerting` service runner.
 //! @details Monitors the combined total active power published by
 //!          `data-capture-monitoring` on `ServiceBoard` at the configured
 //!          `alerting:check-seconds` interval (default `15` s, REQ-099) against
-//!          `alerting:threshold-watts` (default `4200` W, REQ-100). Symmetric
-//!          hysteresis (`alerting:hysteresis-seconds`, default `60` s, REQ-101)
-//!          drives four states (`normal`, `arming`, `armed`, `disarming`,
-//!          REQ-102): transient spikes or missing readings cancel pending
-//!          intermediate transitions without firing false alerts. On confirmed
-//!          activation and recovery, sends Pushover notifications when both
-//!          `pushover-user` and `pushover-token` are configured (REQ-103 to
-//!          REQ-105) and energizes/de-energizes the configured RS-485 physical
-//!          alarm coil via Modbus RTU function `0x05` over the shared
-//!          `ServiceContext::bus` connection (REQ-089, REQ-106 to REQ-108).
-//!          Publishes live alerting state and hysteresis progress onto
+//!          both the rapid-trip curve (`alerting:threshold-watts`, default `3600` W,
+//!          10% below the `4000` W limit, REQ-100; `alerting:hysteresis-seconds`,
+//!          default `60` s, REQ-101) and the prolonged-tolerance curve
+//!          (`alerting:prolonged-threshold-watts`, default `2970` W, 10% below
+//!          `3300` W; `alerting:prolonged-minutes`, default `144` min, 20% below
+//!          `180` min; `alerting:prolonged-hysteresis-seconds`, default `60` s,
+//!          REQ-156 to REQ-159). On rapid-trip activation/recovery and
+//!          prolonged-tolerance start/expiry/recovery, sends curve-specific
+//!          Pushover and Web Push notifications (REQ-103 to REQ-105, REQ-118,
+//!          REQ-158 to REQ-160). Energizes the RS-485 physical alarm coil (`0x05`)
+//!          while rapid-trip or expired prolonged-tolerance alarm is active,
+//!          never solely during prolonged counting (REQ-089, REQ-106 to REQ-108).
+//!          Publishes live rapid-trip and prolonged-tolerance telemetry onto
 //!          `ServiceBoard::alerting` for `/api/status` and the web UI (REQ-109,
-//!          REQ-110). Deactivates an energized physical alarm cleanly on
-//!          recovery, device removal, or cooperative shutdown (REQ-108).
+//!          REQ-110), and publishes both phases for auto-update deferral (REQ-141).
 //!          Complexity: O(1) per evaluation tick.
-//! @satisfies DES-113 DES-114 DES-127 DES-137 REQ-089 REQ-099 REQ-100 REQ-101 REQ-102 REQ-103 REQ-104 REQ-105 REQ-106 REQ-107 REQ-108 REQ-109 REQ-110 REQ-112 REQ-118 REQ-119 REQ-141
+//! @satisfies DES-113 DES-114 DES-127 DES-137 REQ-089 REQ-099 REQ-100 REQ-101 REQ-102 REQ-103 REQ-104 REQ-105 REQ-106 REQ-107 REQ-108 REQ-109 REQ-110 REQ-112 REQ-118 REQ-119 REQ-141 REQ-156 REQ-157 REQ-158 REQ-159 REQ-160
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -324,15 +325,439 @@ impl AlertStateMachine {
     }
 }
 
+/// @brief Six states of the prolonged-tolerance finite state machine (REQ-157).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProlongedPhase {
+    /// @brief Combined power is below the prolonged-tolerance threshold (unlimited-time zone).
+    Normal,
+    /// @brief Combined power meets or exceeds threshold; waiting for start hysteresis.
+    Arming,
+    /// @brief Prolonged-tolerance window active; notifications sent, physical alarm still OFF.
+    Counting,
+    /// @brief Combined power dropped below threshold while counting; waiting for cancel hysteresis.
+    DisarmingCounting,
+    /// @brief Prolonged-tolerance countdown expired; physical alarm energized.
+    Armed,
+    /// @brief Combined power dropped below threshold while armed; waiting for recovery hysteresis.
+    Disarming,
+}
+
+impl ProlongedPhase {
+    /// @brief Canonical lowercase state label exposed in `/api/status` (REQ-109, REQ-157).
+    /// @return One of `"normal"`, `"arming"`, `"counting"`, `"disarming_counting"`, `"armed"`, `"disarming"`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            ProlongedPhase::Normal => "normal",
+            ProlongedPhase::Arming => "arming",
+            ProlongedPhase::Counting => "counting",
+            ProlongedPhase::DisarmingCounting => "disarming_counting",
+            ProlongedPhase::Armed => "armed",
+            ProlongedPhase::Disarming => "disarming",
+        }
+    }
+
+    /// @brief Report whether the prolonged-tolerance alarm must energize the physical relay (REQ-107, REQ-159).
+    /// @return `true` only in `Armed` or `Disarming`; `false` while merely `Counting`.
+    #[must_use]
+    pub const fn is_alarm_active(self) -> bool {
+        matches!(self, ProlongedPhase::Armed | ProlongedPhase::Disarming)
+    }
+}
+
+/// @brief Confirmed edge emitted by `ProlongedStateMachine::evaluate` (REQ-157 to REQ-159).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProlongedTransition {
+    /// @brief No notification-worthy transition occurred on this evaluation.
+    None,
+    /// @brief Prolonged-tolerance tracking started (Pushover + Web Push; no Modbus alarm).
+    Started {
+        /// @brief Combined active power in Watts when prolonged counting started.
+        power_watts: f64,
+        /// @brief UTC epoch seconds of start confirmation.
+        at_epoch: i64,
+    },
+    /// @brief Prolonged-tolerance countdown expired (Pushover + Web Push + Modbus alarm ON).
+    Expired {
+        /// @brief Combined active power in Watts at expiry.
+        power_watts: f64,
+        /// @brief UTC epoch seconds of expiry.
+        at_epoch: i64,
+        /// @brief Elapsed seconds since prolonged counting started.
+        elapsed_seconds: u64,
+    },
+    /// @brief Load returned to unlimited-time zone before prolonged expiry (Pushover + Web Push).
+    RecoveredFromCounting {
+        /// @brief Combined active power in Watts at recovery.
+        power_watts: f64,
+        /// @brief UTC epoch seconds of recovery.
+        at_epoch: i64,
+        /// @brief Elapsed seconds spent in prolonged tolerance before recovery.
+        duration_seconds: u64,
+    },
+    /// @brief Load returned to unlimited-time zone after prolonged expiry (Pushover + Web Push + Modbus alarm OFF if no rapid-trip).
+    Disarmed {
+        /// @brief Combined active power in Watts at recovery.
+        power_watts: f64,
+        /// @brief UTC epoch seconds of recovery.
+        at_epoch: i64,
+        /// @brief Elapsed seconds while the prolonged alarm was energized.
+        armed_duration_seconds: u64,
+        /// @brief Total elapsed seconds since prolonged counting started.
+        total_duration_seconds: u64,
+    },
+}
+
+/// @brief Deterministic six-state prolonged-tolerance state machine (REQ-156 to REQ-159).
+/// @details Tracks entry hysteresis, countdown (`prolonged_minutes * 60` seconds),
+///          cancellation hysteresis while counting, expiry alarm, and recovery hysteresis.
+///          Driven by explicit epoch timestamps for deterministic unit testing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProlongedStateMachine {
+    /// @brief Current prolonged-tolerance FSM phase.
+    phase: ProlongedPhase,
+    /// @brief Start epoch of pending hysteresis transition (`Arming`, `DisarmingCounting`, `Disarming`).
+    pending_since: Option<i64>,
+    /// @brief Epoch when prolonged-tolerance counting was confirmed.
+    counting_since: Option<i64>,
+    /// @brief Epoch when prolonged-tolerance expiry energized the alarm.
+    armed_since: Option<i64>,
+    /// @brief Epoch of the most recent phase change.
+    last_transition_epoch: Option<i64>,
+}
+
+impl Default for ProlongedStateMachine {
+    /// @brief Initialize in `ProlongedPhase::Normal` with no active timers.
+    /// @return Fresh state machine.
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProlongedStateMachine {
+    /// @brief Initialize in `ProlongedPhase::Normal` with no active timers.
+    /// @return Fresh state machine.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            phase: ProlongedPhase::Normal,
+            pending_since: None,
+            counting_since: None,
+            armed_since: None,
+            last_transition_epoch: None,
+        }
+    }
+
+    /// @brief Current prolonged-tolerance phase.
+    /// @return Current `ProlongedPhase`.
+    #[must_use]
+    pub const fn phase(&self) -> ProlongedPhase {
+        self.phase
+    }
+
+    /// @brief Epoch seconds when prolonged counting started, if active.
+    /// @return `Some(epoch)` in `Counting`/`DisarmingCounting`/`Armed`/`Disarming`; `None` otherwise.
+    #[must_use]
+    pub const fn counting_since(&self) -> Option<i64> {
+        self.counting_since
+    }
+
+    /// @brief Epoch seconds when prolonged expiry armed the alarm, if active.
+    /// @return `Some(epoch)` in `Armed`/`Disarming`; `None` otherwise.
+    #[must_use]
+    pub const fn armed_since(&self) -> Option<i64> {
+        self.armed_since
+    }
+
+    /// @brief Epoch seconds of the most recent state transition.
+    /// @return `Some(epoch)` after at least one transition; `None` initially.
+    #[must_use]
+    pub const fn last_transition_epoch(&self) -> Option<i64> {
+        self.last_transition_epoch
+    }
+
+    /// @brief Elapsed seconds spent in the current intermediate hysteresis phase.
+    /// @param now_epoch Current UTC epoch seconds.
+    /// @return Non-negative elapsed seconds.
+    #[must_use]
+    pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64 {
+        match (self.phase, self.pending_since) {
+            (
+                ProlongedPhase::Arming
+                | ProlongedPhase::DisarmingCounting
+                | ProlongedPhase::Disarming,
+                Some(since),
+            ) => now_epoch.saturating_sub(since).max(0) as u64,
+            _ => 0,
+        }
+    }
+
+    /// @brief Remaining seconds in the current intermediate hysteresis phase.
+    /// @param hysteresis_seconds Configured prolonged hysteresis window in seconds.
+    /// @param now_epoch Current UTC epoch seconds.
+    /// @return Remaining seconds in `0..=hysteresis_seconds`.
+    #[must_use]
+    pub fn hysteresis_remaining(&self, hysteresis_seconds: u64, now_epoch: i64) -> u64 {
+        match self.phase {
+            ProlongedPhase::Arming
+            | ProlongedPhase::DisarmingCounting
+            | ProlongedPhase::Disarming => {
+                hysteresis_seconds.saturating_sub(self.hysteresis_elapsed(now_epoch))
+            }
+            ProlongedPhase::Normal | ProlongedPhase::Counting | ProlongedPhase::Armed => 0,
+        }
+    }
+
+    /// @brief Elapsed seconds since prolonged-tolerance counting started.
+    /// @param now_epoch Current UTC epoch seconds.
+    /// @return Non-negative elapsed seconds.
+    #[must_use]
+    pub fn counting_elapsed(&self, now_epoch: i64) -> u64 {
+        self.counting_since
+            .map_or(0, |since| now_epoch.saturating_sub(since).max(0) as u64)
+    }
+
+    /// @brief Remaining seconds before prolonged-tolerance expiry.
+    /// @param prolonged_seconds Configured prolonged countdown in seconds (`prolonged_minutes * 60`).
+    /// @param now_epoch Current UTC epoch seconds.
+    /// @return Remaining seconds while counting; `0` otherwise or once expired.
+    #[must_use]
+    pub fn counting_remaining(&self, prolonged_seconds: u64, now_epoch: i64) -> u64 {
+        match self.phase {
+            ProlongedPhase::Counting | ProlongedPhase::DisarmingCounting => {
+                prolonged_seconds.saturating_sub(self.counting_elapsed(now_epoch))
+            }
+            _ => 0,
+        }
+    }
+
+    /// @brief Elapsed seconds since prolonged-tolerance expiry armed the alarm.
+    /// @param now_epoch Current UTC epoch seconds.
+    /// @return Non-negative active alarm duration in seconds.
+    #[must_use]
+    pub fn armed_duration(&self, now_epoch: i64) -> u64 {
+        self.armed_since
+            .map_or(0, |since| now_epoch.saturating_sub(since).max(0) as u64)
+    }
+
+    /// @brief Advance the prolonged-tolerance state machine by one power sample evaluation (REQ-157 to REQ-159).
+    /// @details Missing or non-finite power cancels any pending intermediate hysteresis
+    ///          (`Arming -> Normal`, `DisarmingCounting -> Counting`, `Disarming -> Armed`)
+    ///          without dropping an active prolonged countdown. Complexity: O(1).
+    /// @param power_watts Latest combined active power in Watts, or `None` when unavailable.
+    /// @param threshold_watts Prolonged-tolerance threshold in Watts.
+    /// @param prolonged_seconds Configured prolonged countdown in seconds (`prolonged_minutes * 60`).
+    /// @param hysteresis_seconds Configured prolonged hysteresis window in seconds (`0` disables hysteresis).
+    /// @param now_epoch Current UTC epoch seconds.
+    /// @return Emitted `ProlongedTransition`.
+    /// @satisfies REQ-157 REQ-158 REQ-159
+    pub fn evaluate(
+        &mut self,
+        power_watts: Option<f64>,
+        threshold_watts: f64,
+        prolonged_seconds: u64,
+        hysteresis_seconds: u64,
+        now_epoch: i64,
+    ) -> ProlongedTransition {
+        let Some(power) = power_watts.filter(|value| value.is_finite()) else {
+            match self.phase {
+                ProlongedPhase::Arming => {
+                    self.phase = ProlongedPhase::Normal;
+                    self.pending_since = None;
+                    self.last_transition_epoch = Some(now_epoch);
+                }
+                ProlongedPhase::DisarmingCounting => {
+                    self.phase = ProlongedPhase::Counting;
+                    self.pending_since = None;
+                    self.last_transition_epoch = Some(now_epoch);
+                }
+                ProlongedPhase::Disarming => {
+                    self.phase = ProlongedPhase::Armed;
+                    self.pending_since = None;
+                    self.last_transition_epoch = Some(now_epoch);
+                }
+                ProlongedPhase::Normal | ProlongedPhase::Counting | ProlongedPhase::Armed => {}
+            }
+            return ProlongedTransition::None;
+        };
+
+        let above_limit = power >= threshold_watts;
+        match (self.phase, above_limit) {
+            (ProlongedPhase::Normal, false) | (ProlongedPhase::Armed, true) => {
+                ProlongedTransition::None
+            }
+            (ProlongedPhase::Normal, true) => {
+                if hysteresis_seconds == 0 {
+                    self.phase = ProlongedPhase::Counting;
+                    self.pending_since = None;
+                    self.counting_since = Some(now_epoch);
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::Started {
+                        power_watts: power,
+                        at_epoch: now_epoch,
+                    }
+                } else {
+                    self.phase = ProlongedPhase::Arming;
+                    self.pending_since = Some(now_epoch);
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::None
+                }
+            }
+            (ProlongedPhase::Arming, false) => {
+                self.phase = ProlongedPhase::Normal;
+                self.pending_since = None;
+                self.last_transition_epoch = Some(now_epoch);
+                ProlongedTransition::None
+            }
+            (ProlongedPhase::Arming, true) => {
+                if self.hysteresis_elapsed(now_epoch) >= hysteresis_seconds {
+                    self.phase = ProlongedPhase::Counting;
+                    self.pending_since = None;
+                    self.counting_since = Some(now_epoch);
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::Started {
+                        power_watts: power,
+                        at_epoch: now_epoch,
+                    }
+                } else {
+                    ProlongedTransition::None
+                }
+            }
+            (ProlongedPhase::Counting, true) => {
+                let elapsed = self.counting_elapsed(now_epoch);
+                if elapsed >= prolonged_seconds {
+                    self.phase = ProlongedPhase::Armed;
+                    self.pending_since = None;
+                    self.armed_since = Some(now_epoch);
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::Expired {
+                        power_watts: power,
+                        at_epoch: now_epoch,
+                        elapsed_seconds: elapsed,
+                    }
+                } else {
+                    ProlongedTransition::None
+                }
+            }
+            (ProlongedPhase::Counting, false) => {
+                if hysteresis_seconds == 0 {
+                    let duration_seconds = self.counting_elapsed(now_epoch);
+                    self.phase = ProlongedPhase::Normal;
+                    self.pending_since = None;
+                    self.counting_since = None;
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::RecoveredFromCounting {
+                        power_watts: power,
+                        at_epoch: now_epoch,
+                        duration_seconds,
+                    }
+                } else {
+                    self.phase = ProlongedPhase::DisarmingCounting;
+                    self.pending_since = Some(now_epoch);
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::None
+                }
+            }
+            (ProlongedPhase::DisarmingCounting, true) => {
+                self.pending_since = None;
+                let elapsed = self.counting_elapsed(now_epoch);
+                if elapsed >= prolonged_seconds {
+                    self.phase = ProlongedPhase::Armed;
+                    self.armed_since = Some(now_epoch);
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::Expired {
+                        power_watts: power,
+                        at_epoch: now_epoch,
+                        elapsed_seconds: elapsed,
+                    }
+                } else {
+                    self.phase = ProlongedPhase::Counting;
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::None
+                }
+            }
+            (ProlongedPhase::DisarmingCounting, false) => {
+                if self.hysteresis_elapsed(now_epoch) >= hysteresis_seconds {
+                    let duration_seconds = self.counting_elapsed(now_epoch);
+                    self.phase = ProlongedPhase::Normal;
+                    self.pending_since = None;
+                    self.counting_since = None;
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::RecoveredFromCounting {
+                        power_watts: power,
+                        at_epoch: now_epoch,
+                        duration_seconds,
+                    }
+                } else {
+                    ProlongedTransition::None
+                }
+            }
+            (ProlongedPhase::Armed, false) => {
+                if hysteresis_seconds == 0 {
+                    let armed_duration_seconds = self.armed_duration(now_epoch);
+                    let total_duration_seconds = self.counting_elapsed(now_epoch);
+                    self.phase = ProlongedPhase::Normal;
+                    self.pending_since = None;
+                    self.counting_since = None;
+                    self.armed_since = None;
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::Disarmed {
+                        power_watts: power,
+                        at_epoch: now_epoch,
+                        armed_duration_seconds,
+                        total_duration_seconds,
+                    }
+                } else {
+                    self.phase = ProlongedPhase::Disarming;
+                    self.pending_since = Some(now_epoch);
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::None
+                }
+            }
+            (ProlongedPhase::Disarming, true) => {
+                self.phase = ProlongedPhase::Armed;
+                self.pending_since = None;
+                self.last_transition_epoch = Some(now_epoch);
+                ProlongedTransition::None
+            }
+            (ProlongedPhase::Disarming, false) => {
+                if self.hysteresis_elapsed(now_epoch) >= hysteresis_seconds {
+                    let armed_duration_seconds = self.armed_duration(now_epoch);
+                    let total_duration_seconds = self.counting_elapsed(now_epoch);
+                    self.phase = ProlongedPhase::Normal;
+                    self.pending_since = None;
+                    self.counting_since = None;
+                    self.armed_since = None;
+                    self.last_transition_epoch = Some(now_epoch);
+                    ProlongedTransition::Disarmed {
+                        power_watts: power,
+                        at_epoch: now_epoch,
+                        armed_duration_seconds,
+                        total_duration_seconds,
+                    }
+                } else {
+                    ProlongedTransition::None
+                }
+            }
+        }
+    }
+}
+
 /// @brief Validated effective alerting settings decoded from the configuration projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AlertSettings {
     /// @brief Evaluation period (REQ-099).
     check: Duration,
-    /// @brief Threshold in Watts (REQ-100).
+    /// @brief Rapid-trip threshold in Watts (REQ-100).
     threshold_watts: u16,
-    /// @brief Symmetric hysteresis window in seconds (REQ-101).
+    /// @brief Rapid-trip symmetric hysteresis window in seconds (REQ-101).
     hysteresis_seconds: u16,
+    /// @brief Prolonged-tolerance threshold in Watts (REQ-156).
+    prolonged_threshold_watts: u16,
+    /// @brief Prolonged-tolerance countdown in minutes (REQ-156).
+    prolonged_minutes: u16,
+    /// @brief Prolonged-tolerance symmetric hysteresis window in seconds (REQ-156).
+    prolonged_hysteresis_seconds: u16,
     /// @brief Pushover application token (empty disables Pushover, REQ-103).
     pushover_token: String,
     /// @brief Pushover recipient user key (empty disables Pushover, REQ-103).
@@ -369,6 +794,9 @@ impl AlertSettings {
         let check_seconds = parse_u16("check-seconds")?;
         let threshold_watts = parse_u16("threshold-watts")?;
         let hysteresis_seconds = parse_u16("hysteresis-seconds")?;
+        let prolonged_threshold_watts = parse_u16("prolonged-threshold-watts")?;
+        let prolonged_minutes = parse_u16("prolonged-minutes")?;
+        let prolonged_hysteresis_seconds = parse_u16("prolonged-hysteresis-seconds")?;
         let pushover_token = branch["pushover-token"]
             .as_str()
             .ok_or_else(invalid)?
@@ -393,6 +821,9 @@ impl AlertSettings {
             check: Duration::from_secs(u64::from(check_seconds)),
             threshold_watts,
             hysteresis_seconds,
+            prolonged_threshold_watts,
+            prolonged_minutes,
+            prolonged_hysteresis_seconds,
             pushover_token,
             pushover_user,
             pushover_priority,
@@ -437,17 +868,17 @@ struct AlertTelemetry {
     last_alarm_error: Option<String>,
 }
 
-/// @brief Format a Pushover notification for an alarm transition (REQ-104).
-/// @details Produces clear English titles and bodies including UTC timestamp,
-///          current active power, threshold on arming, and armed duration on disarming.
+/// @brief Format a Pushover notification for a rapid-trip alarm transition (REQ-104, REQ-160).
+/// @details Produces clear English titles and bodies explicitly referencing the
+///          rapid-trip curve, UTC timestamp, active power, threshold, and armed duration.
 ///          Complexity: O(1).
-/// @param transition Confirmed `Armed` or `Disarmed` transition.
-/// @param threshold_watts Configured power threshold in Watts.
+/// @param transition Confirmed `Armed` or `Disarmed` rapid-trip transition.
+/// @param threshold_watts Configured rapid-trip threshold in Watts.
 /// @param token Pushover API token.
 /// @param user Pushover user key.
 /// @param priority Pushover priority in `-2..=2`.
 /// @return Ready-to-send `PushoverMessage`, or `None` for `AlertTransition::None`.
-/// @satisfies REQ-104
+/// @satisfies REQ-104 REQ-160
 #[must_use]
 pub fn format_notification(
     transition: AlertTransition,
@@ -466,9 +897,9 @@ pub fn format_notification(
             Some(PushoverMessage {
                 token: token.to_owned(),
                 user: user.to_owned(),
-                title: format!("{timestamp} *** Alarm Armed ***"),
+                title: format!("{timestamp} *** Rapid-Trip Alarm Armed ***"),
                 message: format!(
-                    "Current power: {power_watts:.1} W (threshold: {threshold_watts} W)"
+                    "Rapid-trip curve exceeded: current power {power_watts:.1} W (threshold: {threshold_watts} W, 10% safety margin below limit)"
                 ),
                 priority,
             })
@@ -482,9 +913,100 @@ pub fn format_notification(
             Some(PushoverMessage {
                 token: token.to_owned(),
                 user: user.to_owned(),
-                title: format!("{timestamp} *** Alarm Disarmed ***"),
+                title: format!("{timestamp} *** Rapid-Trip Alarm Disarmed ***"),
                 message: format!(
-                    "Current power: {power_watts:.1} W (after {duration_seconds} s)"
+                    "Rapid-trip curve recovered: current power {power_watts:.1} W (below {threshold_watts} W after {duration_seconds} s)"
+                ),
+                priority,
+            })
+        }
+    }
+}
+
+/// @brief Format a Pushover notification for a prolonged-tolerance transition (REQ-104, REQ-158 to REQ-160).
+/// @details Explicitly distinguishes prolonged-tolerance start (no physical alarm),
+///          expiry (physical alarm activated), and recovery back into the unlimited-time zone.
+///          Complexity: O(1).
+/// @param transition Confirmed `ProlongedTransition`.
+/// @param threshold_watts Configured prolonged-tolerance threshold in Watts.
+/// @param prolonged_minutes Configured prolonged-tolerance countdown in minutes.
+/// @param token Pushover API token.
+/// @param user Pushover user key.
+/// @param priority Pushover priority in `-2..=2`.
+/// @return Ready-to-send `PushoverMessage`, or `None` for `ProlongedTransition::None`.
+/// @satisfies REQ-104 REQ-158 REQ-159 REQ-160
+#[must_use]
+pub fn format_prolonged_notification(
+    transition: ProlongedTransition,
+    threshold_watts: u16,
+    prolonged_minutes: u16,
+    token: &str,
+    user: &str,
+    priority: i8,
+) -> Option<PushoverMessage> {
+    match transition {
+        ProlongedTransition::None => None,
+        ProlongedTransition::Started {
+            power_watts,
+            at_epoch,
+        } => {
+            let timestamp = version_check::human_timestamp(at_epoch);
+            Some(PushoverMessage {
+                token: token.to_owned(),
+                user: user.to_owned(),
+                title: format!("{timestamp} *** Prolonged Tolerance Started ***"),
+                message: format!(
+                    "Prolonged-tolerance curve entered (no physical alarm): current power {power_watts:.1} W >= {threshold_watts} W. Countdown: {prolonged_minutes} min (20% margin before trip)."
+                ),
+                priority,
+            })
+        }
+        ProlongedTransition::Expired {
+            power_watts,
+            at_epoch,
+            elapsed_seconds,
+        } => {
+            let timestamp = version_check::human_timestamp(at_epoch);
+            let elapsed_minutes = elapsed_seconds / 60;
+            Some(PushoverMessage {
+                token: token.to_owned(),
+                user: user.to_owned(),
+                title: format!("{timestamp} *** Prolonged Tolerance Alarm Armed ***"),
+                message: format!(
+                    "Prolonged-tolerance curve expired after {elapsed_minutes} min (limit: {prolonged_minutes} min, 20% margin): current power {power_watts:.1} W >= {threshold_watts} W. Physical alarm activated."
+                ),
+                priority,
+            })
+        }
+        ProlongedTransition::RecoveredFromCounting {
+            power_watts,
+            at_epoch,
+            duration_seconds,
+        } => {
+            let timestamp = version_check::human_timestamp(at_epoch);
+            Some(PushoverMessage {
+                token: token.to_owned(),
+                user: user.to_owned(),
+                title: format!("{timestamp} *** Prolonged Tolerance Recovered ***"),
+                message: format!(
+                    "Prolonged-tolerance curve recovered (unlimited-time zone): current power {power_watts:.1} W < {threshold_watts} W after {duration_seconds} s."
+                ),
+                priority,
+            })
+        }
+        ProlongedTransition::Disarmed {
+            power_watts,
+            at_epoch,
+            armed_duration_seconds,
+            total_duration_seconds,
+        } => {
+            let timestamp = version_check::human_timestamp(at_epoch);
+            Some(PushoverMessage {
+                token: token.to_owned(),
+                user: user.to_owned(),
+                title: format!("{timestamp} *** Prolonged Tolerance Alarm Disarmed ***"),
+                message: format!(
+                    "Prolonged-tolerance curve recovered (unlimited-time zone): current power {power_watts:.1} W < {threshold_watts} W (alarm active {armed_duration_seconds} s, total prolonged {total_duration_seconds} s)."
                 ),
                 priority,
             })
@@ -571,10 +1093,13 @@ fn publish(
     context: &ServiceContext,
     settings: &AlertSettings,
     fsm: &AlertStateMachine,
+    prolonged_fsm: &ProlongedStateMachine,
     telemetry: &AlertTelemetry,
     now_epoch: i64,
 ) {
     let hysteresis_total = u64::from(settings.hysteresis_seconds);
+    let prolonged_seconds = u64::from(settings.prolonged_minutes) * 60;
+    let prolonged_hysteresis_total = u64::from(settings.prolonged_hysteresis_seconds);
     let payload = json!({
         "state": fsm.phase().label(),
         "power_watts": telemetry.last_power_watts,
@@ -585,6 +1110,21 @@ fn publish(
         "hysteresis_remaining_seconds": fsm.hysteresis_remaining(hysteresis_total, now_epoch),
         "armed_since": fsm.armed_since().map(version_check::human_timestamp),
         "armed_duration_seconds": fsm.armed_duration(now_epoch),
+        "prolonged": {
+            "state": prolonged_fsm.phase().label(),
+            "threshold_watts": settings.prolonged_threshold_watts,
+            "minutes": settings.prolonged_minutes,
+            "duration_seconds": prolonged_seconds,
+            "hysteresis_seconds": prolonged_hysteresis_total,
+            "hysteresis_elapsed_seconds": prolonged_fsm.hysteresis_elapsed(now_epoch),
+            "hysteresis_remaining_seconds": prolonged_fsm.hysteresis_remaining(prolonged_hysteresis_total, now_epoch),
+            "counting_since": prolonged_fsm.counting_since().map(version_check::human_timestamp),
+            "elapsed_seconds": prolonged_fsm.counting_elapsed(now_epoch),
+            "remaining_seconds": prolonged_fsm.counting_remaining(prolonged_seconds, now_epoch),
+            "armed_since": prolonged_fsm.armed_since().map(version_check::human_timestamp),
+            "armed_duration_seconds": prolonged_fsm.armed_duration(now_epoch),
+            "last_transition_at": prolonged_fsm.last_transition_epoch().map(version_check::human_timestamp),
+        },
         "last_check_at": telemetry.last_check_epoch.map(version_check::human_timestamp),
         "last_transition_at": fsm.last_transition_epoch().map(version_check::human_timestamp),
         "pushover": {
@@ -604,6 +1144,7 @@ fn publish(
         "web_push": context.board.web_push.status_json(),
     });
     context.board.set_alert_phase(fsm.phase());
+    context.board.set_prolonged_phase(prolonged_fsm.phase());
     if let Ok(mut slot) = context.board.alerting.lock() {
         *slot = payload;
     }
@@ -693,6 +1234,64 @@ impl Alerting {
                 logger.debug(DebugSection::Pushover, || {
                     format!("Pushover {event} notification error: {error}")
                 });
+            }
+        }
+    }
+
+    /// @brief Deliver a prolonged-tolerance Pushover notification if configured and record telemetry (REQ-104, REQ-158, REQ-159).
+    /// @param settings Active alerting settings.
+    /// @param transition Confirmed prolonged-tolerance transition.
+    /// @param telemetry Mutable telemetry updated with outcome.
+    /// @param logger Logger receiving notices, warnings, and `DebugSection::Pushover` traces.
+    fn dispatch_prolonged_pushover(
+        &self,
+        settings: &AlertSettings,
+        transition: ProlongedTransition,
+        telemetry: &mut AlertTelemetry,
+        logger: &SyslogLogger,
+    ) {
+        if !settings.pushover_configured() {
+            logger.debug(DebugSection::Pushover, || {
+                "skipping Pushover prolonged notification: pushover-user or pushover-token is not configured"
+                    .to_owned()
+            });
+            return;
+        }
+        let Some(message) = format_prolonged_notification(
+            transition,
+            settings.prolonged_threshold_watts,
+            settings.prolonged_minutes,
+            &settings.pushover_token,
+            &settings.pushover_user,
+            settings.pushover_priority,
+        ) else {
+            return;
+        };
+        let event = match transition {
+            ProlongedTransition::Started { .. } => "prolonged_started",
+            ProlongedTransition::Expired { .. } => "prolonged_expired",
+            ProlongedTransition::RecoveredFromCounting { .. } => "prolonged_recovered",
+            ProlongedTransition::Disarmed { .. } => "prolonged_disarmed",
+            ProlongedTransition::None => return,
+        };
+        logger.debug(DebugSection::Pushover, || {
+            format!(
+                "sending Pushover {event} notification (priority {})",
+                message.priority
+            )
+        });
+        telemetry.last_pushover_epoch = Some(version_check::now_epoch());
+        telemetry.last_pushover_event = Some(event);
+        match self.sender.send(&message) {
+            Ok(()) => {
+                telemetry.last_pushover_error = None;
+                logger.notice(&format!("Pushover {event} notification delivered"));
+            }
+            Err(error) => {
+                telemetry.last_pushover_error = Some(error.clone());
+                logger.warning(&format!(
+                    "Pushover {event} notification failed: {error}"
+                ));
             }
         }
     }
@@ -799,18 +1398,22 @@ impl Service for Alerting {
     fn run(&self, context: ServiceContext) -> Result<(), ServiceError> {
         let mut settings = AlertSettings::load(&context)?;
         let mut fsm = AlertStateMachine::new();
+        let mut prolonged_fsm = ProlongedStateMachine::new();
         let mut telemetry = AlertTelemetry::default();
         let mut next_check = Instant::now();
         let mut last_publish = Instant::now();
 
         let initial_now = version_check::now_epoch();
-        publish(&context, &settings, &fsm, &telemetry, initial_now);
+        publish(&context, &settings, &fsm, &prolonged_fsm, &telemetry, initial_now);
         context.logger.debug(DebugSection::Alerting, || {
             format!(
-                "alerting started: check={}s threshold={}W hysteresis={}s pushover={} alarm_device={}",
+                "alerting started: check={}s threshold={}W hysteresis={}s prolonged_threshold={}W prolonged_minutes={} prolonged_hysteresis={}s pushover={} alarm_device={}",
                 settings.check.as_secs(),
                 settings.threshold_watts,
                 settings.hysteresis_seconds,
+                settings.prolonged_threshold_watts,
+                settings.prolonged_minutes,
+                settings.prolonged_hysteresis_seconds,
                 settings.pushover_configured(),
                 if settings.alarm_device_raw.is_empty() {
                     "none"
@@ -825,17 +1428,20 @@ impl Service for Alerting {
             if effective != settings {
                 context.logger.debug(DebugSection::Alerting, || {
                     format!(
-                        "alerting configuration updated: check={}s threshold={}W hysteresis={}s",
+                        "alerting configuration updated: check={}s threshold={}W hysteresis={}s prolonged_threshold={}W prolonged_minutes={} prolonged_hysteresis={}s",
                         effective.check.as_secs(),
                         effective.threshold_watts,
-                        effective.hysteresis_seconds
+                        effective.hysteresis_seconds,
+                        effective.prolonged_threshold_watts,
+                        effective.prolonged_minutes,
+                        effective.prolonged_hysteresis_seconds
                     )
                 });
                 settings = effective;
                 Self::sync_physical_alarm(
                     &context.bus,
                     &settings,
-                    fsm.phase().is_alarm_active(),
+                    fsm.phase().is_alarm_active() || prolonged_fsm.phase().is_alarm_active(),
                     &mut telemetry,
                     &context.logger,
                 );
@@ -844,6 +1450,7 @@ impl Service for Alerting {
                     &context,
                     &settings,
                     &fsm,
+                    &prolonged_fsm,
                     &telemetry,
                     version_check::now_epoch(),
                 );
@@ -857,37 +1464,54 @@ impl Service for Alerting {
                 telemetry.last_power_watts = power;
                 telemetry.last_check_epoch = Some(now_epoch);
                 let previous_phase = fsm.phase();
+                let previous_prolonged_phase = prolonged_fsm.phase();
                 let transition = fsm.evaluate(
                     power,
                     f64::from(settings.threshold_watts),
                     u64::from(settings.hysteresis_seconds),
                     now_epoch,
                 );
+                let prolonged_seconds = u64::from(settings.prolonged_minutes) * 60;
+                let prolonged_transition = prolonged_fsm.evaluate(
+                    power,
+                    f64::from(settings.prolonged_threshold_watts),
+                    prolonged_seconds,
+                    u64::from(settings.prolonged_hysteresis_seconds),
+                    now_epoch,
+                );
                 context.board.record_request(SlotId::Alerting);
                 context.logger.debug(DebugSection::Alerting, || {
                     format!(
-                        "eval: power={power:?}W threshold={}W phase={}->{} elapsed={}s remaining={}s",
+                        "eval: power={power:?}W threshold={}W phase={}->{} elapsed={}s remaining={}s prolonged_threshold={}W prolonged_phase={}->{} prolonged_elapsed={}s prolonged_remaining={}s",
                         settings.threshold_watts,
                         previous_phase.label(),
                         fsm.phase().label(),
                         fsm.hysteresis_elapsed(now_epoch),
-                        fsm.hysteresis_remaining(u64::from(settings.hysteresis_seconds), now_epoch)
+                        fsm.hysteresis_remaining(u64::from(settings.hysteresis_seconds), now_epoch),
+                        settings.prolonged_threshold_watts,
+                        previous_prolonged_phase.label(),
+                        prolonged_fsm.phase().label(),
+                        prolonged_fsm.counting_elapsed(now_epoch),
+                        prolonged_fsm.counting_remaining(prolonged_seconds, now_epoch)
                     )
                 });
+
+                let desired_relay_active =
+                    fsm.phase().is_alarm_active() || prolonged_fsm.phase().is_alarm_active();
+                Self::sync_physical_alarm(
+                    &context.bus,
+                    &settings,
+                    desired_relay_active,
+                    &mut telemetry,
+                    &context.logger,
+                );
 
                 match transition {
                     AlertTransition::Armed { power_watts, .. } => {
                         context.logger.notice(&format!(
-                            "power alarm ARMED: combined active power {power_watts:.1} W >= {} W",
+                            "rapid-trip power alarm ARMED: combined active power {power_watts:.1} W >= {} W",
                             settings.threshold_watts
                         ));
-                        Self::sync_physical_alarm(
-                            &context.bus,
-                            &settings,
-                            true,
-                            &mut telemetry,
-                            &context.logger,
-                        );
                         self.dispatch_pushover(&settings, transition, &mut telemetry, &context.logger);
                         let _ = context.board.web_push.send_alert(
                             transition,
@@ -901,16 +1525,9 @@ impl Service for Alerting {
                         ..
                     } => {
                         context.logger.notice(&format!(
-                            "power alarm DISARMED: combined active power {power_watts:.1} W < {} W (after {duration_seconds} s)",
+                            "rapid-trip power alarm DISARMED: combined active power {power_watts:.1} W < {} W (after {duration_seconds} s)",
                             settings.threshold_watts
                         ));
-                        Self::sync_physical_alarm(
-                            &context.bus,
-                            &settings,
-                            false,
-                            &mut telemetry,
-                            &context.logger,
-                        );
                         self.dispatch_pushover(&settings, transition, &mut telemetry, &context.logger);
                         let _ = context.board.web_push.send_alert(
                             transition,
@@ -918,23 +1535,108 @@ impl Service for Alerting {
                             &context.logger,
                         );
                     }
-                    AlertTransition::None => {
-                        Self::sync_physical_alarm(
-                            &context.bus,
+                    AlertTransition::None => {}
+                }
+
+                match prolonged_transition {
+                    ProlongedTransition::Started { power_watts, .. } => {
+                        context.logger.notice(&format!(
+                            "prolonged-tolerance STARTED (no physical alarm): combined active power {power_watts:.1} W >= {} W ({} min countdown)",
+                            settings.prolonged_threshold_watts,
+                            settings.prolonged_minutes
+                        ));
+                        self.dispatch_prolonged_pushover(
                             &settings,
-                            fsm.phase().is_alarm_active(),
+                            prolonged_transition,
                             &mut telemetry,
                             &context.logger,
                         );
+                        let _ = context.board.web_push.send_prolonged_alert(
+                            prolonged_transition,
+                            settings.prolonged_threshold_watts,
+                            settings.prolonged_minutes,
+                            &context.logger,
+                        );
                     }
+                    ProlongedTransition::Expired {
+                        power_watts,
+                        elapsed_seconds,
+                        ..
+                    } => {
+                        context.logger.notice(&format!(
+                            "prolonged-tolerance EXPIRED (alarm ARMED): combined active power {power_watts:.1} W >= {} W after {} min",
+                            settings.prolonged_threshold_watts,
+                            elapsed_seconds / 60
+                        ));
+                        self.dispatch_prolonged_pushover(
+                            &settings,
+                            prolonged_transition,
+                            &mut telemetry,
+                            &context.logger,
+                        );
+                        let _ = context.board.web_push.send_prolonged_alert(
+                            prolonged_transition,
+                            settings.prolonged_threshold_watts,
+                            settings.prolonged_minutes,
+                            &context.logger,
+                        );
+                    }
+                    ProlongedTransition::RecoveredFromCounting {
+                        power_watts,
+                        duration_seconds,
+                        ..
+                    } => {
+                        context.logger.notice(&format!(
+                            "prolonged-tolerance RECOVERED: combined active power {power_watts:.1} W < {} W (after {duration_seconds} s)",
+                            settings.prolonged_threshold_watts
+                        ));
+                        self.dispatch_prolonged_pushover(
+                            &settings,
+                            prolonged_transition,
+                            &mut telemetry,
+                            &context.logger,
+                        );
+                        let _ = context.board.web_push.send_prolonged_alert(
+                            prolonged_transition,
+                            settings.prolonged_threshold_watts,
+                            settings.prolonged_minutes,
+                            &context.logger,
+                        );
+                    }
+                    ProlongedTransition::Disarmed {
+                        power_watts,
+                        armed_duration_seconds,
+                        total_duration_seconds,
+                        ..
+                    } => {
+                        context.logger.notice(&format!(
+                            "prolonged-tolerance alarm DISARMED: combined active power {power_watts:.1} W < {} W (armed {armed_duration_seconds} s, total {total_duration_seconds} s)",
+                            settings.prolonged_threshold_watts
+                        ));
+                        self.dispatch_prolonged_pushover(
+                            &settings,
+                            prolonged_transition,
+                            &mut telemetry,
+                            &context.logger,
+                        );
+                        let _ = context.board.web_push.send_prolonged_alert(
+                            prolonged_transition,
+                            settings.prolonged_threshold_watts,
+                            settings.prolonged_minutes,
+                            &context.logger,
+                        );
+                    }
+                    ProlongedTransition::None => {}
                 }
-                publish(&context, &settings, &fsm, &telemetry, now_epoch);
+
+                publish(&context, &settings, &fsm, &prolonged_fsm, &telemetry, now_epoch);
                 last_publish = Instant::now();
             } else if last_publish.elapsed() >= DISPLAY_REFRESH {
                 publish(
                     &context,
                     &settings,
                     &fsm,
+                    &prolonged_fsm,
                     &telemetry,
                     version_check::now_epoch(),
                 );
@@ -955,6 +1657,7 @@ impl Service for Alerting {
                 &context,
                 &settings,
                 &fsm,
+                &prolonged_fsm,
                 &telemetry,
                 version_check::now_epoch(),
             );

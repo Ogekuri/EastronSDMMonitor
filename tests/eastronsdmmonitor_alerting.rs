@@ -40,7 +40,8 @@ use serde_json::{json, Value};
 
 use eastronsdmmonitor::config;
 use eastronsdmmonitor::service::alerting::{
-    format_notification, AlertPhase, AlertStateMachine, AlertTransition, Alerting,
+    format_notification, format_prolonged_notification, AlertPhase, AlertStateMachine,
+    AlertTransition, Alerting, ProlongedPhase, ProlongedStateMachine, ProlongedTransition,
 };
 use eastronsdmmonitor::service::bus::ModbusBus;
 use eastronsdmmonitor::service::capture::Capture;
@@ -52,7 +53,8 @@ use eastronsdmmonitor::service::pushover::{
 };
 use eastronsdmmonitor::service::rest_api::RestHandler;
 use eastronsdmmonitor::service::web_push::{
-    WebPushHttpRequest, WebPushManager, WebPushPayload, WebPushSendOutcome, WebPushSender,
+    format_alert_payload, format_prolonged_payload, WebPushHttpRequest, WebPushManager,
+    WebPushPayload, WebPushSendOutcome, WebPushSender,
 };
 use eastronsdmmonitor::service::supervisor::{
     EffectiveConfig, ServiceBoard, ServiceState, SlotId, Supervisor,
@@ -251,7 +253,8 @@ fn test_pushover_form_fields_and_emergency_priority() {
         1,
     )
     .expect("armed notification");
-    assert!(armed_msg.title.contains("Alarm Armed"));
+    assert!(armed_msg.title.contains("Rapid-Trip Alarm Armed"));
+    assert!(armed_msg.message.contains("Rapid-trip curve"));
     assert!(armed_msg.message.contains("4321.5 W"));
     assert!(armed_msg.message.contains("4200 W"));
     let normal_fields = build_form_fields(&armed_msg);
@@ -270,7 +273,8 @@ fn test_pushover_form_fields_and_emergency_priority() {
         2,
     )
     .expect("disarmed notification");
-    assert!(emergency_msg.title.contains("Alarm Disarmed"));
+    assert!(emergency_msg.title.contains("Rapid-Trip Alarm Disarmed"));
+    assert!(emergency_msg.message.contains("Rapid-trip curve"));
     assert!(emergency_msg.message.contains("after 120 s"));
     let emergency_fields = build_form_fields(&emergency_msg);
     assert_eq!(emergency_fields.len(), 7);
@@ -291,8 +295,11 @@ fn test_config_parsers_for_device_data_dir_token_debug_and_redaction() {
         defaults["alerting"],
         json!({
             "check-seconds": "15",
-            "threshold-watts": "4200",
+            "threshold-watts": "3600",
             "hysteresis-seconds": "60",
+            "prolonged-threshold-watts": "2970",
+            "prolonged-minutes": "144",
+            "prolonged-hysteresis-seconds": "60",
             "pushover-token": "",
             "pushover-user": "",
             "pushover-priority": "1",
@@ -368,7 +375,7 @@ fn test_config_parsers_for_device_data_dir_token_debug_and_redaction() {
     let redacted = config::redact_sensitive_config(&cfg);
     assert_eq!(redacted["alerting"]["pushover-token"], "***");
     assert_eq!(redacted["alerting"]["pushover-user"], "***");
-    assert_eq!(redacted["alerting"]["threshold-watts"], "4200");
+    assert_eq!(redacted["alerting"]["threshold-watts"], "3600");
     let empty_redacted = config::redact_sensitive_config(&defaults);
     assert_eq!(empty_redacted["alerting"]["pushover-token"], "");
     assert_eq!(empty_redacted["alerting"]["pushover-user"], "");
@@ -1416,4 +1423,214 @@ fn test_rest_push_test_broadcasts_to_all_subscribers_and_pushover() {
     assert!(doc["pushover"]["error"].is_null());
     assert_eq!(pushover.messages().len(), 2);
     assert_eq!(wp_manager.subscription_count(), 2);
+}
+
+/// @brief TST-081 (REQ-100, REQ-104, REQ-107, REQ-108, REQ-118, REQ-141, REQ-156 to REQ-160):
+///        verifies prolonged-tolerance FSM transitions, curve-specific Pushover/Web Push messages,
+///        non-alarming counting phase, expiry alarm activation, recovery, and ServiceBoard deferral.
+/// @details expected_output = deterministic FSM transitions, messages referencing rapid-trip vs
+///          prolonged-tolerance curves, and `is_update_deferred()` true during counting and armed;
+///          expected_exception = none.
+/// @satisfies TST-081 REQ-100 REQ-104 REQ-107 REQ-108 REQ-118 REQ-141 REQ-156 REQ-157 REQ-158 REQ-159 REQ-160
+#[test]
+fn test_prolonged_tolerance_fsm_messages_and_update_deferral() {
+    let mut fsm = ProlongedStateMachine::new();
+    let threshold = 2970.0;
+    let prolonged_seconds = 144 * 60;
+    let hysteresis = 60;
+
+    assert_eq!(fsm.phase(), ProlongedPhase::Normal);
+    assert!(!fsm.phase().is_alarm_active());
+
+    // Below threshold stays normal.
+    assert_eq!(
+        fsm.evaluate(Some(2969.9), threshold, prolonged_seconds, hysteresis, 1000),
+        ProlongedTransition::None
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::Normal);
+
+    // Above threshold starts arming hysteresis; transient drop cancels back to normal.
+    assert_eq!(
+        fsm.evaluate(Some(3000.0), threshold, prolonged_seconds, hysteresis, 1015),
+        ProlongedTransition::None
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::Arming);
+    assert_eq!(
+        fsm.evaluate(Some(2500.0), threshold, prolonged_seconds, hysteresis, 1045),
+        ProlongedTransition::None
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::Normal);
+
+    // Sustained overload for hysteresis enters Counting (no physical alarm!).
+    assert_eq!(
+        fsm.evaluate(Some(3050.0), threshold, prolonged_seconds, hysteresis, 2000),
+        ProlongedTransition::None
+    );
+    assert_eq!(
+        fsm.evaluate(Some(3050.0), threshold, prolonged_seconds, hysteresis, 2060),
+        ProlongedTransition::Started {
+            power_watts: 3050.0,
+            at_epoch: 2060,
+        }
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::Counting);
+    assert!(!fsm.phase().is_alarm_active());
+    assert_eq!(fsm.counting_remaining(prolonged_seconds, 2060), 8640);
+
+    // Brief dip below threshold during counting starts disarming hysteresis without losing timer.
+    assert_eq!(
+        fsm.evaluate(Some(2800.0), threshold, prolonged_seconds, hysteresis, 2500),
+        ProlongedTransition::None
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::DisarmingCounting);
+    assert_eq!(
+        fsm.evaluate(Some(3100.0), threshold, prolonged_seconds, hysteresis, 2530),
+        ProlongedTransition::None
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::Counting);
+
+    // Missing power cancels pending disarming hysteresis while keeping counting active.
+    assert_eq!(
+        fsm.evaluate(Some(2800.0), threshold, prolonged_seconds, hysteresis, 2600),
+        ProlongedTransition::None
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::DisarmingCounting);
+    assert_eq!(
+        fsm.evaluate(None, threshold, prolonged_seconds, hysteresis, 2620),
+        ProlongedTransition::None
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::Counting);
+
+    // Full recovery during counting returns to Normal with RecoveredFromCounting notification.
+    assert_eq!(
+        fsm.evaluate(Some(2000.0), threshold, prolonged_seconds, hysteresis, 3000),
+        ProlongedTransition::None
+    );
+    assert_eq!(
+        fsm.evaluate(Some(2000.0), threshold, prolonged_seconds, hysteresis, 3060),
+        ProlongedTransition::RecoveredFromCounting {
+            power_watts: 2000.0,
+            at_epoch: 3060,
+            duration_seconds: 1000,
+        }
+    );
+    assert_eq!(fsm.phase(), ProlongedPhase::Normal);
+
+    // Re-enter Counting and expire after 144 minutes (8640 s) -> Armed (physical alarm ON).
+    let mut fsm2 = ProlongedStateMachine::new();
+    assert_eq!(
+        fsm2.evaluate(Some(3200.0), threshold, prolonged_seconds, 0, 5000),
+        ProlongedTransition::Started {
+            power_watts: 3200.0,
+            at_epoch: 5000,
+        }
+    );
+    assert_eq!(
+        fsm2.evaluate(Some(3200.0), threshold, prolonged_seconds, 0, 5000 + 8639),
+        ProlongedTransition::None
+    );
+    assert_eq!(fsm2.phase(), ProlongedPhase::Counting);
+    assert_eq!(
+        fsm2.evaluate(Some(3200.0), threshold, prolonged_seconds, 0, 5000 + 8640),
+        ProlongedTransition::Expired {
+            power_watts: 3200.0,
+            at_epoch: 5000 + 8640,
+            elapsed_seconds: 8640,
+        }
+    );
+    assert_eq!(fsm2.phase(), ProlongedPhase::Armed);
+    assert!(fsm2.phase().is_alarm_active());
+
+    // Recover after expiry -> Disarmed.
+    assert_eq!(
+        fsm2.evaluate(Some(1500.0), threshold, prolonged_seconds, 0, 5000 + 8700),
+        ProlongedTransition::Disarmed {
+            power_watts: 1500.0,
+            at_epoch: 5000 + 8700,
+            armed_duration_seconds: 60,
+            total_duration_seconds: 8700,
+        }
+    );
+    assert_eq!(fsm2.phase(), ProlongedPhase::Normal);
+    assert!(!fsm2.phase().is_alarm_active());
+
+    // Curve-specific message formatting (Pushover + Web Push).
+    let rapid_wp = format_alert_payload(
+        AlertTransition::Armed {
+            power_watts: 3700.0,
+            at_epoch: 5000,
+        },
+        3600,
+    )
+    .unwrap();
+    assert!(rapid_wp.title.contains("Rapid-Trip"));
+    assert!(rapid_wp.body.contains("Rapid-trip curve"));
+
+    let started_po = format_prolonged_notification(
+        ProlongedTransition::Started {
+            power_watts: 3100.0,
+            at_epoch: 5000,
+        },
+        2970,
+        144,
+        "tok",
+        "usr",
+        1,
+    )
+    .unwrap();
+    assert!(started_po.title.contains("Prolonged Tolerance Started"));
+    assert!(started_po.message.contains("no physical alarm"));
+    assert!(started_po.message.contains("144 min"));
+
+    let expired_po = format_prolonged_notification(
+        ProlongedTransition::Expired {
+            power_watts: 3100.0,
+            at_epoch: 5000 + 8640,
+            elapsed_seconds: 8640,
+        },
+        2970,
+        144,
+        "tok",
+        "usr",
+        1,
+    )
+    .unwrap();
+    assert!(expired_po.title.contains("Prolonged Tolerance Alarm Armed"));
+    assert!(expired_po.message.contains("Physical alarm activated"));
+
+    let started_wp = format_prolonged_payload(
+        ProlongedTransition::Started {
+            power_watts: 3100.0,
+            at_epoch: 5000,
+        },
+        2970,
+        144,
+    )
+    .unwrap();
+    assert_eq!(started_wp.tag, "eastronsdm-prolonged");
+    assert!(started_wp.body.contains("no physical alarm"));
+    assert!(started_wp.badge_count.is_none());
+
+    let expired_wp = format_prolonged_payload(
+        ProlongedTransition::Expired {
+            power_watts: 3100.0,
+            at_epoch: 5000 + 8640,
+            elapsed_seconds: 8640,
+        },
+        2970,
+        144,
+    )
+    .unwrap();
+    assert_eq!(expired_wp.badge_count, Some(1));
+    assert!(expired_wp.body.contains("Physical alarm activated"));
+
+    // ServiceBoard auto-update deferral covers prolonged counting too (REQ-141).
+    let board = ServiceBoard::new(100);
+    assert!(!board.is_update_deferred());
+    board.set_prolonged_phase(ProlongedPhase::Counting);
+    assert!(board.is_update_deferred());
+    board.set_prolonged_phase(ProlongedPhase::Normal);
+    assert!(!board.is_update_deferred());
+    board.set_alert_phase(AlertPhase::Arming);
+    assert!(board.is_update_deferred());
 }

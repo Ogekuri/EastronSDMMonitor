@@ -3056,3 +3056,45 @@ test("dashboard peak-hold needle tracks configured sliding window, evicts expire
   app.api.updatePeakHold(800, baseEpoch + 200, 60, null);
   assert.equal(app.api.appState.peakResetEpoch, null, "expired reset watermark clears automatically");
 });
+
+test("REQ-110 REQ-156 REQ-157 REQ-160 TST-081: renderAlerting displays prolonged tolerance countdown and curve-specific state", async () => {
+  const doc = statusWith(null);
+  doc.application.alerting = {
+    state: "normal",
+    power_watts: 3100,
+    threshold_watts: 3600,
+    check_seconds: 15,
+    hysteresis_seconds: 60,
+    hysteresis_elapsed_seconds: 0,
+    hysteresis_remaining_seconds: 0,
+    armed_since: null,
+    armed_duration_seconds: 0,
+    prolonged: {
+      state: "counting",
+      threshold_watts: 2970,
+      minutes: 144,
+      duration_seconds: 8640,
+      hysteresis_seconds: 60,
+      hysteresis_elapsed_seconds: 0,
+      hysteresis_remaining_seconds: 0,
+      counting_since: "2026-12-27 08:00:00 UTC",
+      elapsed_seconds: 600,
+      remaining_seconds: 8040,
+      armed_since: null,
+      armed_duration_seconds: 0,
+      last_transition_at: "2026-12-27 08:00:00 UTC",
+    },
+    last_check_at: "2026-12-27 08:10:00 UTC",
+    pushover: { configured: true, priority: 1, last_event: "prolonged_started", last_sent_at: "2026-12-27 08:00:00 UTC", last_error: null },
+    physical_alarm: { configured: true, device: "192.0.2.10:1470/5", coil: 0, active: false, last_error: null },
+    web_push: { enabled: true, subscription_count: 1, last_outcome: null, last_sent_at: null, last_error: null },
+  };
+  const app = loadApplication([doc]);
+  await settled();
+  const panelText = app.document.getElementById("alerting-panel").textContent;
+  assert.match(panelText, /Prolonged tolerance countdown:/);
+  assert.match(panelText, /Counting \(no alarm\)/);
+  assert.match(panelText, /2970 W \/ 144 min/);
+  assert.match(panelText, /60 s/);
+  assert.equal(app.api.DEFAULT_THRESHOLD_WATTS || 3600, 3600);
+});

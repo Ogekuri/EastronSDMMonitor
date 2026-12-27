@@ -12,7 +12,7 @@
 //!          extracts binaries in pure safe Rust using `flate2` and `tar`
 //!          (DES-136) into the target directory with `0755` permissions and
 //!          `fsync`, smoke-tests the staged binary with `--help` and `--print`
-//!          (REQ-139), defers replacement and restart while `AlertPhase` is not
+//!          (REQ-139), defers replacement and restart while rapid-trip or prolonged-tolerance alerting is not
 //!          `Normal` (DES-137, REQ-141), atomically replaces `current_exe()`
 //!          and any writable sibling `sdm`, writes the persistent marker
 //!          `$HOME/.cache/eastronsdmmonitor/pending_update.json` (REQ-142), and
@@ -41,7 +41,6 @@ use ring::digest::{digest, SHA256};
 use serde_json::{json, Value};
 use tar::Archive;
 
-use super::alerting::AlertPhase;
 use super::pushover::{HttpPushoverSender, PushoverMessage, PushoverSender};
 use super::supervisor::{
     request_hard_restart, ProcessPhase, Service, ServiceBoard, ServiceContext, ServiceError, SlotId,
@@ -1300,14 +1299,15 @@ impl AutoUpdate {
             return false;
         }
 
-        // Defer update application while alerting is not in Normal phase (REQ-141, DES-137).
-        if context.board.alert_phase() != AlertPhase::Normal {
+        // Defer update application while rapid-trip or prolonged-tolerance tracking is not Normal (REQ-141, DES-137).
+        if context.board.is_update_deferred() {
             telemetry.state = "deferred";
             telemetry.deferred_version = Some(latest_version.clone());
             telemetry.last_error = None;
             context.logger.info(&format!(
-                "auto-update to v{latest_version} deferred while alerting phase is {}",
-                context.board.alert_phase().label()
+                "auto-update to v{latest_version} deferred while alerting phase is {} (prolonged: {})",
+                context.board.alert_phase().label(),
+                context.board.prolonged_phase().label()
             ));
             return false;
         }
@@ -1461,15 +1461,16 @@ impl AutoUpdate {
             return false;
         }
 
-        // Re-check alerting phase right before the irreversible rename + restart (REQ-141).
-        if context.board.alert_phase() != AlertPhase::Normal {
+        // Re-check alerting and prolonged-tolerance phases right before the irreversible rename + restart (REQ-141).
+        if context.board.is_update_deferred() {
             staged.cleanup();
             telemetry.state = "deferred";
             telemetry.deferred_version = Some(latest_version.clone());
             telemetry.last_error = None;
             context.logger.info(&format!(
-                "auto-update to v{latest_version} deferred before install while alerting phase is {}",
-                context.board.alert_phase().label()
+                "auto-update to v{latest_version} deferred before install while alerting phase is {} (prolonged: {})",
+                context.board.alert_phase().label(),
+                context.board.prolonged_phase().label()
             ));
             return false;
         }
@@ -1657,7 +1658,7 @@ impl Service for AutoUpdate {
 
             if settings.enabled && !telemetry.suspended_permission {
                 let deferred_ready = telemetry.deferred_version.is_some()
-                    && context.board.alert_phase() == AlertPhase::Normal;
+                    && !context.board.is_update_deferred();
                 if deferred_ready || Instant::now() >= next_check {
                     let restarting = self.perform_update_cycle(
                         &context,

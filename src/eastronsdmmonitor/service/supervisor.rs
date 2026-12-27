@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::eastronsdmmonitor::service::alerting::AlertPhase;
+use crate::eastronsdmmonitor::service::alerting::{AlertPhase, ProlongedPhase};
 use crate::eastronsdmmonitor::service::bus::ModbusBus;
 use crate::eastronsdmmonitor::service::history::History;
 use crate::eastronsdmmonitor::service::pushover::{HttpPushoverSender, PushoverSender};
@@ -215,8 +215,10 @@ pub struct ServiceBoard {
     pub pushover: Arc<dyn PushoverSender>,
     /// @brief Latest combined active power in Watts published by capture for alerting (REQ-099).
     total_active_power: Mutex<Option<f64>>,
-    /// @brief Current alerting FSM phase published by alerting for auto-update deferral (DES-137, REQ-141).
+    /// @brief Current rapid-trip alerting FSM phase published by alerting for auto-update deferral (DES-137, REQ-141).
     alert_phase: Mutex<AlertPhase>,
+    /// @brief Current prolonged-tolerance FSM phase published by alerting for auto-update deferral (REQ-141, REQ-157).
+    prolonged_phase: Mutex<ProlongedPhase>,
     /// @brief Flag requesting transparent `exec` re-invocation after clean shutdown outside systemd (REQ-142).
     exec_restart_requested: AtomicBool,
     /// @brief Current process phase.
@@ -257,6 +259,7 @@ impl ServiceBoard {
             pushover: Arc::new(HttpPushoverSender::new()),
             total_active_power: Mutex::new(None),
             alert_phase: Mutex::new(AlertPhase::Normal),
+            prolonged_phase: Mutex::new(ProlongedPhase::Normal),
             exec_restart_requested: AtomicBool::new(false),
             phase: Mutex::new(ProcessPhase::Starting),
             states: Mutex::new(Self::initial_states()),
@@ -297,6 +300,40 @@ impl ServiceBoard {
             .lock()
             .map(|phase| *phase)
             .unwrap_or(AlertPhase::Normal)
+    }
+
+    /// @brief Publish the live prolonged-tolerance phase for auto-update restart deferral (REQ-141, REQ-157).
+    /// @details No-op on a poisoned lock. Complexity: O(1).
+    /// @param phase Current `ProlongedPhase` of the prolonged-tolerance state machine.
+    /// @satisfies REQ-141 REQ-157
+    pub fn set_prolonged_phase(&self, phase: ProlongedPhase) {
+        if let Ok(mut current) = self.prolonged_phase.lock() {
+            *current = phase;
+        }
+    }
+
+    /// @brief Read the live prolonged-tolerance phase published by the alerting runner (REQ-141, REQ-157).
+    /// @details Defaults to `ProlongedPhase::Normal` before the first evaluation or on a poisoned lock.
+    ///          Complexity: O(1).
+    /// @return Current `ProlongedPhase`.
+    /// @satisfies REQ-141 REQ-157
+    #[must_use]
+    pub fn prolonged_phase(&self) -> ProlongedPhase {
+        self.prolonged_phase
+            .lock()
+            .map(|phase| *phase)
+            .unwrap_or(ProlongedPhase::Normal)
+    }
+
+    /// @brief Report whether auto-update replacement and restart must be deferred (REQ-141).
+    /// @details Returns `true` whenever rapid-trip alerting is not `Normal` or prolonged-tolerance
+    ///          tracking is not `Normal` (including counting and armed phases). Complexity: O(1).
+    /// @return `true` while auto-update must wait.
+    /// @satisfies DES-137 REQ-141
+    #[must_use]
+    pub fn is_update_deferred(&self) -> bool {
+        self.alert_phase() != AlertPhase::Normal
+            || self.prolonged_phase() != ProlongedPhase::Normal
     }
 
     /// @brief Request transparent `exec` re-invocation after clean shutdown outside systemd (REQ-142).

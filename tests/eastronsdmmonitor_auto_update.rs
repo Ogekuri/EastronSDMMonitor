@@ -30,7 +30,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tar::{Builder, Header};
 
 use eastronsdmmonitor::config;
-use eastronsdmmonitor::service::alerting::AlertPhase;
+use eastronsdmmonitor::service::alerting::{AlertPhase, ProlongedPhase};
 use eastronsdmmonitor::service::auto_update::{
     compute_backoff_seconds, extract_bundle_binaries, parse_sha256sums, pending_update_path,
     release_asset_urls, release_bundle_name, sha256_hex, take_pending_update_marker,
@@ -408,8 +408,15 @@ fn test_auto_update_runner_defers_while_armed_then_installs_and_restarts() {
     assert_eq!(fs::read(&exe_path).unwrap(), b"old-main-binary");
     assert!(restarts.lock().unwrap().is_empty());
 
-    // Transition alerting back to Normal -> deferred update must proceed immediately.
+    // Transition alerting back to Normal, then verify prolonged Counting ALSO defers (REQ-141).
     board.set_alert_phase(AlertPhase::Normal);
+    board.set_prolonged_phase(ProlongedPhase::Counting);
+    assert!(board.is_update_deferred());
+    assert_eq!(fs::read(&exe_path).unwrap(), b"old-main-binary");
+    assert!(restarts.lock().unwrap().is_empty());
+
+    // Transition prolonged tracking back to Normal -> deferred update must proceed immediately.
+    board.set_prolonged_phase(ProlongedPhase::Normal);
     assert!(
         wait_until(Duration::from_secs(5), || !restarts.lock().unwrap().is_empty()),
         "auto-update should install and request restart once alerting returns to Normal"

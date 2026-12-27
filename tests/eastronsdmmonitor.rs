@@ -468,10 +468,13 @@ const GOLDEN_PRINT: &str = r#"Application_Configuration - Current configuration
 │   ├── retention-months = "12" (default)
 │   ├── data-dir = "~/.cache/eastronsdmmonitor" (default)
 │   └── peak-hold-seconds = "600" (default)
-├── alerting - [Path: alerting] Power threshold alerting, Pushover notifications, and RS-485 physical alarm.
+├── alerting - [Path: alerting] Rapid-trip and prolonged-tolerance alerting, Pushover notifications, and RS-485 physical alarm.
 │   ├── check-seconds = "15" (default)
-│   ├── threshold-watts = "4200" (default)
+│   ├── threshold-watts = "3600" (default)
 │   ├── hysteresis-seconds = "60" (default)
+│   ├── prolonged-threshold-watts = "2970" (default)
+│   ├── prolonged-minutes = "144" (default)
+│   ├── prolonged-hysteresis-seconds = "60" (default)
 │   ├── pushover-token = "" (default)
 │   ├── pushover-user = "" (default)
 │   ├── pushover-priority = "1" (default)
@@ -575,18 +578,27 @@ const GOLDEN_INFO: &str = r#"Application_Configuration - Configuration schema an
 │   └── peak-hold-seconds - [Positive integer: 1..65535] Sliding peak-hold lookback window in seconds.
 │       Default : "600" (restored via: --unset capture:peak-hold-seconds)
 │       Set cmd : --set capture:peak-hold-seconds 600
-├── alerting - [Path: alerting] Power threshold alerting, Pushover notifications, and RS-485 physical alarm.
-│   Full overwrite : --set alerting '{"check-seconds":"15","threshold-watts":"4200","hysteresis-seconds":"60","pushover-token":"","pushover-user":"","pushover-priority":"1","alarm-device":"","alarm-coil":"0"}'
+├── alerting - [Path: alerting] Rapid-trip and prolonged-tolerance alerting, Pushover notifications, and RS-485 physical alarm.
+│   Full overwrite : --set alerting '{"check-seconds":"15","threshold-watts":"3600","hysteresis-seconds":"60","prolonged-threshold-watts":"2970","prolonged-minutes":"144","prolonged-hysteresis-seconds":"60","pushover-token":"","pushover-user":"","pushover-priority":"1","alarm-device":"","alarm-coil":"0"}'
 │   Reset block : --unset alerting
 │   ├── check-seconds - [Positive integer: 1..65535] Power evaluation interval in seconds.
 │   │   Default : "15" (restored via: --unset alerting:check-seconds)
 │   │   Set cmd : --set alerting:check-seconds 15
-│   ├── threshold-watts - [Positive integer: 1..65535] Combined active power alarm threshold in Watts.
-│   │   Default : "4200" (restored via: --unset alerting:threshold-watts)
-│   │   Set cmd : --set alerting:threshold-watts 4200
-│   ├── hysteresis-seconds - [Non-negative integer: 0..65535] Continuous duration required to arm or disarm the alarm in seconds.
+│   ├── threshold-watts - [Positive integer: 1..65535] Combined active power rapid-trip alarm threshold in Watts (10% below 4000 W limit).
+│   │   Default : "3600" (restored via: --unset alerting:threshold-watts)
+│   │   Set cmd : --set alerting:threshold-watts 3600
+│   ├── hysteresis-seconds - [Non-negative integer: 0..65535] Continuous duration required to arm or disarm the rapid-trip alarm in seconds.
 │   │   Default : "60" (restored via: --unset alerting:hysteresis-seconds)
 │   │   Set cmd : --set alerting:hysteresis-seconds 60
+│   ├── prolonged-threshold-watts - [Positive integer: 1..65535] Combined active power prolonged-tolerance threshold in Watts (10% below 3300 W limit).
+│   │   Default : "2970" (restored via: --unset alerting:prolonged-threshold-watts)
+│   │   Set cmd : --set alerting:prolonged-threshold-watts 2970
+│   ├── prolonged-minutes - [Positive integer: 1..65535] Prolonged-tolerance countdown before alarm activation in minutes (20% below 180 min limit).
+│   │   Default : "144" (restored via: --unset alerting:prolonged-minutes)
+│   │   Set cmd : --set alerting:prolonged-minutes 144
+│   ├── prolonged-hysteresis-seconds - [Non-negative integer: 0..65535] Continuous duration required to start or cancel prolonged-tolerance tracking in seconds.
+│   │   Default : "60" (restored via: --unset alerting:prolonged-hysteresis-seconds)
+│   │   Set cmd : --set alerting:prolonged-hysteresis-seconds 60
 │   ├── pushover-token - [Optional token: non-whitespace string or empty] Pushover application API token (empty disables Pushover).
 │   │   Default : "" (restored via: --unset alerting:pushover-token)
 │   │   Set cmd : --set alerting:pushover-token example-token

@@ -432,17 +432,17 @@ Options:
 - **REQ-097**: MUST display sums across configured meters for active power (W), current (A), and each active energy direction (Wh), showing an unavailable total when any contributor is missing.
 - **REQ-098**: MUST allow configuring the history database directory path via `capture:data-dir` (absolute path or `~/...`), defaulting to `~/.cache/eastronsdmmonitor` and applying changes live on configuration reload.
 - **REQ-099**: MUST monitor the combined total active power across all configured meters in the `alerting` runner at a configurable interval (`alerting:check-seconds`, default `15` seconds).
-- **REQ-100**: MUST evaluate an overload condition when the combined total active power is greater than or equal to the configurable threshold (`alerting:threshold-watts`, default `4200` W).
+- **REQ-100**: MUST evaluate a rapid-trip overload when combined total active power meets or exceeds `alerting:threshold-watts` (`1..65535`, default `3600` W, 10% below the `4000` W rapid-trip limit).
 - **REQ-101**: MUST apply configurable symmetric hysteresis (`alerting:hysteresis-seconds`, default `60` seconds, allowing `0`) requiring continuous overload before arming and continuous recovery below threshold before disarming.
 - **REQ-102**: MUST track four alerting states (`normal`, `arming`, `armed`, `disarming`), cancelling any pending intermediate hysteresis transition when the power condition ceases to hold or becomes unavailable.
 - **REQ-103**: MUST configure Pushover notifications via `alerting:pushover-token` (default empty), `alerting:pushover-user` (default empty), and `alerting:pushover-priority` (`-2`, `-1`, `0`, `1`, `2`; default `1`).
-- **REQ-104**: MUST send Pushover HTTPS notifications on both alarm activation and recovery (reporting current power, plus armed duration on recovery) when both user and token are configured, and MUST skip sending when either is empty.
+- **REQ-104**: MUST send Pushover HTTPS notifications on rapid-trip activation/recovery and prolonged-tolerance start/expiry/recovery (reporting curve, power, threshold, and duration) when configured, skipping when user or token is empty.
 - **REQ-105**: MUST include Pushover emergency parameters (`retry` and `expire`) when priority equals `2` and bound every Pushover HTTPS request with a finite timeout without failing the alerting runner on delivery errors.
 - **REQ-106**: MUST configure the RS-485 physical alarm via `alerting:alarm-device` (optional `IP:port/unit`, default empty) and `alerting:alarm-coil` (`0..65535`, default `0`).
-- **REQ-107**: MUST activate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0xFF00`) throughout the active alarm phase (`armed` and `disarming`) over the shared endpoint TCP connection.
-- **REQ-108**: MUST deactivate the configured physical alarm relay via Modbus RTU Write Single Coil (`0x05`, value `0x0000`, with bounded retry) on alarm recovery, alarm-device removal, or graceful service shutdown while active.
-- **REQ-109**: MUST publish alerting settings, live state, hysteresis progress, active power, Pushover status, physical alarm status, and redacted Web Push telemetry under `application.alerting` in `/api/status`, redacting Pushover credentials.
-- **REQ-110**: MUST display alerting settings, live alerting state with `arming` and `disarming` hysteresis progress, Pushover status, physical alarm state, and Web Push controls with enabled status and live subscription count in the web status application.
+- **REQ-107**: MUST activate the physical alarm relay via Modbus RTU `0x05` (`0xFF00`) while rapid-trip (`armed`/`disarming`) or expired prolonged-tolerance (`armed`/`disarming`) alarm is active, never solely during prolonged counting.
+- **REQ-108**: MUST deactivate the physical alarm relay via Modbus RTU `0x05` (`0x0000`, bounded retry) once both rapid-trip and prolonged-tolerance alarms recover, on device removal, or on shutdown.
+- **REQ-109**: MUST publish rapid-trip and prolonged-tolerance settings, live states, hysteresis and countdown progress, Pushover status, physical alarm status, and redacted Web Push telemetry under `application.alerting`, redacting Pushover credentials.
+- **REQ-110**: MUST display rapid-trip and prolonged-tolerance settings, live states with hysteresis and countdown progress, Pushover status, physical alarm state, and Web Push controls in the web status application.
 - **REQ-111**: MUST provide configurable syslog debug logging via `logging:debug` (`no` or `yes`, default `no`) and `logging:debug-sections` (`all` or comma-separated `lifecycle,http,rest,capture,modbus,history,alerting,pushover,config,update`, default `all`).
 - **REQ-112**: MUST emit `LOG_DEBUG` diagnostic records only for enabled sections when `logging:debug` equals `yes`, apply changes live on `SIGHUP`, and emit no debug logs when disabled.
 - **REQ-113**: MUST preserve the `openlog(3)` identity string in memory for the full lifetime of `SyslogLogger` until `closelog(3)` executes on drop.
@@ -450,7 +450,7 @@ Options:
 - **REQ-115**: MUST serve `GET /api/history` with optional `from`, `to`, and `bucket` (`auto`, seconds `>= 10`, or `month`) returning labels, bucket unit, stacked energy (`Wh`), average/peak power (`W`), and bounds.
 - **REQ-116**: MUST auto-select clean durations or UTC calendar-month buckets clamped to at most 360 buckets, fit 6h/60s windows within 360 buckets, and fall back to power integration on zero energy deltas.
 - **REQ-117**: MUST expose `GET /api/push/vapid-public-key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, and `POST /api/push/test` endpoints with strict HTTPS subscription validation and test notification dispatch.
-- **REQ-118**: MUST dispatch Web Push notifications to all registered subscribers on alert arming and disarming transitions independently of Pushover configuration, pruning `404` and `410` expired subscriptions without failing the alerting runner.
+- **REQ-118**: MUST dispatch Web Push notifications to all subscribers on rapid-trip and prolonged-tolerance transitions independently of Pushover, pruning `404` and `410` expired subscriptions without failing the runner.
 - **REQ-119**: MUST never expose VAPID private keys, subscription endpoints, `p256dh` keys, or `auth` secrets in `/api/status` responses or debug logs.
 - **REQ-120**: MUST handle reverse-proxy `401` and `403` responses in the web application by displaying a clear re-authentication and mTLS client-certificate prompt without uncaught script errors.
 - **REQ-121**: MUST classify client runtime into `desktop`, `tablet`, or `mobile`, OS (including iPadOS), PWA mode, and orientation on `documentElement`, adapting layout and compact mobile portrait chart geometry.
@@ -473,7 +473,7 @@ Options:
 - **REQ-138**: MUST validate downloaded release bundles against `SHA256SUMS` using SHA-256 and extract executable binaries atomically in the target directory with `0755` permissions and `fsync`.
 - **REQ-139**: MUST smoke-test the staged binary with `--help` in an isolated home and `--print` against real config before atomically renaming the running executable and writable sibling `sdm`.
 - **REQ-140**: MUST apply exponential backoff on transient update errors and suppress repeated installation attempts for a version that failed verification or smoke-testing.
-- **REQ-141**: MUST defer applying an update and restarting while the alerting phase is not `normal`, resuming automatically once alerting returns to `normal`.
+- **REQ-141**: MUST defer applying an update and restarting while rapid-trip alerting or prolonged-tolerance tracking is not `normal` (including counting and armed phases), resuming once both return to `normal`.
 - **REQ-142**: MUST write `$HOME/.cache/eastronsdmmonitor/pending_update.json` atomically before restarting via hard restart under systemd (`INVOCATION_ID` present) or safe `exec` re-invocation after clean shutdown outside systemd.
 - **REQ-143**: MUST verify and remove `pending_update.json` once `Running`, dispatch Pushover (`auto_update:pushover-priority`, if configured) and Web Push notifications (pruning `404`/`410`, preserving REQ-119 redaction), and log errors as non-fatal warnings.
 - **REQ-144**: MUST sum Energy (`Wh`) bars into fixed intervals by window span: 1 minute (`<= 6h`), 1 hour (`> 6h..7d`), 1 day (`> 7d..90d`), and 1 UTC calendar month (`> 90d`).
@@ -488,6 +488,11 @@ Options:
 - **REQ-153**: MUST dispatch a Pushover test notification through the configured `alerting` credentials on every `POST /api/push/test`, skipping it when either credential is empty.
 - **REQ-154**: MUST report the Web Push dispatch counts and the Pushover outcome (`configured`, `sent`, `error`) in the `POST /api/push/test` JSON response.
 - **REQ-155**: MUST define hot-reloadable parameter `capture:peak-hold-seconds` (positive integer `1..65535`, default `600`) configuring the sliding peak-hold window, exposed in `/api/status` alongside the computed backend `application.peak_power` peak.
+- **REQ-156**: MUST define hot-reloadable prolonged-tolerance parameters `alerting:prolonged-threshold-watts` (`1..65535`, default `2970` W), `alerting:prolonged-minutes` (`1..65535`, default `144`), and `alerting:prolonged-hysteresis-seconds` (`0..65535`, default `60`).
+- **REQ-157**: MUST track prolonged-tolerance phases (`normal`, `arming`, `counting`, `disarming_counting`, `armed`, `disarming`) independently of rapid-trip using `prolonged-threshold-watts`, `prolonged-minutes`, and `prolonged-hysteresis-seconds`, cancelling pending hysteresis on unavailable power.
+- **REQ-158**: MUST send prolonged-tolerance start notifications via Pushover and Web Push on entering `counting` without activating Modbus, and recovery notifications when returning to `normal` from `counting` or `armed`.
+- **REQ-159**: MUST transition from `counting` to `armed` after `prolonged-minutes` elapses continuously, sending prolonged-expiry Pushover and Web Push notifications and energizing the physical Modbus alarm until recovery.
+- **REQ-160**: MUST reference the rapid-trip curve explicitly in rapid-trip notifications and the prolonged-tolerance curve explicitly in prolonged-tolerance notifications across Pushover, Web Push, and foreground browser alerts.
 
 ## 4. Test Requirements
 - **TST-001**: MUST verify REQ-001 and REQ-039 by running the CLI with no arguments and with `--help`; pass iff stdout equals the 3.2 template with `(x.y.z)` replaced by the current version.
@@ -567,3 +572,4 @@ Options:
 - **TST-078**: MUST verify REQ-121, REQ-123, REQ-125, REQ-128, REQ-133, and REQ-145 under Node: compact mobile chart without dead space or label clipping, dashboard sensor tiles, dark/light color parity, totals DOM order, and SW cache bump.
 - **TST-079**: MUST verify REQ-146 to REQ-151 under Node with a stub DOM: default `Auto`, forced `Light`/`Dark` overriding detection changes, fallback flag visibility, `localStorage` persistence and restore, and pre-paint application.
 - **TST-080**: MUST verify REQ-152 to REQ-154 with mocked Web Push and Pushover transports: `POST /api/push/test` reaches every subscriber, delivers or skips one Pushover test notification, and reports both outcomes.
+- **TST-081**: MUST verify REQ-100, REQ-104, REQ-107 to REQ-110, REQ-118, REQ-141, and REQ-156 to REQ-160: curve defaults, prolonged FSM, channel matrices, OR relay control, auto-update deferral, and curve-specific messages.

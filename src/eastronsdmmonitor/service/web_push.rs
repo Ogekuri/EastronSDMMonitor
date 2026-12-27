@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 use crate::eastronsdmmonitor::config;
 use crate::eastronsdmmonitor::core::VERSION;
 use crate::eastronsdmmonitor::management::PROGRAM_NAME;
-use crate::eastronsdmmonitor::service::alerting::AlertTransition;
+use crate::eastronsdmmonitor::service::alerting::{AlertTransition, ProlongedTransition};
 use crate::eastronsdmmonitor::service::syslog::{DebugSection, SyslogLogger};
 use crate::eastronsdmmonitor::version_check;
 
@@ -567,6 +567,54 @@ impl WebPushManager {
         Some(report)
     }
 
+    /// @brief Dispatch a Web Push notification for a confirmed prolonged-tolerance transition (REQ-118, REQ-158, REQ-159).
+    /// @details Fires independently of Pushover configuration; no-op for `ProlongedTransition::None`.
+    ///          Uses `high` urgency only on expiry alarm activation and `normal` urgency on start/recovery.
+    ///          Complexity: O(subscriptions).
+    /// @param transition Confirmed prolonged-tolerance transition.
+    /// @param threshold_watts Configured prolonged-tolerance threshold in Watts.
+    /// @param prolonged_minutes Configured prolonged-tolerance countdown in minutes.
+    /// @param logger Logger receiving notices/warnings (never logging endpoints or keys, REQ-119).
+    /// @return Dispatch report, or `None` when `transition` is `ProlongedTransition::None`.
+    /// @satisfies REQ-118 REQ-119 REQ-158 REQ-159
+    pub fn send_prolonged_alert(
+        &self,
+        transition: ProlongedTransition,
+        threshold_watts: u16,
+        prolonged_minutes: u16,
+        logger: &SyslogLogger,
+    ) -> Option<WebPushDispatchReport> {
+        let payload = format_prolonged_payload(transition, threshold_watts, prolonged_minutes)?;
+        let urgency = if matches!(transition, ProlongedTransition::Expired { .. }) {
+            "high"
+        } else {
+            "normal"
+        };
+        let report = self.dispatch_payload(&payload, urgency);
+        logger.debug(DebugSection::Alerting, || {
+            format!(
+                "web push {} dispatch: sent={} pruned={} failed={} active={}",
+                payload.event,
+                report.sent,
+                report.pruned,
+                report.failed,
+                report.subscription_count
+            )
+        });
+        if report.sent > 0 {
+            logger.notice(&format!(
+                "Web Push {} notification delivered to {} subscriber(s)",
+                payload.event, report.sent
+            ));
+        } else if let Some(ref error) = report.last_error {
+            logger.warning(&format!(
+                "Web Push {} notification failed: {error}",
+                payload.event
+            ));
+        }
+        Some(report)
+    }
+
     /// @brief Dispatch a post-restart auto-update Web Push notification to all active subscribers (PRJ-015, REQ-143).
     /// @details Fires independently of Pushover configuration with urgency `normal`,
     ///          pruning `404`/`410` expired subscriptions via `dispatch_payload` and
@@ -797,10 +845,11 @@ impl WebPushManager {
     }
 }
 
-/// @brief Format a Web Push payload from a confirmed `AlertTransition` (REQ-118).
-/// @param transition Confirmed `Armed` or `Disarmed` transition.
-/// @param threshold_watts Configured power threshold in Watts.
+/// @brief Format a Web Push payload from a confirmed rapid-trip `AlertTransition` (REQ-118, REQ-160).
+/// @param transition Confirmed `Armed` or `Disarmed` rapid-trip transition.
+/// @param threshold_watts Configured rapid-trip threshold in Watts.
 /// @return Payload ready for encryption, or `None` for `AlertTransition::None`.
+/// @satisfies REQ-118 REQ-160
 #[must_use]
 pub fn format_alert_payload(
     transition: AlertTransition,
@@ -812,9 +861,9 @@ pub fn format_alert_payload(
             power_watts,
             at_epoch,
         } => Some(WebPushPayload {
-            title: "Power Alert ARMED".to_owned(),
+            title: "Rapid-Trip Alarm ARMED".to_owned(),
             body: format!(
-                "Load {power_watts:.0} W exceeded threshold {threshold_watts} W at {}.",
+                "Rapid-trip curve: load {power_watts:.0} W exceeded threshold {threshold_watts} W at {}.",
                 version_check::human_timestamp(at_epoch)
             ),
             tag: "eastronsdm-alert".to_owned(),
@@ -827,12 +876,87 @@ pub fn format_alert_payload(
             at_epoch,
             duration_seconds,
         } => Some(WebPushPayload {
-            title: "Power Alert Recovered".to_owned(),
+            title: "Rapid-Trip Alarm Recovered".to_owned(),
             body: format!(
-                "Load {power_watts:.0} W back below {threshold_watts} W after {duration_seconds} s."
+                "Rapid-trip curve: load {power_watts:.0} W back below {threshold_watts} W after {duration_seconds} s."
             ),
             tag: "eastronsdm-alert".to_owned(),
             event: "disarmed".to_owned(),
+            badge_count: Some(0),
+            timestamp_epoch: at_epoch,
+        }),
+    }
+}
+
+/// @brief Format a Web Push payload from a confirmed `ProlongedTransition` (REQ-118, REQ-158 to REQ-160).
+/// @param transition Confirmed prolonged-tolerance transition.
+/// @param threshold_watts Configured prolonged-tolerance threshold in Watts.
+/// @param prolonged_minutes Configured prolonged-tolerance countdown in minutes.
+/// @return Payload ready for encryption, or `None` for `ProlongedTransition::None`.
+/// @satisfies REQ-118 REQ-158 REQ-159 REQ-160
+#[must_use]
+pub fn format_prolonged_payload(
+    transition: ProlongedTransition,
+    threshold_watts: u16,
+    prolonged_minutes: u16,
+) -> Option<WebPushPayload> {
+    match transition {
+        ProlongedTransition::None => None,
+        ProlongedTransition::Started {
+            power_watts,
+            at_epoch,
+        } => Some(WebPushPayload {
+            title: "Prolonged Tolerance Started".to_owned(),
+            body: format!(
+                "Prolonged-tolerance curve: load {power_watts:.0} W >= {threshold_watts} W at {}. Countdown: {prolonged_minutes} min (no physical alarm).",
+                version_check::human_timestamp(at_epoch)
+            ),
+            tag: "eastronsdm-prolonged".to_owned(),
+            event: "prolonged_started".to_owned(),
+            badge_count: None,
+            timestamp_epoch: at_epoch,
+        }),
+        ProlongedTransition::Expired {
+            power_watts,
+            at_epoch,
+            elapsed_seconds,
+        } => Some(WebPushPayload {
+            title: "Prolonged Tolerance Alarm ARMED".to_owned(),
+            body: format!(
+                "Prolonged-tolerance curve expired after {} min (limit {prolonged_minutes} min, 20% margin): load {power_watts:.0} W >= {threshold_watts} W. Physical alarm activated.",
+                elapsed_seconds / 60
+            ),
+            tag: "eastronsdm-prolonged".to_owned(),
+            event: "prolonged_expired".to_owned(),
+            badge_count: Some(1),
+            timestamp_epoch: at_epoch,
+        }),
+        ProlongedTransition::RecoveredFromCounting {
+            power_watts,
+            at_epoch,
+            duration_seconds,
+        } => Some(WebPushPayload {
+            title: "Prolonged Tolerance Recovered".to_owned(),
+            body: format!(
+                "Prolonged-tolerance curve recovered (unlimited-time zone): load {power_watts:.0} W < {threshold_watts} W after {duration_seconds} s."
+            ),
+            tag: "eastronsdm-prolonged".to_owned(),
+            event: "prolonged_recovered".to_owned(),
+            badge_count: Some(0),
+            timestamp_epoch: at_epoch,
+        }),
+        ProlongedTransition::Disarmed {
+            power_watts,
+            at_epoch,
+            armed_duration_seconds,
+            total_duration_seconds,
+        } => Some(WebPushPayload {
+            title: "Prolonged Tolerance Alarm Recovered".to_owned(),
+            body: format!(
+                "Prolonged-tolerance curve recovered (unlimited-time zone): load {power_watts:.0} W < {threshold_watts} W (alarm {armed_duration_seconds} s, total {total_duration_seconds} s)."
+            ),
+            tag: "eastronsdm-prolonged".to_owned(),
+            event: "prolonged_disarmed".to_owned(),
             badge_count: Some(0),
             timestamp_epoch: at_epoch,
         }),

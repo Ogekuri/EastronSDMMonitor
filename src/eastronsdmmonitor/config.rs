@@ -608,11 +608,11 @@ pub const CAPTURE: SectionSpec = SectionSpec {
     ],
 };
 
-/// @brief Alerting settings governing threshold monitoring, hysteresis, Pushover, and RS-485 physical alarm.
-/// @satisfies REQ-099 REQ-100 REQ-101 REQ-103 REQ-106
+/// @brief Alerting settings governing rapid-trip and prolonged-tolerance curves, hysteresis, Pushover, and RS-485 physical alarm.
+/// @satisfies REQ-099 REQ-100 REQ-101 REQ-103 REQ-106 REQ-156
 pub const ALERTING: SectionSpec = SectionSpec {
     token: "alerting",
-    description: "Power threshold alerting, Pushover notifications, and RS-485 physical alarm.",
+    description: "Rapid-trip and prolonged-tolerance alerting, Pushover notifications, and RS-485 physical alarm.",
     params: &[
         ParamSpec {
             token: "check-seconds",
@@ -624,14 +624,35 @@ pub const ALERTING: SectionSpec = SectionSpec {
         ParamSpec {
             token: "threshold-watts",
             type_label: "Positive integer",
-            description: "Combined active power alarm threshold in Watts.",
-            default: "4200",
+            description: "Combined active power rapid-trip alarm threshold in Watts (10% below 4000 W limit).",
+            default: "3600",
             enum_values: &[],
         },
         ParamSpec {
             token: "hysteresis-seconds",
             type_label: "Non-negative integer",
-            description: "Continuous duration required to arm or disarm the alarm in seconds.",
+            description: "Continuous duration required to arm or disarm the rapid-trip alarm in seconds.",
+            default: "60",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "prolonged-threshold-watts",
+            type_label: "Positive integer",
+            description: "Combined active power prolonged-tolerance threshold in Watts (10% below 3300 W limit).",
+            default: "2970",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "prolonged-minutes",
+            type_label: "Positive integer",
+            description: "Prolonged-tolerance countdown before alarm activation in minutes (20% below 180 min limit).",
+            default: "144",
+            enum_values: &[],
+        },
+        ParamSpec {
+            token: "prolonged-hysteresis-seconds",
+            type_label: "Non-negative integer",
+            description: "Continuous duration required to start or cancel prolonged-tolerance tracking in seconds.",
             default: "60",
             enum_values: &[],
         },

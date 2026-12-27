@@ -1148,8 +1148,11 @@ fn test_service_rest_exposes_alerting_and_redacts_pushover_secrets() {
     let mut cfg: Value = serde_json::from_str(VERSION_CHECK_DISABLED).unwrap();
     cfg["alerting"] = serde_json::json!({
         "check-seconds": "15",
-        "threshold-watts": "4200",
+        "threshold-watts": "3600",
         "hysteresis-seconds": "60",
+        "prolonged-threshold-watts": "2970",
+        "prolonged-minutes": "144",
+        "prolonged-hysteresis-seconds": "60",
         "pushover-token": "secret-app-token",
         "pushover-user": "secret-user-key",
         "pushover-priority": "1",
@@ -1176,7 +1179,11 @@ fn test_service_rest_exposes_alerting_and_redacts_pushover_secrets() {
     );
     assert_eq!(status["application"]["configuration"]["logging"]["debug"], "yes");
     assert_eq!(status["application"]["alerting"]["state"], "normal");
-    assert_eq!(status["application"]["alerting"]["threshold_watts"], 4200);
+    assert_eq!(status["application"]["alerting"]["threshold_watts"], 3600);
+    assert_eq!(status["application"]["alerting"]["prolonged"]["state"], "normal");
+    assert_eq!(status["application"]["alerting"]["prolonged"]["threshold_watts"], 2970);
+    assert_eq!(status["application"]["alerting"]["prolonged"]["minutes"], 144);
+    assert_eq!(status["application"]["alerting"]["prolonged"]["hysteresis_seconds"], 60);
     assert_eq!(status["application"]["alerting"]["pushover"]["configured"], true);
     assert_eq!(status["application"]["alerting"]["physical_alarm"]["configured"], true);
     assert_eq!(
