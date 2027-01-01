@@ -49,7 +49,7 @@ TODO: Complete this section with a brief, easy-to-read paragraph. It must contai
 - **Automatic light/dark theme with header slider and conditional fallback**: a three-option **Auto** / **Light** / **Dark** slider leads the header (selection persisted in `localStorage`); **Auto** follows browser/OS `prefers-color-scheme` with live updates across UI surfaces, PWA `theme-color`/`color-scheme` metadata, the SVG power gauge, and the stacked history chart, **Light** / **Dark** force that theme, and only **Auto** without automatic detection reveals a header **Dark theme** fallback toggle (enabled by default, persisted in `localStorage`).
 - **270-degree pressure-gauge analog power dial**: precision SVG dial showing combined active power with green normal, yellow 80% pre-alarm margin, and red alert zones, alert setpoint marker, over-range indicator, and resettable peak-hold needle.
 - **Interactive stacked historical consumption bar chart**: per-meter stacked vertical bars defaulting to **Power (W)** with time-window presets (`15m` to `1y`), custom date-time range, pan/live controls, **Power (W)** / **Energy (Wh)** (with visible-series window energy sum and per-source breakdown) and **Linear** / **Log** switching, clickable labeled legend filtering, and drag-brush, mouse-wheel, button, and bucket drill-down zoom.
-- **Overload alerting and background Web Push**: symmetric four-state hysteresis (`normal`, `arming`, `armed`, `disarming`) driving Pushover notifications, an RS-485 physical alarm coil (`0x05`) sharing meter TCP sessions, and RFC 8291/8292 encrypted Web Push alerts (including iPhone/iPad PWA Home-Screen notifications) backed by `webpush.json`.
+- **Overload alerting and background Web Push**: rapid-trip and prolonged-tolerance curves with symmetric four-state hysteresis (`normal`, `arming`, `armed`, `disarming`) driving Pushover notifications, an RS-485 physical alarm coil (`0x05`) sharing meter TCP sessions, and RFC 8291/8292 encrypted Web Push alerts (including iPhone/iPad PWA Home-Screen notifications) backed by `webpush.json`.
 - **Dual-source version report** (`--ver` / `--version`): installed, latest crates.io, and latest GitHub versions in aligned columns.
 - **Automatic new-version check** before every run, throttled by an idle-time cache so no redundant network calls are made; switchable off through the configuration parameter `version_check:disable-version-check`.
 - **Self-upgrade** from crates.io (`--upgrade`), forced full re-download (`--force`), or the GitHub `develop` branch (`--develop`).
@@ -224,8 +224,11 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | `capture` | `retention-months` | Positive integer | `1..65535` | `12` | Rolling UTC calendar months of raw history retained; data outside the window is automatically purged in memory and on disk (rewriting partial shards and removing emptied or expired `.v1` files). |
 | `capture` | `data-dir` | Directory path | absolute path or `~/...` | `~/.cache/eastronsdmmonitor` | Directory storing per-meter UTC-day history shards. |
 | `alerting` | `check-seconds` | Positive integer | `1..65535` | `15` | Combined active power evaluation interval in seconds. |
-| `alerting` | `threshold-watts` | Positive integer | `1..65535` | `4200` | Combined active power alarm threshold in Watts. |
-| `alerting` | `hysteresis-seconds` | Non-negative integer | `0..65535` | `60` | Continuous duration in seconds required to arm or disarm the alarm. |
+| `alerting` | `threshold-watts` | Positive integer | `1..65535` | `3600` | Combined active power rapid-trip alarm threshold in Watts (10% below the 4000 W utility-meter rapid-trip limit). |
+| `alerting` | `hysteresis-seconds` | Non-negative integer | `0..65535` | `60` | Continuous duration in seconds required to arm or disarm the rapid-trip alarm. |
+| `alerting` | `prolonged-threshold-watts` | Positive integer | `1..65535` | `3267` | Combined active power prolonged-tolerance threshold in Watts (1% below the 3300 W utility-meter limit). |
+| `alerting` | `prolonged-minutes` | Positive integer | `1..65535` | `144` | Prolonged-tolerance countdown before alarm activation in minutes (20% below the 180 min utility-meter tolerance). |
+| `alerting` | `prolonged-hysteresis-seconds` | Non-negative integer | `0..65535` | `60` | Continuous duration in seconds required to start or cancel prolonged-tolerance tracking. |
 | `alerting` | `pushover-token` | Optional token | non-whitespace string or empty | `""` | Pushover application API token (empty disables Pushover; redacted as `***` in `/api/status`). |
 | `alerting` | `pushover-user` | Optional token | non-whitespace string or empty | `""` | Pushover recipient user key (empty disables Pushover; redacted as `***` in `/api/status`). |
 | `alerting` | `pushover-priority` | Selection | `-2`, `-1`, `0`, `1`, `2` | `1` | Pushover notification priority (`2` enables emergency retry/expire parameters). |
@@ -240,6 +243,23 @@ The global configuration lives at `$HOME/.config/eastronsdmmonitor/config.json`.
 | `web_push` | `vapid-private-key-file` | VAPID key file | Absolute path, `~/…`, or empty | `""` | Imports an unencrypted P-256 PKCS#8 DER private key at startup. |
 
 `http:host` accepts IPv4 addresses, bare IPv6 addresses (without brackets), or RFC 1123 hostnames, and `http:port` accepts TCP ports in `1..65535` (default `18080`).
+
+### Alerting thresholds and the utility meter
+
+The alerting defaults assume an Italian residential contract with 3 kW committed power (3.3 kW available power, i.e. the committed power plus the 10% meter tolerance). On the Italian electronic utility meter this contract behaves as follows: draws up to 3.3 kW are unlimited; draws between 3.3 kW and 4 kW (about 121% of the available power) are tolerated for roughly 3 hours before the meter disconnects (the meter display shows overload warnings well before tripping); draws above 4 kW disconnect within about 2 minutes.
+
+The two alerting curves mirror that trip curve with safety margins:
+
+- **Rapid-trip curve** (`threshold-watts`, default `3600` W = 4000 W minus 10%, hysteresis 60 s): warns before entering the zone where the utility meter disconnects within about 2 minutes.
+- **Prolonged-tolerance curve** (`prolonged-threshold-watts`, default `3267` W = 3300 W minus 1%, countdown `prolonged-minutes`, default `144` min = 180 min minus 20%): tracks the utility meter's own overload counter (which only counts time above 3.3 kW), so the countdown expiry announces a genuine disconnection risk roughly 36 minutes ahead of the meter. The 1% threshold margin covers the SDM measurement tolerance (see below), and expiry energizes the RS-485 physical alarm relay.
+
+For other contracts, rescale the thresholds to your available power: e.g. a 4.5 kW contract provides 4.95 kW available power with the rapid-trip limit near 6 kW (`threshold-watts` about 5400, `prolonged-threshold-watts` about 4900), and a 6 kW contract provides 6.6 kW available power with the rapid-trip limit near 8 kW (`threshold-watts` about 7200, `prolonged-threshold-watts` about 6530).
+
+Deployment notes for accurate alerting:
+
+- The combined power is the sum of the active-power readings of the configured SDM meters only; loads not behind a sub-meter are invisible to the alerting curves.
+- Eastron measurement tolerance is about ±0.5% (SDM220/SDM630/SDM530Y active power) to ±1% (SDM120) of range maximum, and CT-operated variants add the external current-transformer class error.
+- With many meters, worst-case reading errors add up linearly; the default margins still cover several SDM120-class meters.
 
 ### Meter capture and systemd service
 
@@ -443,7 +463,7 @@ The key file must be readable by the service user. The service derives the publi
 
 ### 270-degree analog power gauge
 
-The **Active Power Gauge** renders live combined active power across all configured meters as an industrial 270-degree pressure-gauge SVG dial (`-135°` to `+135°`) whose full scale rounds cleanly to at least `1.35×` `alerting:threshold-watts` (default threshold `4200 W`), paired with a red setpoint triangle marker, an inset digital readout, and four KPI tiles (**Live Load**, **Alert Setpoint**, **Warning Margin**, **Peak Hold**):
+The **Active Power Gauge** renders live combined active power across all configured meters as an industrial 270-degree pressure-gauge SVG dial (`-135°` to `+135°`) whose full scale rounds cleanly to at least `1.35×` `alerting:threshold-watts` (default threshold `3600 W`), paired with a red setpoint triangle marker, an inset digital readout, and four KPI tiles (**Live Load**, **Alert Setpoint**, **Warning Margin**, **Peak Hold**):
 
 - **Green zone (`NORMAL`)**: load below 80% of `alerting:threshold-watts`.
 - **Yellow warning margin (`PRE-ALARM`)**: load between 80% and 100% of `alerting:threshold-watts` (or while the hysteresis state machine is `arming`).
