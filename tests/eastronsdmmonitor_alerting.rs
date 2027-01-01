@@ -283,6 +283,71 @@ fn test_pushover_form_fields_and_emergency_priority() {
     assert!(format_notification(AlertTransition::None, 4200, "t", "u", 1).is_none());
 }
 
+/// @brief REQ-104, REQ-160 (TST-062): notification bodies stay configuration-accurate
+///        and contain no hardcoded safety-margin claims for non-default thresholds.
+/// @details expected_output = messages reference only configured threshold/countdown
+///          values without fabricated "10%"/"20%" margin claims; expected_exception = none.
+#[test]
+fn test_notification_bodies_contain_no_hardcoded_margin_claims() {
+    let armed = format_notification(
+        AlertTransition::Armed {
+            power_watts: 4100.0,
+            at_epoch: 1_797_156_000,
+        },
+        3000,
+        "tok-secret",
+        "usr-secret",
+        1,
+    )
+    .expect("armed notification");
+    assert!(armed.message.contains("3000 W"));
+    assert!(!armed.message.contains("10%"));
+
+    let started = format_prolonged_notification(
+        ProlongedTransition::Started {
+            power_watts: 3100.0,
+            at_epoch: 1_797_156_000,
+        },
+        3200,
+        100,
+        "tok-secret",
+        "usr-secret",
+        1,
+    )
+    .expect("started notification");
+    assert!(started.message.contains("100 min"));
+    assert!(!started.message.contains("20%"));
+
+    let expired = format_prolonged_notification(
+        ProlongedTransition::Expired {
+            power_watts: 3300.0,
+            at_epoch: 1_797_156_000,
+            elapsed_seconds: 6000,
+        },
+        3200,
+        100,
+        "tok-secret",
+        "usr-secret",
+        1,
+    )
+    .expect("expired notification");
+    assert!(expired.message.contains("100 min"));
+    assert!(!expired.message.contains("20%"));
+
+    let expired_wp = format_prolonged_payload(
+        ProlongedTransition::Expired {
+            power_watts: 3300.0,
+            at_epoch: 1_797_156_000,
+            elapsed_seconds: 6000,
+        },
+        3200,
+        100,
+    )
+    .expect("expired web push payload");
+    assert!(expired_wp.body.contains("100 min"));
+    assert!(!expired_wp.body.contains("20%"));
+}
+
 /// @brief REQ-098, REQ-103, REQ-106, REQ-109, REQ-111 (TST-056, TST-065): schema parsers,
 ///        defaults, path resolution, debug section masks, and secret redaction.
 /// @details expected_output = valid operands accepted, invalid rejected, defaults match SRS,

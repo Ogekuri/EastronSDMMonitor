@@ -923,7 +923,7 @@ pub fn format_prolonged_payload(
         } => Some(WebPushPayload {
             title: "Prolonged Tolerance Alarm ARMED".to_owned(),
             body: format!(
-                "Prolonged-tolerance curve expired after {} min (limit {prolonged_minutes} min, 20% margin): load {power_watts:.0} W >= {threshold_watts} W. Physical alarm activated.",
+                "Prolonged-tolerance curve expired after {} min (countdown {prolonged_minutes} min): load {power_watts:.0} W >= {threshold_watts} W. Physical alarm activated.",
                 elapsed_seconds / 60
             ),
             tag: "eastronsdm-prolonged".to_owned(),

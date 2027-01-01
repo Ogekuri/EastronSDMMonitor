@@ -899,7 +899,7 @@ pub fn format_notification(
                 user: user.to_owned(),
                 title: format!("{timestamp} *** Rapid-Trip Alarm Armed ***"),
                 message: format!(
-                    "Rapid-trip curve exceeded: current power {power_watts:.1} W (threshold: {threshold_watts} W, 10% safety margin below limit)"
+                    "Rapid-trip curve exceeded: current power {power_watts:.1} W (threshold: {threshold_watts} W)"
                 ),
                 priority,
             })
@@ -956,7 +956,7 @@ pub fn format_prolonged_notification(
                 user: user.to_owned(),
                 title: format!("{timestamp} *** Prolonged Tolerance Started ***"),
                 message: format!(
-                    "Prolonged-tolerance curve entered (no physical alarm): current power {power_watts:.1} W >= {threshold_watts} W. Countdown: {prolonged_minutes} min (20% margin before trip)."
+                    "Prolonged-tolerance curve entered (no physical alarm): current power {power_watts:.1} W >= {threshold_watts} W. Countdown: {prolonged_minutes} min."
                 ),
                 priority,
             })
@@ -973,7 +973,7 @@ pub fn format_prolonged_notification(
                 user: user.to_owned(),
                 title: format!("{timestamp} *** Prolonged Tolerance Alarm Armed ***"),
                 message: format!(
-                    "Prolonged-tolerance curve expired after {elapsed_minutes} min (limit: {prolonged_minutes} min, 20% margin): current power {power_watts:.1} W >= {threshold_watts} W. Physical alarm activated."
+                    "Prolonged-tolerance curve expired after {elapsed_minutes} min (countdown: {prolonged_minutes} min): current power {power_watts:.1} W >= {threshold_watts} W. Physical alarm activated."
                 ),
                 priority,
             })
