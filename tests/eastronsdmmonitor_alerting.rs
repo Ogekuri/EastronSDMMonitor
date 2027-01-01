@@ -297,7 +297,7 @@ fn test_config_parsers_for_device_data_dir_token_debug_and_redaction() {
             "check-seconds": "15",
             "threshold-watts": "3600",
             "hysteresis-seconds": "60",
-            "prolonged-threshold-watts": "2970",
+            "prolonged-threshold-watts": "3267",
             "prolonged-minutes": "144",
             "prolonged-hysteresis-seconds": "60",
             "pushover-token": "",

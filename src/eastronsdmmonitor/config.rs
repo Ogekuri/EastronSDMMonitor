@@ -638,8 +638,8 @@ pub const ALERTING: SectionSpec = SectionSpec {
         ParamSpec {
             token: "prolonged-threshold-watts",
             type_label: "Positive integer",
-            description: "Combined active power prolonged-tolerance threshold in Watts (10% below 3300 W limit).",
-            default: "2970",
+            description: "Combined active power prolonged-tolerance threshold in Watts (1% below 3300 W limit).",
+            default: "3267",
             enum_values: &[],
         },
         ParamSpec {

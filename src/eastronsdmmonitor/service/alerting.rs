@@ -6,7 +6,7 @@
 //!          both the rapid-trip curve (`alerting:threshold-watts`, default `3600` W,
 //!          10% below the `4000` W limit, REQ-100; `alerting:hysteresis-seconds`,
 //!          default `60` s, REQ-101) and the prolonged-tolerance curve
-//!          (`alerting:prolonged-threshold-watts`, default `2970` W, 10% below
+//!          (`alerting:prolonged-threshold-watts`, default `3267` W, 1% below
 //!          `3300` W; `alerting:prolonged-minutes`, default `144` min, 20% below
 //!          `180` min; `alerting:prolonged-hysteresis-seconds`, default `60` s,
 //!          REQ-156 to REQ-159). On rapid-trip activation/recovery and
