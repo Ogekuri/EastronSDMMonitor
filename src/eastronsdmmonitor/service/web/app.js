@@ -2697,7 +2697,7 @@ async function sendTestNotification() {
 /**
  * @brief Emit a deduplicated foreground browser notification on alert edge transitions when no push subscription is active.
  * @param {object|null} alerting Current alerting snapshot.
- * @satisfies REQ-160
+ * @satisfies REQ-102 REQ-158 REQ-159 REQ-160
  */
 function maybeNotifyForeground(alerting) {
   if (!alerting || !alerting.state) {
@@ -2717,8 +2717,11 @@ function maybeNotifyForeground(alerting) {
   }
 
   if (previous && previous !== alerting.state) {
-    if (alerting.state === "armed" || (previous === "armed" && alerting.state === "normal")) {
-      const title = alerting.state === "armed"
+    const rapidArmed = alerting.state === "armed" && previous !== "disarming";
+    const rapidRecovered =
+      (previous === "armed" || previous === "disarming") && alerting.state === "normal";
+    if (rapidArmed || rapidRecovered) {
+      const title = rapidArmed
         ? "Rapid-Trip Alarm ARMED"
         : "Rapid-Trip Alarm Recovered";
       const body = `Rapid-trip curve: current load ${formatPower(alerting.power_watts)} (threshold ${alerting.threshold_watts} W)`;
@@ -2736,7 +2739,7 @@ function maybeNotifyForeground(alerting) {
     if (previousProlonged !== "counting" && previousProlonged !== "disarming_counting" && prolonged.state === "counting") {
       title = "Prolonged Tolerance Started";
       body = `Prolonged-tolerance curve: current load ${formatPower(alerting.power_watts)} >= ${prolonged.threshold_watts} W (${prolonged.minutes} min countdown, no physical alarm)`;
-    } else if (prolonged.state === "armed") {
+    } else if (prolonged.state === "armed" && previousProlonged !== "disarming") {
       title = "Prolonged Tolerance Alarm ARMED";
       body = `Prolonged-tolerance curve expired: current load ${formatPower(alerting.power_watts)} >= ${prolonged.threshold_watts} W. Physical alarm activated.`;
     } else if (

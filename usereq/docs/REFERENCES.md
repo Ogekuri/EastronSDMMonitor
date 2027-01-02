@@ -1600,7 +1600,7 @@ Module map:
 
 ---
 
-# alerting.rs | Rust | 1667L | 64 symbols | 10 imports | 289 comments
+# alerting.rs | Rust | 1753L | 68 symbols | 11 imports | 306 comments
 > Path: `src/eastronsdmmonitor/service/alerting.rs`
 
 ## Imports
@@ -1614,56 +1614,57 @@ use super::bus::ModbusBus;
 use super::pushover::{HttpPushoverSender, PushoverMessage, PushoverSender};
 use super::supervisor::{Service, ServiceContext, ServiceError, SlotId, StopToken};
 use super::syslog::{DebugSection, SyslogLogger};
+use super::web_push::WebPushDispatchReport;
 use crate::eastronsdmmonitor::{config, version_check};
 ```
 
 ## Definitions
 
-- const `pub const TICK: Duration = Duration::from_millis(100);` (L38)
+- const `pub const TICK: Duration = Duration::from_millis(100);` (L39)
 - @brief Scheduler sleep tick observing the stop token at least ten times per second (DES-114).
-- const `const DISPLAY_REFRESH: Duration = Duration::from_secs(1);` `priv` (L41)
+- const `const DISPLAY_REFRESH: Duration = Duration::from_secs(1);` `priv` (L42)
 - @brief Board projection refresh cadence keeping live hysteresis countdowns fresh in the UI.
-- const `const DEACTIVATE_RETRIES: u32 = 3;` `priv` (L44)
+- const `const DEACTIVATE_RETRIES: u32 = 3;` `priv` (L45)
 - @brief Maximum bounded attempts to de-energize the physical alarm relay (REQ-108).
-- const `const DEACTIVATE_RETRY_DELAY: Duration = Duration::from_millis(250);` `priv` (L47)
+- const `const DEACTIVATE_RETRY_DELAY: Duration = Duration::from_millis(250);` `priv` (L48)
 - @brief Delay between bounded physical alarm deactivation retries.
-### enum `pub enum AlertPhase` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L51-60)
+### enum `pub enum AlertPhase` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L52-61)
 - @brief Combined power is below threshold and alarm is inactive.
 - @brief Combined power meets or exceeds threshold; waiting for hysteresis confirmation.
 
-### impl `impl AlertPhase` `priv` (L62-73)
+### impl `impl AlertPhase` `priv` (L63-74)
 - @brief Canonical lowercase state label exposed in `/api/status` (REQ-102, REQ-109).
 - @return One of `"normal"`, `"arming"`, `"armed"`, `"disarming"`.
-- fn `pub const fn label(self) -> &'static str` (L66-72)
+- fn `pub const fn label(self) -> &'static str` (L67-73)
 
-### fn `pub const fn is_alarm_active(self) -> bool` `#[must_use]` (L78-80)
+### fn `pub const fn is_alarm_active(self) -> bool` `#[must_use]` (L79-81)
 
-### enum `pub enum AlertTransition` `#[derive(Debug, Clone, Copy, PartialEq)]` (L85-104)
+### enum `pub enum AlertTransition` `#[derive(Debug, Clone, Copy, PartialEq)]` (L86-105)
 - @brief No confirmed alarm activation or recovery occurred on this evaluation.
 - @brief Alarm confirmed active after holding above threshold for the hysteresis window.
 
-### struct `pub struct AlertStateMachine` `#[derive(Debug, Clone, PartialEq, Eq)]` (L110-119)
+### struct `pub struct AlertStateMachine` `#[derive(Debug, Clone, PartialEq, Eq)]` (L111-120)
 - @brief Current FSM state.
 - @brief Start epoch of the active intermediate hysteresis countdown (`Arming` or `Disarming`).
 
-### impl `impl Default for AlertStateMachine` `priv` (L121-127)
+### impl `impl Default for AlertStateMachine` `priv` (L122-128)
 - @brief Initialize in `AlertPhase::Normal` with no active timers.
 - @return Fresh state machine.
-- fn `fn default() -> Self` `priv` (L124-126)
+- fn `fn default() -> Self` `priv` (L125-127)
   - @brief Initialize in `AlertPhase::Normal` with no active timers.
   - @return Fresh state machine.
 
-### impl `impl AlertStateMachine` `priv` (L129-326)
+### impl `impl AlertStateMachine` `priv` (L130-327)
 - @brief Initialize in `AlertPhase::Normal` with no active timers.
 - @return Fresh state machine.
-- fn `pub const fn new() -> Self` (L133-140)
-- fn `pub const fn phase(&self) -> AlertPhase` (L145-147)
-- fn `pub const fn armed_since(&self) -> Option<i64>` (L152-154)
-- fn `pub const fn last_transition_epoch(&self) -> Option<i64>` (L159-161)
-- fn `pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64` (L168-175)
-- fn `pub fn hysteresis_remaining(&self, hysteresis_seconds: u64, now_epoch: i64) -> u64` (L184-191)
-- fn `pub fn armed_duration(&self, now_epoch: i64) -> u64` (L198-201)
-- fn `pub fn evaluate(&mut self, power_watts: Option<f64>, threshold_watts: f64, hysteresis_seconds: u64, now_epoch: i64,) -> AlertTransition` (L217-325)
+- fn `pub const fn new() -> Self` (L134-141)
+- fn `pub const fn phase(&self) -> AlertPhase` (L146-148)
+- fn `pub const fn armed_since(&self) -> Option<i64>` (L153-155)
+- fn `pub const fn last_transition_epoch(&self) -> Option<i64>` (L160-162)
+- fn `pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64` (L169-176)
+- fn `pub fn hysteresis_remaining(&self, hysteresis_seconds: u64, now_epoch: i64) -> u64` (L185-192)
+- fn `pub fn armed_duration(&self, now_epoch: i64) -> u64` (L199-202)
+- fn `pub fn evaluate(&mut self, power_watts: Option<f64>, threshold_watts: f64, hysteresis_seconds: u64, now_epoch: i64,) -> AlertTransition` (L218-326)
   - @brief Advance the state machine by one power sample evaluation (REQ-100 to REQ-102).
   - @details When `power_watts` is `None` (or non-finite), cancels any pending
 intermediate phase (`Arming -> Normal`, `Disarming -> Armed`) while
@@ -1679,46 +1680,46 @@ back to `Normal`, or starts/advances `Disarming` toward `Normal` (immediate if
   - @return Confirmed `AlertTransition::Armed`, `AlertTransition::Disarmed`, or `AlertTransition::None`.
   - @satisfies REQ-100 REQ-101 REQ-102
 
-### enum `pub enum ProlongedPhase` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L330-343)
+### enum `pub enum ProlongedPhase` `#[derive(Debug, Clone, Copy, PartialEq, Eq)]` (L331-344)
 - @brief Combined power is below the prolonged-tolerance threshold (unlimited-time zone).
 - @brief Combined power meets or exceeds threshold; waiting for start hysteresis.
 
-### impl `impl ProlongedPhase` `priv` (L345-358)
+### impl `impl ProlongedPhase` `priv` (L346-359)
 - @brief Canonical lowercase state label exposed in `/api/status` (REQ-109, REQ-157).
 - @return One of `"normal"`, `"arming"`, `"counting"`, `"disarming_counting"`, `"armed"`, `"disarming"`.
-- fn `pub const fn label(self) -> &'static str` (L349-357)
+- fn `pub const fn label(self) -> &'static str` (L350-358)
 
-### fn `pub const fn is_alarm_active(self) -> bool` `#[must_use]` (L363-365)
+### fn `pub const fn is_alarm_active(self) -> bool` `#[must_use]` (L364-366)
 
-### enum `pub enum ProlongedTransition` `#[derive(Debug, Clone, Copy, PartialEq)]` (L370-409)
+### enum `pub enum ProlongedTransition` `#[derive(Debug, Clone, Copy, PartialEq)]` (L371-410)
 - @brief No notification-worthy transition occurred on this evaluation.
 - @brief Prolonged-tolerance tracking started (Pushover + Web Push; no Modbus alarm).
 
-### struct `pub struct ProlongedStateMachine` `#[derive(Debug, Clone, PartialEq, Eq)]` (L416-427)
+### struct `pub struct ProlongedStateMachine` `#[derive(Debug, Clone, PartialEq, Eq)]` (L417-428)
 - @brief Current prolonged-tolerance FSM phase.
 - @brief Start epoch of pending hysteresis transition (`Arming`, `DisarmingCounting`, `Disarming`).
 
-### impl `impl Default for ProlongedStateMachine` `priv` (L429-435)
+### impl `impl Default for ProlongedStateMachine` `priv` (L430-436)
 - @brief Initialize in `ProlongedPhase::Normal` with no active timers.
 - @return Fresh state machine.
-- fn `fn default() -> Self` `priv` (L432-434)
+- fn `fn default() -> Self` `priv` (L433-435)
   - @brief Initialize in `ProlongedPhase::Normal` with no active timers.
   - @return Fresh state machine.
 
-### impl `impl ProlongedStateMachine` `priv` (L437-744)
+### impl `impl ProlongedStateMachine` `priv` (L438-745)
 - @brief Initialize in `ProlongedPhase::Normal` with no active timers.
 - @return Fresh state machine.
-- fn `pub const fn new() -> Self` (L441-449)
-- fn `pub const fn phase(&self) -> ProlongedPhase` (L454-456)
-- fn `pub const fn counting_since(&self) -> Option<i64>` (L461-463)
-- fn `pub const fn armed_since(&self) -> Option<i64>` (L468-470)
-- fn `pub const fn last_transition_epoch(&self) -> Option<i64>` (L475-477)
-- fn `pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64` (L483-493)
-- fn `pub fn hysteresis_remaining(&self, hysteresis_seconds: u64, now_epoch: i64) -> u64` (L500-509)
-- fn `pub fn counting_elapsed(&self, now_epoch: i64) -> u64` (L515-518)
-- fn `pub fn counting_remaining(&self, prolonged_seconds: u64, now_epoch: i64) -> u64` (L525-532)
-- fn `pub fn armed_duration(&self, now_epoch: i64) -> u64` (L538-541)
-- fn `pub fn evaluate(&mut self, power_watts: Option<f64>, threshold_watts: f64, prolonged_seconds: u64, hysteresis_seconds: u64, now_epoch: i64,) -> ProlongedTransition` (L554-743)
+- fn `pub const fn new() -> Self` (L442-450)
+- fn `pub const fn phase(&self) -> ProlongedPhase` (L455-457)
+- fn `pub const fn counting_since(&self) -> Option<i64>` (L462-464)
+- fn `pub const fn armed_since(&self) -> Option<i64>` (L469-471)
+- fn `pub const fn last_transition_epoch(&self) -> Option<i64>` (L476-478)
+- fn `pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64` (L484-494)
+- fn `pub fn hysteresis_remaining(&self, hysteresis_seconds: u64, now_epoch: i64) -> u64` (L501-510)
+- fn `pub fn counting_elapsed(&self, now_epoch: i64) -> u64` (L516-519)
+- fn `pub fn counting_remaining(&self, prolonged_seconds: u64, now_epoch: i64) -> u64` (L526-533)
+- fn `pub fn armed_duration(&self, now_epoch: i64) -> u64` (L539-542)
+- fn `pub fn evaluate(&mut self, power_watts: Option<f64>, threshold_watts: f64, prolonged_seconds: u64, hysteresis_seconds: u64, now_epoch: i64,) -> ProlongedTransition` (L555-744)
   - @brief Advance the prolonged-tolerance state machine by one power sample evaluation (REQ-157 to REQ-159).
   - @details Missing or non-finite power cancels any pending intermediate hysteresis
 (`Arming -> Normal`, `DisarmingCounting -> Counting`, `Disarming -> Armed`)
@@ -1731,36 +1732,58 @@ without dropping an active prolonged countdown. Complexity: O(1).
   - @return Emitted `ProlongedTransition`.
   - @satisfies REQ-157 REQ-158 REQ-159
 
-### struct `struct AlertSettings` `priv` `#[derive(Debug, Clone, PartialEq, Eq)]` (L748-773)
+### struct `struct AlertSettings` `priv` `#[derive(Debug, Clone, PartialEq, Eq)]` (L749-774)
 - @brief Evaluation period (REQ-099).
 - @brief Rapid-trip threshold in Watts (REQ-100).
 
-### impl `impl AlertSettings` `priv` (L775-848)
+### impl `impl AlertSettings` `priv` (L776-849)
 - @brief Decode alerting settings from the shared effective configuration.
 - @details Complexity: O(1).
 - @param context Execution context holding the configuration handle.
-- fn `fn load(context: &ServiceContext) -> Result<Self, ServiceError>` `priv` (L781-834)
+- fn `fn load(context: &ServiceContext) -> Result<Self, ServiceError>` `priv` (L782-835)
   - @brief Decode alerting settings from the shared effective configuration.
   - @details Complexity: O(1).
   - @param context Execution context holding the configuration handle.
   - @return Validated `AlertSettings`.
   - @exception ServiceError::Failure On a poisoned lock or malformed schema branch.
-- fn `fn pushover_configured(&self) -> bool` `priv` (L838-840)
+- fn `fn pushover_configured(&self) -> bool` `priv` (L839-841)
   - @brief Report whether both Pushover user and token are configured (REQ-104).
   - @return `true` when both fields are non-empty.
-- fn `fn alarm_target(&self) -> Option<(SocketAddr, u8, u16)>` `priv` (L844-847)
+- fn `fn alarm_target(&self) -> Option<(SocketAddr, u8, u16)>` `priv` (L845-848)
   - @brief Physical alarm target tuple `(endpoint, unit, coil)` when configured.
   - @return `Some((endpoint, unit, coil))` or `None`.
 
-### struct `struct AlertTelemetry` `priv` `#[derive(Debug, Default)]` (L852-869)
+### struct `struct AlertTelemetry` `priv` `#[derive(Debug, Default)]` (L853-870)
 - @brief Last observed combined active power in Watts.
 - @brief UTC epoch seconds of the most recent evaluation.
 
-### fn `pub fn format_notification(transition: AlertTransition, threshold_watts: u16, token: &str, user: &str, priority: i8,) -> Option<PushoverMessage>` `#[must_use]` (L883-924)
+### struct `struct PushoverTickTracker` `priv` `#[derive(Debug, Default)]` (L876-885)
+- @brief Number of Pushover delivery attempts performed during this tick.
+- @brief Latest Pushover event label attempted during this tick.
 
-### fn `pub fn format_prolonged_notification(transition: ProlongedTransition, threshold_watts: u16, prolonged_minutes: u16, token: &str, user: &str, priority: i8,) -> Option<PushoverMessage>` `#[must_use]` (L939-1015)
+### impl `impl PushoverTickTracker` `priv` (L887-899)
+- @brief Record the result of one Pushover delivery attempt in the current tick.
+- @param event Canonical event label (`"armed"`, `"disarmed"`, `"prolonged_*"`).
+- @param epoch UTC epoch seconds of the attempt.
+- fn `fn record(&mut self, event: &'static str, epoch: i64, outcome: Result<(), String>)` `priv` (L892-898)
+  - @brief Record the result of one Pushover delivery attempt in the current tick.
+  - @param event Canonical event label (`"armed"`, `"disarmed"`, `"prolonged_*"`).
+  - @param epoch UTC epoch seconds of the attempt.
+  - @param outcome Delivery result (`Ok(())` or `Err(error)`).
 
-### fn `fn deactivate_relay_with_retry(bus: &ModbusBus, target: (SocketAddr, u8, u16), logger: &SyslogLogger,) -> Result<(), String>` `priv` (L1026-1053)
+### fn `fn apply(&self, telemetry: &mut AlertTelemetry)` `priv` (L907-926)
+- @brief Commit accumulated same-tick outcomes into persistent `AlertTelemetry` (REQ-109).
+- @details Leaves `telemetry` unchanged when no Pushover send was attempted in this tick.
+Clears `last_pushover_error` only when every attempt in the tick succeeded;
+preserves or aggregates errors otherwise. Complexity: O(errors.len()).
+- @param telemetry Mutable persistent alerting telemetry.
+- @satisfies REQ-109
+
+### fn `pub fn format_notification(transition: AlertTransition, threshold_watts: u16, token: &str, user: &str, priority: i8,) -> Option<PushoverMessage>` `#[must_use]` (L941-982)
+
+### fn `pub fn format_prolonged_notification(transition: ProlongedTransition, threshold_watts: u16, prolonged_minutes: u16, token: &str, user: &str, priority: i8,) -> Option<PushoverMessage>` `#[must_use]` (L997-1073)
+
+### fn `fn deactivate_relay_with_retry(bus: &ModbusBus, target: (SocketAddr, u8, u16), logger: &SyslogLogger,) -> Result<(), String>` `priv` (L1084-1111)
 - @brief De-energize one physical RS-485 alarm coil with bounded retries (REQ-108).
 - @details Retries up to `DEACTIVATE_RETRIES` times with `DEACTIVATE_RETRY_DELAY`
 between failures so a transient RS-485 glitch does not leave the relay stuck ON.
@@ -1771,7 +1794,7 @@ Complexity: O(DEACTIVATE_RETRIES).
 - @return `Ok(())` once confirmed OFF; `Err(diagnostic)` if all attempts fail.
 - @satisfies REQ-089 REQ-108
 
-### fn `fn activate_relay(bus: &ModbusBus, target: (SocketAddr, u8, u16), logger: &SyslogLogger,) -> Result<(), String>` `priv` (L1061-1082)
+### fn `fn activate_relay(bus: &ModbusBus, target: (SocketAddr, u8, u16), logger: &SyslogLogger,) -> Result<(), String>` `priv` (L1119-1140)
 - @brief Energize one physical RS-485 alarm coil over the shared bus (REQ-107).
 - @param bus Shared Modbus RTU bus.
 - @param target `(endpoint, unit, coil)` to energize.
@@ -1779,7 +1802,7 @@ Complexity: O(DEACTIVATE_RETRIES).
 - @return `Ok(())` once confirmed ON; `Err(diagnostic)` on transport/framing error.
 - @satisfies REQ-089 REQ-107
 
-### fn `fn publish(context: &ServiceContext, settings: &AlertSettings, fsm: &AlertStateMachine, prolonged_fsm: &ProlongedStateMachine, telemetry: &AlertTelemetry, now_epoch: i64,)` `priv` (L1092-1151)
+### fn `fn publish(context: &ServiceContext, settings: &AlertSettings, fsm: &AlertStateMachine, prolonged_fsm: &ProlongedStateMachine, telemetry: &AlertTelemetry, now_epoch: i64,)` `priv` (L1150-1209)
 - @brief Publish the live alerting snapshot onto `ServiceBoard::alerting` (REQ-109).
 - @details Complexity: O(1).
 - @param context Execution context holding the shared board.
@@ -1789,27 +1812,27 @@ Complexity: O(DEACTIVATE_RETRIES).
 - @param now_epoch Current UTC epoch seconds.
 - @satisfies REQ-109
 
-### struct `pub struct Alerting` (L1157-1160)
+### struct `pub struct Alerting` (L1215-1218)
 - @brief Pushover notification delivery backend.
 
-### impl `impl Alerting` `priv` (L1162-1367)
+### impl `impl Alerting` `priv` (L1220-1423)
 - @brief Build the production alerting runner using `HttpPushoverSender`.
 - @return Runner instance.
-- fn `pub fn new() -> Self` (L1166-1170)
-- fn `pub fn with_sender(sender: Arc<dyn PushoverSender>) -> Self` (L1176-1178)
-- fn `fn dispatch_pushover(&self, settings: &AlertSettings, transition: AlertTransition, telemetry: &mut AlertTelemetry, logger: &SyslogLogger,)` `priv` (L1185-1239)
-  - @brief Deliver a Pushover notification if configured and record telemetry (REQ-104, REQ-105).
+- fn `pub fn new() -> Self` (L1224-1228)
+- fn `pub fn with_sender(sender: Arc<dyn PushoverSender>) -> Self` (L1234-1236)
+- fn `fn dispatch_pushover(&self, settings: &AlertSettings, transition: AlertTransition, tick_tracker: &mut PushoverTickTracker, logger: &SyslogLogger,)` `priv` (L1243-1296)
+  - @brief Deliver a Pushover notification if configured and record same-tick telemetry (REQ-104, REQ-105, REQ-109).
   - @param settings Active alerting settings.
   - @param transition Confirmed alarm transition.
-  - @param telemetry Mutable telemetry updated with outcome.
+  - @param tick_tracker Mutable per-tick Pushover telemetry accumulator.
   - @param logger Logger receiving notices, warnings, and `DebugSection::Pushover` traces.
-- fn `fn dispatch_prolonged_pushover(&self, settings: &AlertSettings, transition: ProlongedTransition, telemetry: &mut AlertTelemetry, logger: &SyslogLogger,)` `priv` (L1246-1297)
-  - @brief Deliver a prolonged-tolerance Pushover notification if configured and record telemetry (REQ-104, REQ-158, REQ-159).
+- fn `fn dispatch_prolonged_pushover(&self, settings: &AlertSettings, transition: ProlongedTransition, tick_tracker: &mut PushoverTickTracker, logger: &SyslogLogger,)` `priv` (L1303-1353)
+  - @brief Deliver a prolonged-tolerance Pushover notification if configured and record same-tick telemetry (REQ-104, REQ-109, REQ-158, REQ-159).
   - @param settings Active alerting settings.
   - @param transition Confirmed prolonged-tolerance transition.
-  - @param telemetry Mutable telemetry updated with outcome.
+  - @param tick_tracker Mutable per-tick Pushover telemetry accumulator.
   - @param logger Logger receiving notices, warnings, and `DebugSection::Pushover` traces.
-- fn `fn sync_physical_alarm(bus: &ModbusBus, settings: &AlertSettings, desired_active: bool, telemetry: &mut AlertTelemetry, logger: &SyslogLogger,)` `priv` (L1308-1366)
+- fn `fn sync_physical_alarm(bus: &ModbusBus, settings: &AlertSettings, desired_active: bool, telemetry: &mut AlertTelemetry, logger: &SyslogLogger,)` `priv` (L1364-1422)
   - @brief Reconcile the physical RS-485 alarm relay state against the desired alarm state.
   - @details De-energizes any superseded target when settings changed, energizes
 the configured target while the alarm is active (retrying on failure),
@@ -1820,21 +1843,21 @@ and de-energizes with bounded retries when the alarm returns to `Normal`.
   - @param telemetry Mutable telemetry updated with relay confirmation and errors.
   - @param logger Logger receiving diagnostics.
 
-### impl `impl Default for Alerting` `priv` (L1369-1375)
+### impl `impl Default for Alerting` `priv` (L1425-1431)
 - @brief Build the default production alerting runner.
 - @return Result of `Alerting::new`.
-- fn `fn default() -> Self` `priv` (L1372-1374)
+- fn `fn default() -> Self` `priv` (L1428-1430)
   - @brief Build the default production alerting runner.
   - @return Result of `Alerting::new`.
 
-### fn `fn sleep_tick(stop: &StopToken)` `priv` (L1379-1383)
+### fn `fn sleep_tick(stop: &StopToken)` `priv` (L1435-1439)
 - @brief Observe a sleep interval while polling `stop` at `TICK` resolution (DES-114).
 - @param stop Stop token.
 
-### impl `impl Service for Alerting` `priv` (L1385-1667)
+### impl `impl Service for Alerting` `priv` (L1441-1753)
 - @brief Monitor combined active power, apply hysteresis, notify, and drive the RS-485 alarm until stopped.
 - @details Polls `context.stop` every `TICK` (100 ms, DES-114); reloads
-- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L1398-1666)
+- fn `fn run(&self, context: ServiceContext) -> Result<(), ServiceError>` `priv` (L1454-1752)
   - @brief Monitor combined active power, apply hysteresis, notify, and drive the RS-485 alarm until stopped.
   - @details Polls `context.stop` every `TICK` (100 ms, DES-114); reloads
 effective alerting settings live on every tick; evaluates the
@@ -1851,70 +1874,74 @@ Complexity: O(process lifetime).
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
 |---|---|---|---|---|
-|`TICK`|const|pub|38||
-|`DISPLAY_REFRESH`|const|priv|41||
-|`DEACTIVATE_RETRIES`|const|priv|44||
-|`DEACTIVATE_RETRY_DELAY`|const|priv|47||
-|`AlertPhase`|enum|pub|51-60|pub enum AlertPhase|
-|`AlertPhase`|impl|priv|62-73|impl AlertPhase|
-|`AlertPhase.label`|fn|pub|66-72|pub const fn label(self) -> &'static str|
-|`is_alarm_active`|fn|pub|78-80|pub const fn is_alarm_active(self) -> bool|
-|`AlertTransition`|enum|pub|85-104|pub enum AlertTransition|
-|`AlertStateMachine`|struct|pub|110-119|pub struct AlertStateMachine|
-|`AlertStateMachine`|impl|priv|121-127|impl Default for AlertStateMachine|
-|`AlertStateMachine.default`|fn|priv|124-126|fn default() -> Self|
-|`AlertStateMachine`|impl|priv|129-326|impl AlertStateMachine|
-|`AlertStateMachine.new`|fn|pub|133-140|pub const fn new() -> Self|
-|`AlertStateMachine.phase`|fn|pub|145-147|pub const fn phase(&self) -> AlertPhase|
-|`AlertStateMachine.armed_since`|fn|pub|152-154|pub const fn armed_since(&self) -> Option<i64>|
-|`AlertStateMachine.last_transition_epoch`|fn|pub|159-161|pub const fn last_transition_epoch(&self) -> Option<i64>|
-|`AlertStateMachine.hysteresis_elapsed`|fn|pub|168-175|pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64|
-|`AlertStateMachine.hysteresis_remaining`|fn|pub|184-191|pub fn hysteresis_remaining(&self, hysteresis_seconds: u6...|
-|`AlertStateMachine.armed_duration`|fn|pub|198-201|pub fn armed_duration(&self, now_epoch: i64) -> u64|
-|`AlertStateMachine.evaluate`|fn|pub|217-325|pub fn evaluate(&mut self, power_watts: Option<f64>, thre...|
-|`ProlongedPhase`|enum|pub|330-343|pub enum ProlongedPhase|
-|`ProlongedPhase`|impl|priv|345-358|impl ProlongedPhase|
-|`ProlongedPhase.label`|fn|pub|349-357|pub const fn label(self) -> &'static str|
-|`is_alarm_active`|fn|pub|363-365|pub const fn is_alarm_active(self) -> bool|
-|`ProlongedTransition`|enum|pub|370-409|pub enum ProlongedTransition|
-|`ProlongedStateMachine`|struct|pub|416-427|pub struct ProlongedStateMachine|
-|`ProlongedStateMachine`|impl|priv|429-435|impl Default for ProlongedStateMachine|
-|`ProlongedStateMachine.default`|fn|priv|432-434|fn default() -> Self|
-|`ProlongedStateMachine`|impl|priv|437-744|impl ProlongedStateMachine|
-|`ProlongedStateMachine.new`|fn|pub|441-449|pub const fn new() -> Self|
-|`ProlongedStateMachine.phase`|fn|pub|454-456|pub const fn phase(&self) -> ProlongedPhase|
-|`ProlongedStateMachine.counting_since`|fn|pub|461-463|pub const fn counting_since(&self) -> Option<i64>|
-|`ProlongedStateMachine.armed_since`|fn|pub|468-470|pub const fn armed_since(&self) -> Option<i64>|
-|`ProlongedStateMachine.last_transition_epoch`|fn|pub|475-477|pub const fn last_transition_epoch(&self) -> Option<i64>|
-|`ProlongedStateMachine.hysteresis_elapsed`|fn|pub|483-493|pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64|
-|`ProlongedStateMachine.hysteresis_remaining`|fn|pub|500-509|pub fn hysteresis_remaining(&self, hysteresis_seconds: u6...|
-|`ProlongedStateMachine.counting_elapsed`|fn|pub|515-518|pub fn counting_elapsed(&self, now_epoch: i64) -> u64|
-|`ProlongedStateMachine.counting_remaining`|fn|pub|525-532|pub fn counting_remaining(&self, prolonged_seconds: u64, ...|
-|`ProlongedStateMachine.armed_duration`|fn|pub|538-541|pub fn armed_duration(&self, now_epoch: i64) -> u64|
-|`ProlongedStateMachine.evaluate`|fn|pub|554-743|pub fn evaluate(&mut self, power_watts: Option<f64>, thre...|
-|`AlertSettings`|struct|priv|748-773|struct AlertSettings|
-|`AlertSettings`|impl|priv|775-848|impl AlertSettings|
-|`AlertSettings.load`|fn|priv|781-834|fn load(context: &ServiceContext) -> Result<Self, Service...|
-|`AlertSettings.pushover_configured`|fn|priv|838-840|fn pushover_configured(&self) -> bool|
-|`AlertSettings.alarm_target`|fn|priv|844-847|fn alarm_target(&self) -> Option<(SocketAddr, u8, u16)>|
-|`AlertTelemetry`|struct|priv|852-869|struct AlertTelemetry|
-|`format_notification`|fn|pub|883-924|pub fn format_notification(transition: AlertTransition, t...|
-|`format_prolonged_notification`|fn|pub|939-1015|pub fn format_prolonged_notification(transition: Prolonge...|
-|`deactivate_relay_with_retry`|fn|priv|1026-1053|fn deactivate_relay_with_retry(bus: &ModbusBus, target: (...|
-|`activate_relay`|fn|priv|1061-1082|fn activate_relay(bus: &ModbusBus, target: (SocketAddr, u...|
-|`publish`|fn|priv|1092-1151|fn publish(context: &ServiceContext, settings: &AlertSett...|
-|`Alerting`|struct|pub|1157-1160|pub struct Alerting|
-|`Alerting`|impl|priv|1162-1367|impl Alerting|
-|`Alerting.new`|fn|pub|1166-1170|pub fn new() -> Self|
-|`Alerting.with_sender`|fn|pub|1176-1178|pub fn with_sender(sender: Arc<dyn PushoverSender>) -> Self|
-|`Alerting.dispatch_pushover`|fn|priv|1185-1239|fn dispatch_pushover(&self, settings: &AlertSettings, tra...|
-|`Alerting.dispatch_prolonged_pushover`|fn|priv|1246-1297|fn dispatch_prolonged_pushover(&self, settings: &AlertSet...|
-|`Alerting.sync_physical_alarm`|fn|priv|1308-1366|fn sync_physical_alarm(bus: &ModbusBus, settings: &AlertS...|
-|`Alerting`|impl|priv|1369-1375|impl Default for Alerting|
-|`Alerting.default`|fn|priv|1372-1374|fn default() -> Self|
-|`sleep_tick`|fn|priv|1379-1383|fn sleep_tick(stop: &StopToken)|
-|`Alerting`|impl|priv|1385-1667|impl Service for Alerting|
-|`Alerting.run`|fn|priv|1398-1666|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
+|`TICK`|const|pub|39||
+|`DISPLAY_REFRESH`|const|priv|42||
+|`DEACTIVATE_RETRIES`|const|priv|45||
+|`DEACTIVATE_RETRY_DELAY`|const|priv|48||
+|`AlertPhase`|enum|pub|52-61|pub enum AlertPhase|
+|`AlertPhase`|impl|priv|63-74|impl AlertPhase|
+|`AlertPhase.label`|fn|pub|67-73|pub const fn label(self) -> &'static str|
+|`is_alarm_active`|fn|pub|79-81|pub const fn is_alarm_active(self) -> bool|
+|`AlertTransition`|enum|pub|86-105|pub enum AlertTransition|
+|`AlertStateMachine`|struct|pub|111-120|pub struct AlertStateMachine|
+|`AlertStateMachine`|impl|priv|122-128|impl Default for AlertStateMachine|
+|`AlertStateMachine.default`|fn|priv|125-127|fn default() -> Self|
+|`AlertStateMachine`|impl|priv|130-327|impl AlertStateMachine|
+|`AlertStateMachine.new`|fn|pub|134-141|pub const fn new() -> Self|
+|`AlertStateMachine.phase`|fn|pub|146-148|pub const fn phase(&self) -> AlertPhase|
+|`AlertStateMachine.armed_since`|fn|pub|153-155|pub const fn armed_since(&self) -> Option<i64>|
+|`AlertStateMachine.last_transition_epoch`|fn|pub|160-162|pub const fn last_transition_epoch(&self) -> Option<i64>|
+|`AlertStateMachine.hysteresis_elapsed`|fn|pub|169-176|pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64|
+|`AlertStateMachine.hysteresis_remaining`|fn|pub|185-192|pub fn hysteresis_remaining(&self, hysteresis_seconds: u6...|
+|`AlertStateMachine.armed_duration`|fn|pub|199-202|pub fn armed_duration(&self, now_epoch: i64) -> u64|
+|`AlertStateMachine.evaluate`|fn|pub|218-326|pub fn evaluate(&mut self, power_watts: Option<f64>, thre...|
+|`ProlongedPhase`|enum|pub|331-344|pub enum ProlongedPhase|
+|`ProlongedPhase`|impl|priv|346-359|impl ProlongedPhase|
+|`ProlongedPhase.label`|fn|pub|350-358|pub const fn label(self) -> &'static str|
+|`is_alarm_active`|fn|pub|364-366|pub const fn is_alarm_active(self) -> bool|
+|`ProlongedTransition`|enum|pub|371-410|pub enum ProlongedTransition|
+|`ProlongedStateMachine`|struct|pub|417-428|pub struct ProlongedStateMachine|
+|`ProlongedStateMachine`|impl|priv|430-436|impl Default for ProlongedStateMachine|
+|`ProlongedStateMachine.default`|fn|priv|433-435|fn default() -> Self|
+|`ProlongedStateMachine`|impl|priv|438-745|impl ProlongedStateMachine|
+|`ProlongedStateMachine.new`|fn|pub|442-450|pub const fn new() -> Self|
+|`ProlongedStateMachine.phase`|fn|pub|455-457|pub const fn phase(&self) -> ProlongedPhase|
+|`ProlongedStateMachine.counting_since`|fn|pub|462-464|pub const fn counting_since(&self) -> Option<i64>|
+|`ProlongedStateMachine.armed_since`|fn|pub|469-471|pub const fn armed_since(&self) -> Option<i64>|
+|`ProlongedStateMachine.last_transition_epoch`|fn|pub|476-478|pub const fn last_transition_epoch(&self) -> Option<i64>|
+|`ProlongedStateMachine.hysteresis_elapsed`|fn|pub|484-494|pub fn hysteresis_elapsed(&self, now_epoch: i64) -> u64|
+|`ProlongedStateMachine.hysteresis_remaining`|fn|pub|501-510|pub fn hysteresis_remaining(&self, hysteresis_seconds: u6...|
+|`ProlongedStateMachine.counting_elapsed`|fn|pub|516-519|pub fn counting_elapsed(&self, now_epoch: i64) -> u64|
+|`ProlongedStateMachine.counting_remaining`|fn|pub|526-533|pub fn counting_remaining(&self, prolonged_seconds: u64, ...|
+|`ProlongedStateMachine.armed_duration`|fn|pub|539-542|pub fn armed_duration(&self, now_epoch: i64) -> u64|
+|`ProlongedStateMachine.evaluate`|fn|pub|555-744|pub fn evaluate(&mut self, power_watts: Option<f64>, thre...|
+|`AlertSettings`|struct|priv|749-774|struct AlertSettings|
+|`AlertSettings`|impl|priv|776-849|impl AlertSettings|
+|`AlertSettings.load`|fn|priv|782-835|fn load(context: &ServiceContext) -> Result<Self, Service...|
+|`AlertSettings.pushover_configured`|fn|priv|839-841|fn pushover_configured(&self) -> bool|
+|`AlertSettings.alarm_target`|fn|priv|845-848|fn alarm_target(&self) -> Option<(SocketAddr, u8, u16)>|
+|`AlertTelemetry`|struct|priv|853-870|struct AlertTelemetry|
+|`PushoverTickTracker`|struct|priv|876-885|struct PushoverTickTracker|
+|`PushoverTickTracker`|impl|priv|887-899|impl PushoverTickTracker|
+|`PushoverTickTracker.record`|fn|priv|892-898|fn record(&mut self, event: &'static str, epoch: i64, out...|
+|`apply`|fn|priv|907-926|fn apply(&self, telemetry: &mut AlertTelemetry)|
+|`format_notification`|fn|pub|941-982|pub fn format_notification(transition: AlertTransition, t...|
+|`format_prolonged_notification`|fn|pub|997-1073|pub fn format_prolonged_notification(transition: Prolonge...|
+|`deactivate_relay_with_retry`|fn|priv|1084-1111|fn deactivate_relay_with_retry(bus: &ModbusBus, target: (...|
+|`activate_relay`|fn|priv|1119-1140|fn activate_relay(bus: &ModbusBus, target: (SocketAddr, u...|
+|`publish`|fn|priv|1150-1209|fn publish(context: &ServiceContext, settings: &AlertSett...|
+|`Alerting`|struct|pub|1215-1218|pub struct Alerting|
+|`Alerting`|impl|priv|1220-1423|impl Alerting|
+|`Alerting.new`|fn|pub|1224-1228|pub fn new() -> Self|
+|`Alerting.with_sender`|fn|pub|1234-1236|pub fn with_sender(sender: Arc<dyn PushoverSender>) -> Self|
+|`Alerting.dispatch_pushover`|fn|priv|1243-1296|fn dispatch_pushover(&self, settings: &AlertSettings, tra...|
+|`Alerting.dispatch_prolonged_pushover`|fn|priv|1303-1353|fn dispatch_prolonged_pushover(&self, settings: &AlertSet...|
+|`Alerting.sync_physical_alarm`|fn|priv|1364-1422|fn sync_physical_alarm(bus: &ModbusBus, settings: &AlertS...|
+|`Alerting`|impl|priv|1425-1431|impl Default for Alerting|
+|`Alerting.default`|fn|priv|1428-1430|fn default() -> Self|
+|`sleep_tick`|fn|priv|1435-1439|fn sleep_tick(stop: &StopToken)|
+|`Alerting`|impl|priv|1441-1753|impl Service for Alerting|
+|`Alerting.run`|fn|priv|1454-1752|fn run(&self, context: ServiceContext) -> Result<(), Serv...|
 
 
 ---
@@ -4067,7 +4094,7 @@ size).
 
 ---
 
-# app.js | JavaScript | 3820L | 124 symbols | 0 imports | 111 comments
+# app.js | JavaScript | 3823L | 124 symbols | 0 imports | 111 comments
 > Path: `src/eastronsdmmonitor/service/web/app.js`
 - @brief Reverse-proxy-ready, multi-device PWA status application for Eastron SDM Monitor.
 - @details Uses strictly relative same-origin endpoints (`./api/*`, `./sw.js`) with
@@ -4586,33 +4613,33 @@ same-origin `fetch` and one `#push-status-text` update through `updatePushUi`.
 - @return {Promise<void>} Resolves once the server dispatch report returns.
 - @satisfies REQ-117 REQ-120 REQ-152 REQ-154
 
-### fn `function maybeNotifyForeground(alerting)` (L2702-2757)
+### fn `function maybeNotifyForeground(alerting)` (L2702-2760)
 - @brief Emit a deduplicated foreground browser notification on alert edge transitions when no push subscription is active.
 - @param {object|null} alerting Current alerting snapshot.
-- @satisfies REQ-160
+- @satisfies REQ-102 REQ-158 REQ-159 REQ-160
 
-### fn `function setConnection(text, online)` (L2764-2770)
+### fn `function setConnection(text, online)` (L2767-2773)
 - @brief Update the top-level connection status badge.
 - @param {string} text Status description.
 - @param {boolean} online True when the latest poll succeeded.
 
-### fn `function formatBytes(bytes)` (L2777-2786)
+### fn `function formatBytes(bytes)` (L2780-2789)
 - @brief Format a byte count into binary units.
 - @param {number} bytes Byte count to format.
 - @return {string} Human-readable size text.
 
-### fn `function formatUptime(seconds)` (L2793-2800)
+### fn `function formatUptime(seconds)` (L2796-2803)
 - @brief Format an elapsed second count as H:MM:SS.
 - @param {number} seconds Duration in seconds.
 - @return {string} Formatted duration string.
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L2798-2806)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L2801-2809)
 
-### fn `function renderApplication(application)` (L2806-2830)
+### fn `function renderApplication(application)` (L2809-2833)
 - @brief Render the application metadata and redacted effective configuration.
 - @param {object} application Application record from `./api/status`.
 
-### fn `function renderMeters(view)` (L2842-2916)
+### fn `function renderMeters(view)` (L2845-2919)
 - @brief Render only cached measurements; null is unavailable and zero is a reading (REQ-096, REQ-097).
 - @details Displays configured meter label as card title with raw device ID as subtitle,
 falling back to device ID when unlabeled, updates `appState.latestMeters`
@@ -4622,7 +4649,7 @@ the previous poll. Complexity: O(devices). Side effects: updates `appState.lates
 - @return {boolean} `true` when the device-to-label mapping changed compared to the previous poll.
 - @satisfies REQ-096 REQ-097 REQ-132
 
-### fn `function renderGaugeMeters(view)` (L2927-3009)
+### fn `function renderGaugeMeters(view)` (L2930-3012)
 - @brief Render compact per-sensor live detail tiles beneath the Dashboard gauge KPI boxes with History color parity (REQ-128, REQ-145).
 - @details Displays one `.gauge-meter` tile per configured meter with theme-synchronized left accent border and swatch,
 configured meter label (falling back to raw ID), live Active power, positive load share percentage, and
@@ -4631,67 +4658,67 @@ Complexity: O(devices). Side effects: mutates `#gauge-meters` DOM subtree and `h
 - @param {object|null|undefined} view REST `application.meters` snapshot containing `devices` and `totals`.
 - @satisfies REQ-128 REQ-145
 
-### fn `function alertStateLabel(state)` (L3016-3027)
+### fn `function alertStateLabel(state)` (L3019-3030)
 - @brief Map one alerting FSM state token to a human-readable badge label.
 - @param {string} state Canonical state (`normal`, `arming`, `armed`, `disarming`).
 - @return {string} Display label.
 
-### fn `function prolongedStateLabel(state)` (L3034-3049)
+### fn `function prolongedStateLabel(state)` (L3037-3052)
 - @brief Map one prolonged-tolerance FSM state token to a human-readable label (REQ-110, REQ-157).
 - @param {string} state Canonical prolonged state.
 - @return {string} Display label.
 
-### fn `function renderAlerting(alerting)` (L3056-3206)
+### fn `function renderAlerting(alerting)` (L3059-3209)
 - @brief Render configured alerting settings, live state, hysteresis progress, Pushover, RS-485 physical alarm, and redacted Web Push status (REQ-110).
 - @param {object|null|undefined} alerting REST snapshot from `application.alerting`.
 - @satisfies REQ-110
 
-### fn `function renderThreads(threads)` (L3212-3240)
+### fn `function renderThreads(threads)` (L3215-3243)
 - @brief Render the service thread registry table.
 - @param {Array<object>} threads Slot status records from `./api/status`.
 
-### fn `function renderSystem(system)` (L3246-3265)
+### fn `function renderSystem(system)` (L3249-3268)
 - @brief Render CPU, load average, and memory utilization gauges.
 - @param {object|null} system System metrics snapshot from `./api/status`.
 
-### fn `function renderClock(epoch)` (L3271-3284)
+### fn `function renderClock(epoch)` (L3274-3287)
 - @brief Render the local and UTC clock header.
 - @param {number} epoch Epoch seconds from REST or 0 for local wall clock.
 
-### fn `const pad = (value) => String(value).padStart(2, "0")` (L3276-3291)
+### fn `const pad = (value) => String(value).padStart(2, "0")` (L3279-3294)
 
-### fn `async function fetchStatus()` (L3291-3306)
+### fn `async function fetchStatus()` (L3294-3309)
 - @brief Fetch the cached status JSON document from `./api/status` with same-origin credentials (REQ-069, REQ-077, REQ-120).
 - @return {Promise<object>} Parsed status document.
 - @satisfies REQ-069 REQ-077 REQ-120
 
-### fn `function resolveLivePowerWatts(application)` (L3313-3327)
+### fn `function resolveLivePowerWatts(application)` (L3316-3330)
 - @brief Extract live combined active power in Watts from status payload.
 - @param {object} application Application object from `/api/status`.
 - @return {number|null} Active power in Watts or `null`.
 
-### fn `async function poll()` (L3333-3387)
+### fn `async function poll()` (L3336-3390)
 - @brief Execute one status poll cycle and refresh all dashboard panels (REQ-077).
 - @satisfies REQ-077
 
-### fn `function setActiveTab(tab)` (L3393-3404)
+### fn `function setActiveTab(tab)` (L3396-3407)
 - @brief Switch active mobile bottom tab (`dashboard`, `history`, `meters`, `system`).
 - @param {string} tab Target tab identifier.
 
-### fn `function bindControls()` (L3409-3762)
+### fn `function bindControls()` (L3412-3765)
 - @brief Wire all interactive UI event listeners cleanly (idempotent on startup).
 
-### fn `const on = (el, eventName, handler) =>` (L3410-3414)
+### fn `const on = (el, eventName, handler) =>` (L3413-3417)
 
-### fn `const focusThemeButton = (setting) =>` (L3424-3431)
+### fn `const focusThemeButton = (setting) =>` (L3427-3434)
 
-### fn `const handleThemeKeydown = (event) =>` (L3433-3449)
+### fn `const handleThemeKeydown = (event) =>` (L3436-3452)
 
-### fn `const readSwitchRect = () =>` (L3468-3484)
+### fn `const readSwitchRect = () =>` (L3471-3487)
 
-### fn `const resetThemeDrag = (pointerId) =>` (L3470-3484)
+### fn `const resetThemeDrag = (pointerId) =>` (L3473-3487)
 
-### fn `const refreshProfile = () =>` (L3756-3759)
+### fn `const refreshProfile = () =>` (L3759-3762)
 
 ## Symbol Index
 |Symbol|Kind|Vis|Lines|Sig|
@@ -4794,32 +4821,32 @@ Complexity: O(devices). Side effects: mutates `#gauge-meters` DOM subtree and `h
 |`toggleWebPushSubscription`|fn||2533-2623|async function toggleWebPushSubscription()|
 |`testNotificationFeedback`|fn||2635-2664|function testNotificationFeedback(report)|
 |`sendTestNotification`|fn||2675-2695|async function sendTestNotification()|
-|`maybeNotifyForeground`|fn||2702-2757|function maybeNotifyForeground(alerting)|
-|`setConnection`|fn||2764-2770|function setConnection(text, online)|
-|`formatBytes`|fn||2777-2786|function formatBytes(bytes)|
-|`formatUptime`|fn||2793-2800|function formatUptime(seconds)|
-|`pad`|fn||2798-2806|const pad = (value) => String(value).padStart(2, "0")|
-|`renderApplication`|fn||2806-2830|function renderApplication(application)|
-|`renderMeters`|fn||2842-2916|function renderMeters(view)|
-|`renderGaugeMeters`|fn||2927-3009|function renderGaugeMeters(view)|
-|`alertStateLabel`|fn||3016-3027|function alertStateLabel(state)|
-|`prolongedStateLabel`|fn||3034-3049|function prolongedStateLabel(state)|
-|`renderAlerting`|fn||3056-3206|function renderAlerting(alerting)|
-|`renderThreads`|fn||3212-3240|function renderThreads(threads)|
-|`renderSystem`|fn||3246-3265|function renderSystem(system)|
-|`renderClock`|fn||3271-3284|function renderClock(epoch)|
-|`pad`|fn||3276-3291|const pad = (value) => String(value).padStart(2, "0")|
-|`fetchStatus`|fn||3291-3306|async function fetchStatus()|
-|`resolveLivePowerWatts`|fn||3313-3327|function resolveLivePowerWatts(application)|
-|`poll`|fn||3333-3387|async function poll()|
-|`setActiveTab`|fn||3393-3404|function setActiveTab(tab)|
-|`bindControls`|fn||3409-3762|function bindControls()|
-|`on`|fn||3410-3414|const on = (el, eventName, handler) =>|
-|`focusThemeButton`|fn||3424-3431|const focusThemeButton = (setting) =>|
-|`handleThemeKeydown`|fn||3433-3449|const handleThemeKeydown = (event) =>|
-|`readSwitchRect`|fn||3468-3484|const readSwitchRect = () =>|
-|`resetThemeDrag`|fn||3470-3484|const resetThemeDrag = (pointerId) =>|
-|`refreshProfile`|fn||3756-3759|const refreshProfile = () =>|
+|`maybeNotifyForeground`|fn||2702-2760|function maybeNotifyForeground(alerting)|
+|`setConnection`|fn||2767-2773|function setConnection(text, online)|
+|`formatBytes`|fn||2780-2789|function formatBytes(bytes)|
+|`formatUptime`|fn||2796-2803|function formatUptime(seconds)|
+|`pad`|fn||2801-2809|const pad = (value) => String(value).padStart(2, "0")|
+|`renderApplication`|fn||2809-2833|function renderApplication(application)|
+|`renderMeters`|fn||2845-2919|function renderMeters(view)|
+|`renderGaugeMeters`|fn||2930-3012|function renderGaugeMeters(view)|
+|`alertStateLabel`|fn||3019-3030|function alertStateLabel(state)|
+|`prolongedStateLabel`|fn||3037-3052|function prolongedStateLabel(state)|
+|`renderAlerting`|fn||3059-3209|function renderAlerting(alerting)|
+|`renderThreads`|fn||3215-3243|function renderThreads(threads)|
+|`renderSystem`|fn||3249-3268|function renderSystem(system)|
+|`renderClock`|fn||3274-3287|function renderClock(epoch)|
+|`pad`|fn||3279-3294|const pad = (value) => String(value).padStart(2, "0")|
+|`fetchStatus`|fn||3294-3309|async function fetchStatus()|
+|`resolveLivePowerWatts`|fn||3316-3330|function resolveLivePowerWatts(application)|
+|`poll`|fn||3336-3390|async function poll()|
+|`setActiveTab`|fn||3396-3407|function setActiveTab(tab)|
+|`bindControls`|fn||3412-3765|function bindControls()|
+|`on`|fn||3413-3417|const on = (el, eventName, handler) =>|
+|`focusThemeButton`|fn||3427-3434|const focusThemeButton = (setting) =>|
+|`handleThemeKeydown`|fn||3436-3452|const handleThemeKeydown = (event) =>|
+|`readSwitchRect`|fn||3471-3487|const readSwitchRect = () =>|
+|`resetThemeDrag`|fn||3473-3487|const resetThemeDrag = (pointerId) =>|
+|`refreshProfile`|fn||3759-3762|const refreshProfile = () =>|
 
 
 ---
@@ -4891,7 +4918,7 @@ Complexity: O(assets). Side effects: populates CacheStorage.
 
 ---
 
-# web_push.rs | Rust | 1484L | 67 symbols | 22 imports | 300 comments
+# web_push.rs | Rust | 1586L | 70 symbols | 22 imports | 328 comments
 > Path: `src/eastronsdmmonitor/service/web_push.rs`
 
 ## Imports
@@ -5030,7 +5057,7 @@ Complexity: O(body length).
 ### fn `fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result` `priv` (L291-303)
 - @brief Format a redacted debug representation without exposing VAPID private keys or subscriptions (REQ-119).
 
-### impl `impl WebPushManager` `priv` (L303-846)
+### impl `impl WebPushManager` `priv` (L303-903)
 - @brief Resolve the canonical Web Push persistence path under a home directory (DES-132).
 - @param home User home directory.
 - @return `<home>/.config/eastronsdmmonitor/webpush.json`.
@@ -5070,27 +5097,31 @@ Complexity: O(subscriptions).
   - @return `(removed, remaining_count)`.
   - @exception String On empty endpoint or persistence failure.
   - @satisfies DES-132 REQ-117
-- fn `pub fn send_alert(&self, transition: AlertTransition, threshold_watts: u16, logger: &SyslogLogger,) -> Option<WebPushDispatchReport>` (L538-568)
-  - @brief Dispatch a Web Push notification for a confirmed alert transition (REQ-118).
+- fn `pub fn send_alert(&self, transition: AlertTransition, threshold_watts: u16, alarm_active: bool, logger: &SyslogLogger,) -> Option<WebPushDispatchReport>` (L540-571)
+  - @brief Dispatch a Web Push notification for a confirmed alert transition (REQ-118, REQ-123).
   - @details Fires independently of Pushover configuration; no-op for `AlertTransition::None`.
+Uses `alarm_active` to compute an aggregate `badge_count` across both alerting curves.
 Complexity: O(subscriptions).
   - @param transition Confirmed `Armed` or `Disarmed` transition.
   - @param threshold_watts Configured power threshold in Watts.
+  - @param alarm_active Whether either alerting curve currently has an active alarm (`Armed`/`Disarming`).
   - @param logger Logger receiving notices/warnings (never logging endpoints or keys, REQ-119).
   - @return Dispatch report, or `None` when `transition` is `AlertTransition::None`.
-  - @satisfies REQ-118 REQ-119
-- fn `pub fn send_prolonged_alert(&self, transition: ProlongedTransition, threshold_watts: u16, prolonged_minutes: u16, logger: &SyslogLogger,) -> Option<WebPushDispatchReport>` (L580-616)
-  - @brief Dispatch a Web Push notification for a confirmed prolonged-tolerance transition (REQ-118, REQ-158, REQ-159).
+  - @satisfies REQ-118 REQ-119 REQ-123
+- fn `pub fn send_prolonged_alert(&self, transition: ProlongedTransition, threshold_watts: u16, prolonged_minutes: u16, alarm_active: bool, logger: &SyslogLogger,) -> Option<WebPushDispatchReport>` (L585-627)
+  - @brief Dispatch a Web Push notification for a confirmed prolonged-tolerance transition (REQ-118, REQ-123, REQ-158, REQ-159).
   - @details Fires independently of Pushover configuration; no-op for `ProlongedTransition::None`.
-Uses `high` urgency only on expiry alarm activation and `normal` urgency on start/recovery.
+Uses `high` urgency only on expiry alarm activation and `normal` urgency on start/recovery,
+and computes `badge_count` from aggregate `alarm_active` across both alerting curves.
 Complexity: O(subscriptions).
   - @param transition Confirmed prolonged-tolerance transition.
   - @param threshold_watts Configured prolonged-tolerance threshold in Watts.
   - @param prolonged_minutes Configured prolonged-tolerance countdown in minutes.
+  - @param alarm_active Whether either alerting curve currently has an active alarm (`Armed`/`Disarming`).
   - @param logger Logger receiving notices/warnings (never logging endpoints or keys, REQ-119).
   - @return Dispatch report, or `None` when `transition` is `ProlongedTransition::None`.
-  - @satisfies REQ-118 REQ-119 REQ-158 REQ-159
-- fn `pub fn send_update_notification(&self, from_version: &str, to_version: &str, target: &str, restart_mode: &str, logger: &SyslogLogger,) -> WebPushDispatchReport` (L631-671)
+  - @satisfies REQ-118 REQ-119 REQ-123 REQ-158 REQ-159
+- fn `pub fn send_update_notification(&self, from_version: &str, to_version: &str, target: &str, restart_mode: &str, logger: &SyslogLogger,) -> WebPushDispatchReport` (L642-682)
   - @brief Dispatch a post-restart auto-update Web Push notification to all active subscribers (PRJ-015, REQ-143).
   - @details Fires independently of Pushover configuration with urgency `normal`,
 pruning `404`/`410` expired subscriptions via `dispatch_payload` and
@@ -5104,14 +5135,14 @@ Complexity: O(subscriptions x payload size).
   - @param logger Logger receiving debug, notice, and warning records.
   - @return Dispatch summary report.
   - @satisfies PRJ-015 REQ-119 REQ-143
-- fn `pub fn send_test(&self, forwarded_host: Option<&str>) -> WebPushDispatchReport` (L679-703)
+- fn `pub fn send_test(&self, forwarded_host: Option<&str>) -> WebPushDispatchReport` (L690-714)
   - @brief Broadcast the test Web Push notification to every active subscriber (REQ-117, REQ-152).
   - @details No per-endpoint targeting exists: every registered subscription receives the
 notification with urgency `high`. Complexity: O(subscriptions x payload size).
   - @param forwarded_host Optional proxy host refreshing the VAPID `sub` claim.
   - @return Dispatch summary report.
   - @satisfies REQ-117 REQ-118 REQ-152
-- fn `pub fn dispatch_payload(&self, payload: &WebPushPayload, urgency: &'static str,) -> WebPushDispatchReport` (L713-819)
+- fn `pub fn dispatch_payload(&self, payload: &WebPushPayload, urgency: &'static str,) -> WebPushDispatchReport` (L724-830)
   - @brief Encrypt and dispatch `payload` to every subscription, pruning `404`/`410` entries (REQ-118, REQ-152).
   - @details Releases the state mutex before performing any blocking HTTP I/O so
 `/api/status` and concurrent subscriptions never stall behind network calls.
@@ -5120,29 +5151,41 @@ Complexity: O(subscriptions x payload size).
   - @param urgency Push urgency header value (`high` or `normal`).
   - @return Summary of sent, pruned, failed, and remaining subscriptions.
   - @satisfies DES-131 REQ-118 REQ-119 REQ-152
-- fn `pub fn status_json(&self) -> Value` (L828-845)
+- fn `pub fn reconcile_batch_telemetry(&self, reports: &[(&str, &WebPushDispatchReport)])` (L839-876)
+  - @brief Reconcile redacted Web Push telemetry across multiple same-tick dispatches (REQ-109, REQ-118, REQ-119).
+  - @details Prevents a later same-tick success from silently clearing a failure recorded by an
+earlier dispatch in the same alerting evaluation tick. Aggregates delivery counts
+and preserves sanitized per-event error descriptions without exposing endpoints or keys.
+Complexity: O(reports.len()).
+  - @param reports Slice of `(event_label, dispatch_report)` pairs executed within one tick.
+  - @satisfies REQ-109 REQ-118 REQ-119
+- fn `pub fn status_json(&self) -> Value` (L885-902)
 
-### fn `pub fn format_alert_payload(transition: AlertTransition, threshold_watts: u16,) -> Option<WebPushPayload>` `#[must_use]` (L854-889)
+### fn `pub fn format_alert_payload(transition: AlertTransition, threshold_watts: u16,) -> Option<WebPushPayload>` `#[must_use]` (L911-920)
 
-### fn `pub fn format_prolonged_payload(transition: ProlongedTransition, threshold_watts: u16, prolonged_minutes: u16,) -> Option<WebPushPayload>` `#[must_use]` (L898-964)
+### fn `pub fn format_alert_payload_with_alarm_state(transition: AlertTransition, threshold_watts: u16, alarm_active: bool,) -> Option<WebPushPayload>` `#[must_use]` (L931-967)
 
-### fn `pub fn format_update_payload(from_version: &str, to_version: &str, target: &str, restart_mode: &str, at_epoch: i64,) -> WebPushPayload` `#[must_use]` (L977-994)
+### fn `pub fn format_prolonged_payload(transition: ProlongedTransition, threshold_watts: u16, prolonged_minutes: u16,) -> Option<WebPushPayload>` `#[must_use]` (L976-987)
 
-### fn `pub fn generate_vapid_keypair() -> Result<(String, String), String>` (L1000-1005)
+### fn `pub fn format_prolonged_payload_with_alarm_state(transition: ProlongedTransition, threshold_watts: u16, prolonged_minutes: u16, alarm_active: bool,) -> Option<WebPushPayload>` `#[must_use]` (L999-1066)
+
+### fn `pub fn format_update_payload(from_version: &str, to_version: &str, target: &str, restart_mode: &str, at_epoch: i64,) -> WebPushPayload` `#[must_use]` (L1079-1096)
+
+### fn `pub fn generate_vapid_keypair() -> Result<(String, String), String>` (L1102-1107)
 - @brief Generate a fresh NIST P-256 VAPID keypair in safe Rust (DES-131).
 - @return `(pkcs8_der_b64url, uncompressed_public_key_65b_b64url)`.
 - @exception String On CSPRNG or keypair failure.
 - @satisfies DES-131
 
-### fn `fn load_vapid_key_file(path: &Path) -> Result<(String, String), String>` `priv` (L1009-1021)
+### fn `fn load_vapid_key_file(path: &Path) -> Result<(String, String), String>` `priv` (L1111-1123)
 - @brief Read and validate a configured, unencrypted P-256 PKCS#8 DER file.
 - @satisfies DES-132 REQ-119
 
-### fn `fn vapid_keypair_from_der(pkcs8: &[u8]) -> Result<(String, String), String>` `priv` (L1025-1036)
+### fn `fn vapid_keypair_from_der(pkcs8: &[u8]) -> Result<(String, String), String>` `priv` (L1127-1138)
 - @brief Encode a P-256 PKCS#8 private key and its verified public key for persistence.
 - @satisfies DES-131 DES-132
 
-### fn `pub fn sign_vapid_jwt(audience: &str, subject: &str, now_epoch: i64, pkcs8_b64: &str,) -> Result<String, String>` (L1048-1072)
+### fn `pub fn sign_vapid_jwt(audience: &str, subject: &str, now_epoch: i64, pkcs8_b64: &str,) -> Result<String, String>` (L1150-1174)
 - @brief Sign an RFC 8292 VAPID ES256 JWT token for one push endpoint audience (DES-131).
 - @details Uses `ECDSA_P256_SHA256_FIXED_SIGNING` producing the exact 64-byte
 IEEE P1363 `(r || s)` signature mandated by JWS ES256. Complexity: O(1).
@@ -5154,7 +5197,7 @@ IEEE P1363 `(r || s)` signature mandated by JWS ES256. Complexity: O(1).
 - @exception String On key decoding or signing failure.
 - @satisfies DES-131
 
-### fn `pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u8], auth_secret: &[u8],) -> Result<Vec<u8>, String>` (L1088-1162)
+### fn `pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u8], auth_secret: &[u8],) -> Result<Vec<u8>, String>` (L1190-1264)
 - @brief Encrypt a UTF-8 Web Push payload according to RFC 8291 (`aes128gcm`) and RFC 8188 (DES-131).
 - @details Performs ephemeral P-256 ECDH with the client's `p256dh` public key,
 derives `IKM` via HKDF-SHA256 with `auth_secret` and
@@ -5170,7 +5213,7 @@ with AES-128-GCM, and prepends the 86-byte `aes128gcm` header
 - @exception String On invalid key lengths, ECDH failure, or AEAD failure.
 - @satisfies DES-131
 
-### fn `fn build_http_request(subscription: &PushSubscription, plaintext: &[u8], pkcs8_b64: &str, public_b64: &str, subject: &str, now_epoch: i64, urgency: &'static str,) -> Result<WebPushHttpRequest, String>` `priv` (L1174-1197)
+### fn `fn build_http_request(subscription: &PushSubscription, plaintext: &[u8], pkcs8_b64: &str, public_b64: &str, subject: &str, now_epoch: i64, urgency: &'static str,) -> Result<WebPushHttpRequest, String>` `priv` (L1276-1299)
 - @brief Build a ready-to-send encrypted `WebPushHttpRequest` for one subscription.
 - @param subscription Validated client subscription.
 - @param plaintext UTF-8 JSON payload bytes.
@@ -5182,7 +5225,7 @@ with AES-128-GCM, and prepends the 86-byte `aes128gcm` header
 - @return Complete encrypted HTTP request.
 - @exception String On origin parsing, key decoding, signing, or encryption failure.
 
-### fn `pub fn validate_subscription(raw_endpoint: &str, raw_p256dh: &str, raw_auth: &str, device: &str, allow_insecure_test_endpoints: bool,) -> Result<PushSubscription, String>` (L1208-1263)
+### fn `pub fn validate_subscription(raw_endpoint: &str, raw_p256dh: &str, raw_auth: &str, device: &str, allow_insecure_test_endpoints: bool,) -> Result<PushSubscription, String>` (L1310-1365)
 - @brief Validate and normalize a client subscription submission (REQ-117).
 - @param raw_endpoint Push service URL.
 - @param raw_p256dh Client P-256 public key string.
@@ -5193,39 +5236,39 @@ with AES-128-GCM, and prepends the 86-byte `aes128gcm` header
 - @exception String On any validation failure.
 - @satisfies REQ-117
 
-### fn `pub fn extract_origin(endpoint: &str) -> Result<String, String>` (L1269-1278)
+### fn `pub fn extract_origin(endpoint: &str) -> Result<String, String>` (L1371-1380)
 - @brief Extract the `scheme://authority` origin of a push endpoint for the VAPID `aud` claim.
 - @param endpoint Validated push URL.
 - @return Origin string without path or query.
 - @exception String When the URL lacks a scheme or host.
 
-### fn `pub fn derive_vapid_subject(raw_host: Option<&str>) -> Option<String>` `#[must_use]` (L1284-1294)
+### fn `pub fn derive_vapid_subject(raw_host: Option<&str>) -> Option<String>` `#[must_use]` (L1386-1396)
 
-### fn `fn extract_host_from_authority(authority: &str) -> Result<&str, String>` `priv` (L1300-1315)
+### fn `fn extract_host_from_authority(authority: &str) -> Result<&str, String>` `priv` (L1402-1417)
 - @brief Extract the bare host (without optional `:port` or IPv6 brackets) from an authority string.
 - @param authority Authority slice `host[:port]` or `[ipv6][:port]`.
 - @return Lowercase host slice.
 - @exception String On malformed brackets or empty host.
 
-### fn `fn is_private_or_loopback_host(host: &str) -> bool` `priv` (L1320-1350)
+### fn `fn is_private_or_loopback_host(host: &str) -> bool` `priv` (L1422-1452)
 - @brief Report whether `host` targets loopback, link-local, or private network space.
 - @param host Bare hostname or IP literal.
 - @return `true` when `host` must be rejected for production Web Push endpoints.
 
-### fn `fn decode_base64_any(input: &str) -> Result<Vec<u8>, base64::DecodeError>` `priv` (L1356-1361)
+### fn `fn decode_base64_any(input: &str) -> Result<Vec<u8>, base64::DecodeError>` `priv` (L1458-1463)
 - @brief Decode base64url (padded or unpadded) or standard base64 bytes.
 - @param input Encoded string.
 - @return Decoded raw bytes.
 - @exception base64::DecodeError When none of the base64 alphabets match.
 
-### fn `fn load_store(path: &Path, allow_insecure_test_endpoints: bool) -> Result<WebPushState, String>` `priv` (L1368-1431)
+### fn `fn load_store(path: &Path, allow_insecure_test_endpoints: bool) -> Result<WebPushState, String>` `priv` (L1470-1533)
 - @brief Load persisted VAPID keys and subscriptions from `path`.
 - @param path Path to `webpush.json`.
 - @param allow_insecure_test_endpoints Validation flag for test mode.
 - @return Loaded `WebPushState`.
 - @exception String On read, parse, or key validation failure.
 
-### fn `fn save_store(path: &Path, state: &WebPushState) -> Result<(), String>` `priv` (L1442-1484)
+### fn `fn save_store(path: &Path, state: &WebPushState) -> Result<(), String>` `priv` (L1544-1586)
 - @brief Atomically persist VAPID keys and subscriptions with `0600` permissions (DES-132).
 - @details Creates parent directories if needed, writes a sibling temporary file
 with mode `0600`, fsyncs it, and renames it atomically over `path`.
@@ -5273,7 +5316,7 @@ Complexity: O(store size).
 |`WebPushManager`|struct|pub|280-287|pub struct WebPushManager|
 |`WebPushManager`|impl|priv|289-300|impl fmt::Debug for WebPushManager|
 |`fmt`|fn|priv|291-303|fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result|
-|`WebPushManager`|impl|priv|303-846|impl WebPushManager|
+|`WebPushManager`|impl|priv|303-903|impl WebPushManager|
 |`WebPushManager.default_store_path`|fn|pub|308-312|pub fn default_store_path(home: &Path) -> PathBuf|
 |`WebPushManager.default_for_home`|fn|pub|321-328|pub fn default_for_home() -> Self|
 |`WebPushManager.new`|fn|pub|340-347|pub fn new(store_path: Option<PathBuf>, sender: Arc<dyn W...|
@@ -5283,29 +5326,32 @@ Complexity: O(store size).
 |`WebPushManager.subscription_count`|fn|pub|446-451|pub fn subscription_count(&self) -> usize|
 |`WebPushManager.subscribe`|fn|pub|465-499|pub fn subscribe(&self, raw_endpoint: &str, raw_p256dh: &...|
 |`WebPushManager.unsubscribe`|fn|pub|508-528|pub fn unsubscribe(&self, endpoint: &str) -> Result<(bool...|
-|`WebPushManager.send_alert`|fn|pub|538-568|pub fn send_alert(&self, transition: AlertTransition, thr...|
-|`WebPushManager.send_prolonged_alert`|fn|pub|580-616|pub fn send_prolonged_alert(&self, transition: ProlongedT...|
-|`WebPushManager.send_update_notification`|fn|pub|631-671|pub fn send_update_notification(&self, from_version: &str...|
-|`WebPushManager.send_test`|fn|pub|679-703|pub fn send_test(&self, forwarded_host: Option<&str>) -> ...|
-|`WebPushManager.dispatch_payload`|fn|pub|713-819|pub fn dispatch_payload(&self, payload: &WebPushPayload, ...|
-|`WebPushManager.status_json`|fn|pub|828-845|pub fn status_json(&self) -> Value|
-|`format_alert_payload`|fn|pub|854-889|pub fn format_alert_payload(transition: AlertTransition, ...|
-|`format_prolonged_payload`|fn|pub|898-964|pub fn format_prolonged_payload(transition: ProlongedTran...|
-|`format_update_payload`|fn|pub|977-994|pub fn format_update_payload(from_version: &str, to_versi...|
-|`generate_vapid_keypair`|fn|pub|1000-1005|pub fn generate_vapid_keypair() -> Result<(String, String...|
-|`load_vapid_key_file`|fn|priv|1009-1021|fn load_vapid_key_file(path: &Path) -> Result<(String, St...|
-|`vapid_keypair_from_der`|fn|priv|1025-1036|fn vapid_keypair_from_der(pkcs8: &[u8]) -> Result<(String...|
-|`sign_vapid_jwt`|fn|pub|1048-1072|pub fn sign_vapid_jwt(audience: &str, subject: &str, now_...|
-|`encrypt_aes128gcm`|fn|pub|1088-1162|pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u...|
-|`build_http_request`|fn|priv|1174-1197|fn build_http_request(subscription: &PushSubscription, pl...|
-|`validate_subscription`|fn|pub|1208-1263|pub fn validate_subscription(raw_endpoint: &str, raw_p256...|
-|`extract_origin`|fn|pub|1269-1278|pub fn extract_origin(endpoint: &str) -> Result<String, S...|
-|`derive_vapid_subject`|fn|pub|1284-1294|pub fn derive_vapid_subject(raw_host: Option<&str>) -> Op...|
-|`extract_host_from_authority`|fn|priv|1300-1315|fn extract_host_from_authority(authority: &str) -> Result...|
-|`is_private_or_loopback_host`|fn|priv|1320-1350|fn is_private_or_loopback_host(host: &str) -> bool|
-|`decode_base64_any`|fn|priv|1356-1361|fn decode_base64_any(input: &str) -> Result<Vec<u8>, base...|
-|`load_store`|fn|priv|1368-1431|fn load_store(path: &Path, allow_insecure_test_endpoints:...|
-|`save_store`|fn|priv|1442-1484|fn save_store(path: &Path, state: &WebPushState) -> Resul...|
+|`WebPushManager.send_alert`|fn|pub|540-571|pub fn send_alert(&self, transition: AlertTransition, thr...|
+|`WebPushManager.send_prolonged_alert`|fn|pub|585-627|pub fn send_prolonged_alert(&self, transition: ProlongedT...|
+|`WebPushManager.send_update_notification`|fn|pub|642-682|pub fn send_update_notification(&self, from_version: &str...|
+|`WebPushManager.send_test`|fn|pub|690-714|pub fn send_test(&self, forwarded_host: Option<&str>) -> ...|
+|`WebPushManager.dispatch_payload`|fn|pub|724-830|pub fn dispatch_payload(&self, payload: &WebPushPayload, ...|
+|`WebPushManager.reconcile_batch_telemetry`|fn|pub|839-876|pub fn reconcile_batch_telemetry(&self, reports: &[(&str,...|
+|`WebPushManager.status_json`|fn|pub|885-902|pub fn status_json(&self) -> Value|
+|`format_alert_payload`|fn|pub|911-920|pub fn format_alert_payload(transition: AlertTransition, ...|
+|`format_alert_payload_with_alarm_state`|fn|pub|931-967|pub fn format_alert_payload_with_alarm_state(transition: ...|
+|`format_prolonged_payload`|fn|pub|976-987|pub fn format_prolonged_payload(transition: ProlongedTran...|
+|`format_prolonged_payload_with_alarm_state`|fn|pub|999-1066|pub fn format_prolonged_payload_with_alarm_state(transiti...|
+|`format_update_payload`|fn|pub|1079-1096|pub fn format_update_payload(from_version: &str, to_versi...|
+|`generate_vapid_keypair`|fn|pub|1102-1107|pub fn generate_vapid_keypair() -> Result<(String, String...|
+|`load_vapid_key_file`|fn|priv|1111-1123|fn load_vapid_key_file(path: &Path) -> Result<(String, St...|
+|`vapid_keypair_from_der`|fn|priv|1127-1138|fn vapid_keypair_from_der(pkcs8: &[u8]) -> Result<(String...|
+|`sign_vapid_jwt`|fn|pub|1150-1174|pub fn sign_vapid_jwt(audience: &str, subject: &str, now_...|
+|`encrypt_aes128gcm`|fn|pub|1190-1264|pub fn encrypt_aes128gcm(plaintext: &[u8], ua_public: &[u...|
+|`build_http_request`|fn|priv|1276-1299|fn build_http_request(subscription: &PushSubscription, pl...|
+|`validate_subscription`|fn|pub|1310-1365|pub fn validate_subscription(raw_endpoint: &str, raw_p256...|
+|`extract_origin`|fn|pub|1371-1380|pub fn extract_origin(endpoint: &str) -> Result<String, S...|
+|`derive_vapid_subject`|fn|pub|1386-1396|pub fn derive_vapid_subject(raw_host: Option<&str>) -> Op...|
+|`extract_host_from_authority`|fn|priv|1402-1417|fn extract_host_from_authority(authority: &str) -> Result...|
+|`is_private_or_loopback_host`|fn|priv|1422-1452|fn is_private_or_loopback_host(host: &str) -> bool|
+|`decode_base64_any`|fn|priv|1458-1463|fn decode_base64_any(input: &str) -> Result<Vec<u8>, base...|
+|`load_store`|fn|priv|1470-1533|fn load_store(path: &Path, allow_insecure_test_endpoints:...|
+|`save_store`|fn|priv|1544-1586|fn save_store(path: &Path, state: &WebPushState) -> Resul...|
 
 
 ---
@@ -5865,8 +5911,8 @@ skeleton module stays a valid, testable library unit.
 | **DES-102** | `src/eastronsdmmonitor/config_render.rs:TABLE_GLYPHS (L57)`, `src/eastronsdmmonitor/config_render.rs:format_table (L150)` |
 | **DES-111** | `src/eastronsdmmonitor/mod.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)` |
 | **DES-112** | `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
-| **DES-113** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:new (L1080)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
-| **DES-114** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:wait_retry_settle (L53)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L907)`, `src/eastronsdmmonitor/service/http.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
+| **DES-113** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:new (L1080)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
+| **DES-114** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:wait_retry_settle (L53)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L907)`, `src/eastronsdmmonitor/service/http.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
 | **DES-115** | `src/eastronsdmmonitor/service/http.rs (file)` |
 | **DES-116** | `src/eastronsdmmonitor/service/http.rs (file)`, `src/eastronsdmmonitor/service/signal_hub.rs (file)` |
 | **DES-117** | `src/eastronsdmmonitor/service/syslog.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs:open (L159)` |
@@ -5874,12 +5920,12 @@ skeleton module stays a valid, testable library unit.
 | **DES-119** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/sw.js (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
 | **DES-124** | `src/eastronsdmmonitor/service/rest_api.rs (file)` |
 | **DES-126** | `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/mod.rs (file)` |
-| **DES-127** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs (file)` |
+| **DES-127** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs (file)` |
 | **DES-128** | `src/eastronsdmmonitor/service/syslog.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
 | **DES-129** | `src/eastronsdmmonitor/service/http.rs (file)`, `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_head (L460)` |
 | **DES-130** | `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
-| **DES-131** | `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send (L208)`, `src/eastronsdmmonitor/service/web_push.rs:default_for_home (L321)`, `src/eastronsdmmonitor/service/web_push.rs:new (L340)`, `src/eastronsdmmonitor/service/web_push.rs:initialize (L375)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L713)`, `src/eastronsdmmonitor/service/web_push.rs:generate_vapid_keypair (L1000)`, `src/eastronsdmmonitor/service/web_push.rs:vapid_keypair_from_der (L1025)`, `src/eastronsdmmonitor/service/web_push.rs:sign_vapid_jwt (L1048)`, `src/eastronsdmmonitor/service/web_push.rs:encrypt_aes128gcm (L1088)` |
-| **DES-132** | `src/eastronsdmmonitor/config.rs:validate_vapid_subject (L511)`, `src/eastronsdmmonitor/config.rs:WEB_PUSH (L752)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L779)`, `src/eastronsdmmonitor/service/lifecycle.rs:run_until_signal (L206)`, `src/eastronsdmmonitor/service/lifecycle.rs:reload_configuration (L380)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:default_for_home (L321)`, `src/eastronsdmmonitor/service/web_push.rs:new (L340)`, `src/eastronsdmmonitor/service/web_push.rs:from_config (L355)`, `src/eastronsdmmonitor/service/web_push.rs:initialize (L375)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L465)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L508)`, `src/eastronsdmmonitor/service/web_push.rs:load_vapid_key_file (L1009)`, `src/eastronsdmmonitor/service/web_push.rs:vapid_keypair_from_der (L1025)`, `src/eastronsdmmonitor/service/web_push.rs:save_store (L1442)` |
+| **DES-131** | `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send (L208)`, `src/eastronsdmmonitor/service/web_push.rs:default_for_home (L321)`, `src/eastronsdmmonitor/service/web_push.rs:new (L340)`, `src/eastronsdmmonitor/service/web_push.rs:initialize (L375)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L724)`, `src/eastronsdmmonitor/service/web_push.rs:generate_vapid_keypair (L1102)`, `src/eastronsdmmonitor/service/web_push.rs:vapid_keypair_from_der (L1127)`, `src/eastronsdmmonitor/service/web_push.rs:sign_vapid_jwt (L1150)`, `src/eastronsdmmonitor/service/web_push.rs:encrypt_aes128gcm (L1190)` |
+| **DES-132** | `src/eastronsdmmonitor/config.rs:validate_vapid_subject (L511)`, `src/eastronsdmmonitor/config.rs:WEB_PUSH (L752)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L779)`, `src/eastronsdmmonitor/service/lifecycle.rs:run_until_signal (L206)`, `src/eastronsdmmonitor/service/lifecycle.rs:reload_configuration (L380)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:default_for_home (L321)`, `src/eastronsdmmonitor/service/web_push.rs:new (L340)`, `src/eastronsdmmonitor/service/web_push.rs:from_config (L355)`, `src/eastronsdmmonitor/service/web_push.rs:initialize (L375)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L465)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L508)`, `src/eastronsdmmonitor/service/web_push.rs:load_vapid_key_file (L1111)`, `src/eastronsdmmonitor/service/web_push.rs:vapid_keypair_from_der (L1127)`, `src/eastronsdmmonitor/service/web_push.rs:save_store (L1544)` |
 | **DES-133** | `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:snapshot_dirty_shards (L396)`, `src/eastronsdmmonitor/service/history.rs:mark_snapshots_clean (L414)`, `src/eastronsdmmonitor/service/history.rs:peak_active_power (L461)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L907)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
 | **DES-134** | `src/eastronsdmmonitor/service/web_app.rs (file)` |
 | **DES-135** | `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:release_bundle_name (L376)`, `src/eastronsdmmonitor/service/auto_update.rs:release_asset_urls (L386)`, `src/eastronsdmmonitor/service/auto_update.rs:new (L1080)` |
@@ -5892,7 +5938,7 @@ skeleton module stays a valid, testable library unit.
 | **PRJ-010** | `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/service/lifecycle.rs (file)`, `src/eastronsdmmonitor/service/mod.rs (file)` |
 | **PRJ-013** | `src/eastronsdmmonitor/service/mod.rs (file)` |
 | **PRJ-014** | `src/eastronsdmmonitor/service/mod.rs (file)` |
-| **PRJ-015** | `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1161)`, `src/eastronsdmmonitor/service/lifecycle.rs (file)`, `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L631)`, `src/eastronsdmmonitor/service/web_push.rs:format_update_payload (L977)` |
+| **PRJ-015** | `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1161)`, `src/eastronsdmmonitor/service/lifecycle.rs (file)`, `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L642)`, `src/eastronsdmmonitor/service/web_push.rs:format_update_payload (L1079)` |
 | **REQ-001** | `src/eastronsdmmonitor/core.rs (file)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/management.rs:help_entry (L109)`, `src/eastronsdmmonitor/management.rs:build_help_text (L126)`, `src/eastronsdmmonitor/management.rs:print_help (L225)` |
 | **REQ-002** | `src/eastronsdmmonitor/core.rs (file)`, `src/eastronsdmmonitor/core.rs:dispatch (L242)`, `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/version_check.rs:run_version_report (L710)` |
 | **REQ-003** | `src/eastronsdmmonitor/management.rs:upgrade_command (L210)`, `src/eastronsdmmonitor/management.rs:cmd_upgrade (L261)` |
@@ -5959,7 +6005,7 @@ skeleton module stays a valid, testable library unit.
 | **REQ-066** | `src/eastronsdmmonitor/service/supervisor.rs (file)` |
 | **REQ-067** | `src/eastronsdmmonitor/core.rs:run (L324)`, `src/eastronsdmmonitor/service/supervisor.rs (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
 | **REQ-068** | `src/eastronsdmmonitor/service/web_app.rs (file)` |
-| **REQ-069** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L3291)`, `src/eastronsdmmonitor/service/web/sw.js (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
+| **REQ-069** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L3294)`, `src/eastronsdmmonitor/service/web/sw.js (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
 | **REQ-070** | `src/eastronsdmmonitor/service/http.rs (file)`, `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L509)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L561)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
 | **REQ-071** | `src/eastronsdmmonitor/service/rest_api.rs (file)` |
 | **REQ-072** | `src/eastronsdmmonitor/service/rest_api.rs (file)` |
@@ -5967,53 +6013,53 @@ skeleton module stays a valid, testable library unit.
 | **REQ-074** | `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/system_metrics.rs (file)` |
 | **REQ-075** | `src/eastronsdmmonitor/service/system_metrics.rs (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
 | **REQ-076** | `src/eastronsdmmonitor/service/http.rs (file)`, `src/eastronsdmmonitor/service/web/sw.js:isImmutableIconAsset (L37)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
-| **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L3291)`, `src/eastronsdmmonitor/service/web/app.js:poll (L3333)` |
+| **REQ-077** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L3294)`, `src/eastronsdmmonitor/service/web/app.js:poll (L3336)` |
 | **REQ-087** | `src/eastronsdmmonitor/config.rs (file)`, `src/eastronsdmmonitor/config.rs:ConfiguredMeter (L337)`, `src/eastronsdmmonitor/config.rs:validate_meter_label (L353)`, `src/eastronsdmmonitor/config.rs:parse_meters_with_labels (L374)`, `src/eastronsdmmonitor/config.rs:parse_meters (L408)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L562)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:publish (L189)`, `src/eastronsdmmonitor/service/history.rs:query_consumption_with_labels (L621)`, `src/eastronsdmmonitor/service/history.rs:query_consumption_with_bucket (L650)`, `src/eastronsdmmonitor/service/rest_api.rs (file)` |
 | **REQ-088** | `src/eastronsdmmonitor/config.rs:CAPTURE (L562)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)` |
-| **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L1026)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L1061)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:wait_retry_settle (L53)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/meter.rs (file)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-089** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L1084)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L1119)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:wait_retry_settle (L53)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/meter.rs (file)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
 | **REQ-090** | `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/meter.rs (file)`, `src/eastronsdmmonitor/service/meter.rs:read_metric (L114)` |
 | **REQ-091** | `src/eastronsdmmonitor/service/capture.rs:acquire (L155)`, `src/eastronsdmmonitor/service/meter.rs (file)` |
 | **REQ-092** | `src/eastronsdmmonitor/config.rs:CAPTURE (L562)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L279)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:ExpireStats (L83)`, `src/eastronsdmmonitor/service/history.rs:any_changed (L97)`, `src/eastronsdmmonitor/service/history.rs:expire (L305)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L907)` |
 | **REQ-093** | `src/eastronsdmmonitor/config.rs:CAPTURE (L562)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:checkpoint_shared (L245)`, `src/eastronsdmmonitor/service/capture.rs:purge_expired_on_disk (L279)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:save (L355)`, `src/eastronsdmmonitor/service/history.rs:write_dirty_snapshots (L907)` |
 | **REQ-094** | `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)`, `src/eastronsdmmonitor/service/history.rs (file)` |
 | **REQ-095** | `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:publish (L189)`, `src/eastronsdmmonitor/service/rest_api.rs (file)` |
-| **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1498)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2842)` |
-| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:publish (L189)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2842)` |
+| **REQ-096** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1498)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2845)` |
+| **REQ-097** | `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:publish (L189)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2845)` |
 | **REQ-098** | `src/eastronsdmmonitor/config.rs:validate_data_dir (L441)`, `src/eastronsdmmonitor/config.rs:resolve_data_dir (L455)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L562)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/capture.rs:load (L83)`, `src/eastronsdmmonitor/service/capture.rs:run (L350)` |
-| **REQ-099** | `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/capture.rs:publish (L189)` |
-| **REQ-100** | `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L217)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)` |
-| **REQ-101** | `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L217)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)` |
-| **REQ-102** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L217)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)` |
-| **REQ-103** | `src/eastronsdmmonitor/config.rs:validate_optional_token (L471)`, `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/pushover.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs:from_schema (L199)` |
-| **REQ-104** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:format_notification (L883)`, `src/eastronsdmmonitor/service/alerting.rs:format_prolonged_notification (L939)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/pushover.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs:build_form_fields (L61)`, `src/eastronsdmmonitor/service/pushover.rs:send (L151)` |
-| **REQ-105** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/pushover.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs:build_form_fields (L61)`, `src/eastronsdmmonitor/service/pushover.rs:send (L151)` |
-| **REQ-106** | `src/eastronsdmmonitor/config.rs:parse_device (L420)`, `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)` |
-| **REQ-107** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L1061)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/meter.rs (file)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
-| **REQ-108** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L1026)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/meter.rs (file)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
-| **REQ-109** | `src/eastronsdmmonitor/config.rs:redact_sensitive_config (L542)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:publish (L1092)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:status_json (L828)` |
-| **REQ-110** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L784)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2380)`, `src/eastronsdmmonitor/service/web/app.js:renderAlerting (L3056)` |
+| **REQ-099** | `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/capture.rs:publish (L189)` |
+| **REQ-100** | `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L218)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)` |
+| **REQ-101** | `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L218)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)` |
+| **REQ-102** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L218)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/web/app.js:maybeNotifyForeground (L2702)` |
+| **REQ-103** | `src/eastronsdmmonitor/config.rs:validate_optional_token (L471)`, `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/pushover.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs:from_schema (L199)` |
+| **REQ-104** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:format_notification (L941)`, `src/eastronsdmmonitor/service/alerting.rs:format_prolonged_notification (L997)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/pushover.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs:build_form_fields (L61)`, `src/eastronsdmmonitor/service/pushover.rs:send (L151)` |
+| **REQ-105** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/pushover.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs:build_form_fields (L61)`, `src/eastronsdmmonitor/service/pushover.rs:send (L151)` |
+| **REQ-106** | `src/eastronsdmmonitor/config.rs:parse_device (L420)`, `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)` |
+| **REQ-107** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:activate_relay (L1119)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/meter.rs (file)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-108** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:deactivate_relay_with_retry (L1084)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/meter.rs (file)`, `src/eastronsdmmonitor/service/meter.rs:write_single_coil (L179)` |
+| **REQ-109** | `src/eastronsdmmonitor/config.rs:redact_sensitive_config (L542)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:apply (L907)`, `src/eastronsdmmonitor/service/alerting.rs:publish (L1150)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:reconcile_batch_telemetry (L839)`, `src/eastronsdmmonitor/service/web_push.rs:status_json (L885)` |
+| **REQ-110** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L784)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2380)`, `src/eastronsdmmonitor/service/web/app.js:renderAlerting (L3059)` |
 | **REQ-111** | `src/eastronsdmmonitor/config.rs (file)`, `src/eastronsdmmonitor/config.rs:parse_debug_sections (L484)`, `src/eastronsdmmonitor/config.rs:LOGGING (L699)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs:debug_mask_from_config (L187)` |
-| **REQ-112** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L484)`, `src/eastronsdmmonitor/config.rs:LOGGING (L699)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1398)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs:debug_mask_from_config (L187)`, `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
+| **REQ-112** | `src/eastronsdmmonitor/config.rs:parse_debug_sections (L484)`, `src/eastronsdmmonitor/config.rs:LOGGING (L699)`, `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:run (L1454)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/bus.rs (file)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_once (L169)`, `src/eastronsdmmonitor/service/bus.rs:read_metric_with_stop (L228)`, `src/eastronsdmmonitor/service/bus.rs:read_metric (L296)`, `src/eastronsdmmonitor/service/bus.rs:write_single_coil (L319)`, `src/eastronsdmmonitor/service/capture.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs:debug_mask_from_config (L187)`, `src/eastronsdmmonitor/service/syslog.rs:debug (L235)` |
 | **REQ-113** | `src/eastronsdmmonitor/service/syslog.rs (file)`, `src/eastronsdmmonitor/service/syslog.rs:open (L159)` |
 | **REQ-114** | `src/eastronsdmmonitor/service/http.rs (file)`, `src/eastronsdmmonitor/service/http.rs:handle_connection (L425)`, `src/eastronsdmmonitor/service/http.rs:read_request_body (L509)`, `src/eastronsdmmonitor/service/http.rs:parse_request (L561)` |
 | **REQ-115** | `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:BucketRequest (L60)`, `src/eastronsdmmonitor/service/history.rs:available_range (L433)`, `src/eastronsdmmonitor/service/history.rs:query_consumption (L593)`, `src/eastronsdmmonitor/service/history.rs:query_consumption_with_labels (L621)`, `src/eastronsdmmonitor/service/history.rs:query_consumption_with_bucket (L650)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1518)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L2289)` |
 | **REQ-116** | `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:BucketRequest (L60)`, `src/eastronsdmmonitor/service/history.rs:days_from_civil (L120)`, `src/eastronsdmmonitor/service/history.rs:build_month_buckets (L150)`, `src/eastronsdmmonitor/service/history.rs:select_bucket_seconds (L558)`, `src/eastronsdmmonitor/service/history.rs:query_consumption (L593)`, `src/eastronsdmmonitor/service/history.rs:query_consumption_with_labels (L621)`, `src/eastronsdmmonitor/service/history.rs:query_consumption_with_bucket (L650)`, `src/eastronsdmmonitor/service/rest_api.rs (file)` |
-| **REQ-117** | `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2429)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2467)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2533)`, `src/eastronsdmmonitor/service/web/app.js:sendTestNotification (L2675)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L465)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L508)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L679)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L1208)` |
-| **REQ-118** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send (L208)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L538)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L580)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L679)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L713)`, `src/eastronsdmmonitor/service/web_push.rs:format_alert_payload (L854)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload (L898)` |
-| **REQ-119** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1161)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send (L208)`, `src/eastronsdmmonitor/service/web_push.rs:from_config (L355)`, `src/eastronsdmmonitor/service/web_push.rs:initialize (L375)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L538)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L580)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L631)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L713)`, `src/eastronsdmmonitor/service/web_push.rs:status_json (L828)`, `src/eastronsdmmonitor/service/web_push.rs:load_vapid_key_file (L1009)` |
-| **REQ-120** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:showAuthBanner (L2339)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2429)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2467)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2533)`, `src/eastronsdmmonitor/service/web/app.js:sendTestNotification (L2675)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L3291)` |
+| **REQ-117** | `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2429)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2467)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2533)`, `src/eastronsdmmonitor/service/web/app.js:sendTestNotification (L2675)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:subscribe (L465)`, `src/eastronsdmmonitor/service/web_push.rs:unsubscribe (L508)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L690)`, `src/eastronsdmmonitor/service/web_push.rs:validate_subscription (L1310)` |
+| **REQ-118** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send (L208)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L540)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L585)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L690)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L724)`, `src/eastronsdmmonitor/service/web_push.rs:reconcile_batch_telemetry (L839)`, `src/eastronsdmmonitor/service/web_push.rs:format_alert_payload (L911)`, `src/eastronsdmmonitor/service/web_push.rs:format_alert_payload_with_alarm_state (L931)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload (L976)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload_with_alarm_state (L999)` |
+| **REQ-119** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1161)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send (L208)`, `src/eastronsdmmonitor/service/web_push.rs:from_config (L355)`, `src/eastronsdmmonitor/service/web_push.rs:initialize (L375)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L540)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L585)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L642)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L724)`, `src/eastronsdmmonitor/service/web_push.rs:reconcile_batch_telemetry (L839)`, `src/eastronsdmmonitor/service/web_push.rs:status_json (L885)`, `src/eastronsdmmonitor/service/web_push.rs:load_vapid_key_file (L1111)` |
+| **REQ-120** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:showAuthBanner (L2339)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2429)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2467)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2533)`, `src/eastronsdmmonitor/service/web/app.js:sendTestNotification (L2675)`, `src/eastronsdmmonitor/service/web/app.js:fetchStatus (L3294)` |
 | **REQ-121** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectDeviceProfile (L698)`, `src/eastronsdmmonitor/service/web/app.js:isCompactHistoryProfile (L802)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L812)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1518)` |
 | **REQ-122** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:syncIosInstallGuidance (L784)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L812)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2380)` |
-| **REQ-123** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2380)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2429)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2467)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2533)`, `src/eastronsdmmonitor/service/web/sw.js (file)`, `src/eastronsdmmonitor/service/web/sw.js:isImmutableIconAsset (L37)`, `src/eastronsdmmonitor/service/web/sw.js:cacheIfOk (L55)`, `src/eastronsdmmonitor/service/web/sw.js:precacheShellAssets (L75)` |
+| **REQ-123** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:updatePushUi (L2380)`, `src/eastronsdmmonitor/service/web/app.js:prefetchVapidPublicKey (L2429)`, `src/eastronsdmmonitor/service/web/app.js:initServiceWorkerAndPush (L2467)`, `src/eastronsdmmonitor/service/web/app.js:toggleWebPushSubscription (L2533)`, `src/eastronsdmmonitor/service/web/sw.js (file)`, `src/eastronsdmmonitor/service/web/sw.js:isImmutableIconAsset (L37)`, `src/eastronsdmmonitor/service/web/sw.js:cacheIfOk (L55)`, `src/eastronsdmmonitor/service/web/sw.js:precacheShellAssets (L75)`, `src/eastronsdmmonitor/service/web_push.rs:send_alert (L540)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L585)`, `src/eastronsdmmonitor/service/web_push.rs:format_alert_payload_with_alarm_state (L931)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload_with_alarm_state (L999)` |
 | **REQ-124** | `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:peak_active_power (L461)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeGaugeModel (L869)`, `src/eastronsdmmonitor/service/web/app.js:parsePeakHoldSeconds (L1039)`, `src/eastronsdmmonitor/service/web/app.js:formatPeakWindowLabel (L1062)`, `src/eastronsdmmonitor/service/web/app.js:prunePeakSamples (L1088)`, `src/eastronsdmmonitor/service/web/app.js:updatePeakHold (L1112)`, `src/eastronsdmmonitor/service/web/app.js:syncPeakWindowLabels (L1161)`, `src/eastronsdmmonitor/service/web/app.js:renderPowerGauge (L1181)` |
 | **REQ-125** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:isCompactHistoryProfile (L802)`, `src/eastronsdmmonitor/service/web/app.js:applyDeviceProfile (L812)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1518)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1945)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L2230)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L2289)` |
 | **REQ-126** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveEnergyBucket (L1454)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1518)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1899)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1945)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L2230)` |
 | **REQ-127** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:computeZoomWindow (L1433)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryChart (L1945)` |
-| **REQ-128** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:THEME_PALETTES (L68)`, `src/eastronsdmmonitor/service/web/app.js:getThemePalette (L284)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L299)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L316)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L581)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L657)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryTotals (L1851)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2927)` |
+| **REQ-128** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:THEME_PALETTES (L68)`, `src/eastronsdmmonitor/service/web/app.js:getThemePalette (L284)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L299)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L316)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L581)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L657)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryTotals (L1851)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2930)` |
 | **REQ-129** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:detectThemePreference (L316)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L581)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L657)` |
 | **REQ-130** | `src/eastronsdmmonitor/config.rs (file)`, `src/eastronsdmmonitor/config.rs:validate_host (L250)`, `src/eastronsdmmonitor/config.rs:format_endpoint (L284)`, `src/eastronsdmmonitor/config.rs:listen_endpoint (L299)`, `src/eastronsdmmonitor/config.rs:HTTP (L311)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L779)`, `src/eastronsdmmonitor/config.rs:validate_config (L1040)`, `src/eastronsdmmonitor/service/mod.rs (file)` |
 | **REQ-131** | `src/eastronsdmmonitor/config.rs:format_endpoint (L284)`, `src/eastronsdmmonitor/config.rs:listen_endpoint (L299)`, `src/eastronsdmmonitor/service/lifecycle.rs (file)`, `src/eastronsdmmonitor/service/lifecycle.rs:configured_http_endpoint (L355)`, `src/eastronsdmmonitor/service/lifecycle.rs:reload_configuration (L380)`, `src/eastronsdmmonitor/service/mod.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)`, `src/eastronsdmmonitor/service/web_app.rs (file)` |
-| **REQ-132** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1498)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1518)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1899)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2842)` |
+| **REQ-132** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:deviceDisplayName (L1498)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1518)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryLegend (L1899)`, `src/eastronsdmmonitor/service/web/app.js:renderMeters (L2845)` |
 | **REQ-133** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L299)`, `src/eastronsdmmonitor/service/web/app.js:computeChartModel (L1518)`, `src/eastronsdmmonitor/service/web/app.js:renderHistoryTotals (L1851)` |
 | **REQ-134** | `src/eastronsdmmonitor/config.rs (file)`, `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L722)`, `src/eastronsdmmonitor/config.rs:SCHEMA (L779)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)` |
 | **REQ-135** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L722)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
@@ -6024,22 +6070,22 @@ skeleton module stays a valid, testable library unit.
 | **REQ-140** | `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:compute_backoff_seconds (L887)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)` |
 | **REQ-141** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
 | **REQ-142** | `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:detect (L130)`, `src/eastronsdmmonitor/service/auto_update.rs:pending_update_path (L802)`, `src/eastronsdmmonitor/service/auto_update.rs:write_pending_update_marker (L815)`, `src/eastronsdmmonitor/service/auto_update.rs:production_restart (L1043)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/lifecycle.rs (file)`, `src/eastronsdmmonitor/service/lifecycle.rs:exec_self_after_update (L157)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
-| **REQ-143** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L722)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:pending_update_path (L802)`, `src/eastronsdmmonitor/service/auto_update.rs:take_pending_update_marker (L848)`, `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1161)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L631)`, `src/eastronsdmmonitor/service/web_push.rs:format_update_payload (L977)` |
+| **REQ-143** | `src/eastronsdmmonitor/config.rs:AUTO_UPDATE (L722)`, `src/eastronsdmmonitor/service/auto_update.rs (file)`, `src/eastronsdmmonitor/service/auto_update.rs:pending_update_path (L802)`, `src/eastronsdmmonitor/service/auto_update.rs:take_pending_update_marker (L848)`, `src/eastronsdmmonitor/service/auto_update.rs:handle_post_restart_marker (L1161)`, `src/eastronsdmmonitor/service/auto_update.rs:run (L1587)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send_update_notification (L642)`, `src/eastronsdmmonitor/service/web_push.rs:format_update_payload (L1079)` |
 | **REQ-144** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveEnergyBucket (L1454)`, `src/eastronsdmmonitor/service/web/app.js:syncHistoryControls (L2230)`, `src/eastronsdmmonitor/service/web/app.js:fetchHistory (L2289)` |
-| **REQ-145** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L299)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2927)` |
+| **REQ-145** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:getSeriesColor (L299)`, `src/eastronsdmmonitor/service/web/app.js:renderGaugeMeters (L2930)` |
 | **REQ-146** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:normalizeThemeSetting (L372)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemePreference (L453)`, `src/eastronsdmmonitor/service/web/app.js:themeSettingButtons (L482)`, `src/eastronsdmmonitor/service/web/app.js:themeSettingForPointerX (L500)`, `src/eastronsdmmonitor/service/web/app.js:nextThemeSettingForKey (L530)`, `src/eastronsdmmonitor/service/web/app.js:syncThemeSettingUI (L555)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L581)`, `src/eastronsdmmonitor/service/web/app.js:setThemeSetting (L638)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L657)` |
 | **REQ-147** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemePreference (L453)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L581)`, `src/eastronsdmmonitor/service/web/app.js:setThemeSetting (L638)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L657)` |
 | **REQ-148** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemePreference (L453)`, `src/eastronsdmmonitor/service/web/app.js:themeSettingForPointerX (L500)`, `src/eastronsdmmonitor/service/web/app.js:nextThemeSettingForKey (L530)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L581)`, `src/eastronsdmmonitor/service/web/app.js:setThemeSetting (L638)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L657)` |
 | **REQ-149** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemePreference (L453)`, `src/eastronsdmmonitor/service/web/app.js:applyTheme (L581)` |
 | **REQ-150** | `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:THEME_SETTING_STORAGE_KEY (L59)`, `src/eastronsdmmonitor/service/web/app.js:normalizeThemeSetting (L372)`, `src/eastronsdmmonitor/service/web/app.js:resolveThemeStorage (L386)`, `src/eastronsdmmonitor/service/web/app.js:readThemeSetting (L406)`, `src/eastronsdmmonitor/service/web/app.js:persistThemeSetting (L428)`, `src/eastronsdmmonitor/service/web/app.js:setThemeSetting (L638)`, `src/eastronsdmmonitor/service/web/app.js:initTheme (L657)` |
 | **REQ-151** | `src/eastronsdmmonitor/service/web/app.js (file)` |
-| **REQ-152** | `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:sendTestNotification (L2675)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L679)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L713)` |
+| **REQ-152** | `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:sendTestNotification (L2675)`, `src/eastronsdmmonitor/service/web_push.rs (file)`, `src/eastronsdmmonitor/service/web_push.rs:send_test (L690)`, `src/eastronsdmmonitor/service/web_push.rs:dispatch_payload (L724)` |
 | **REQ-153** | `src/eastronsdmmonitor/service/pushover.rs (file)`, `src/eastronsdmmonitor/service/pushover.rs:from_schema (L199)`, `src/eastronsdmmonitor/service/pushover.rs:format_test_notification (L233)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
 | **REQ-154** | `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:testNotificationFeedback (L2635)`, `src/eastronsdmmonitor/service/web/app.js:sendTestNotification (L2675)` |
 | **REQ-155** | `src/eastronsdmmonitor/config.rs (file)`, `src/eastronsdmmonitor/config.rs:CAPTURE (L562)`, `src/eastronsdmmonitor/service/history.rs (file)`, `src/eastronsdmmonitor/service/history.rs:peak_active_power (L461)`, `src/eastronsdmmonitor/service/rest_api.rs (file)`, `src/eastronsdmmonitor/service/web/app.js (file)`, `src/eastronsdmmonitor/service/web/app.js:parsePeakHoldSeconds (L1039)`, `src/eastronsdmmonitor/service/web/app.js:formatPeakWindowLabel (L1062)`, `src/eastronsdmmonitor/service/web/app.js:updatePeakHold (L1112)`, `src/eastronsdmmonitor/service/web/app.js:syncPeakWindowLabels (L1161)` |
 | **REQ-156** | `src/eastronsdmmonitor/config.rs:ALERTING (L613)`, `src/eastronsdmmonitor/service/alerting.rs (file)` |
-| **REQ-157** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L554)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
-| **REQ-158** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L554)`, `src/eastronsdmmonitor/service/alerting.rs:format_prolonged_notification (L939)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L580)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload (L898)` |
-| **REQ-159** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L554)`, `src/eastronsdmmonitor/service/alerting.rs:format_prolonged_notification (L939)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L580)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload (L898)` |
-| **REQ-160** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:format_notification (L883)`, `src/eastronsdmmonitor/service/alerting.rs:format_prolonged_notification (L939)`, `src/eastronsdmmonitor/service/web/app.js:maybeNotifyForeground (L2702)`, `src/eastronsdmmonitor/service/web_push.rs:format_alert_payload (L854)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload (L898)` |
+| **REQ-157** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L555)`, `src/eastronsdmmonitor/service/supervisor.rs (file)` |
+| **REQ-158** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L555)`, `src/eastronsdmmonitor/service/alerting.rs:format_prolonged_notification (L997)`, `src/eastronsdmmonitor/service/web/app.js:maybeNotifyForeground (L2702)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L585)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload (L976)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload_with_alarm_state (L999)` |
+| **REQ-159** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:evaluate (L555)`, `src/eastronsdmmonitor/service/alerting.rs:format_prolonged_notification (L997)`, `src/eastronsdmmonitor/service/web/app.js:maybeNotifyForeground (L2702)`, `src/eastronsdmmonitor/service/web_push.rs:send_prolonged_alert (L585)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload (L976)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload_with_alarm_state (L999)` |
+| **REQ-160** | `src/eastronsdmmonitor/service/alerting.rs (file)`, `src/eastronsdmmonitor/service/alerting.rs:format_notification (L941)`, `src/eastronsdmmonitor/service/alerting.rs:format_prolonged_notification (L997)`, `src/eastronsdmmonitor/service/web/app.js:maybeNotifyForeground (L2702)`, `src/eastronsdmmonitor/service/web_push.rs:format_alert_payload (L911)`, `src/eastronsdmmonitor/service/web_push.rs:format_alert_payload_with_alarm_state (L931)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload (L976)`, `src/eastronsdmmonitor/service/web_push.rs:format_prolonged_payload_with_alarm_state (L999)` |
 | **TST-008** | `src/eastronsdmmonitor/config.rs:load_display (L1321)` |

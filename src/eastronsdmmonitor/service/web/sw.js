@@ -226,7 +226,7 @@ self.addEventListener("push", (event) => {
     icon: "./icons/icon-192.png",
     badge: "./icons/badge-96.png",
     vibrate: [200, 100, 200],
-    requireInteraction: data.event === "armed",
+    requireInteraction: data.event === "armed" || data.event === "prolonged_expired",
     data: {
       url: data.url || "./",
       event: data.event || "alert",

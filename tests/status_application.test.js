@@ -2445,10 +2445,25 @@ function loadServiceWorker(options = {}) {
     return { ok: true, status: 200, body: `network:${url}`, clone() { return { ...this }; } };
   };
 
+  const shownNotifications = [];
+  const badgeActions = [];
+
   const selfObj = {
     location: new URL("https://monitor.example.com/sdm/sw.js"),
-    registration: { scope: "https://monitor.example.com/sdm/" },
-    navigator: {},
+    registration: {
+      scope: "https://monitor.example.com/sdm/",
+      showNotification: async (title, opts) => {
+        shownNotifications.push({ title, options: opts });
+      },
+    },
+    navigator: {
+      setAppBadge: async (count) => {
+        badgeActions.push({ action: "set", count });
+      },
+      clearAppBadge: async () => {
+        badgeActions.push({ action: "clear" });
+      },
+    },
     skipWaiting: async () => {
       skipWaitingCalls += 1;
     },
@@ -2500,13 +2515,28 @@ function loadServiceWorker(options = {}) {
     return { handled: responsePromise !== null, response, waitUntilCount: waitPromises.length };
   };
 
+  const dispatchPush = async (payload) => {
+    const waitPromises = [];
+    listeners.get("push")({
+      data: {
+        json: () => payload,
+        text: () => JSON.stringify(payload),
+      },
+      waitUntil: (promise) => waitPromises.push(promise),
+    });
+    await Promise.all(waitPromises);
+  };
+
   return {
     cacheBuckets,
     fetchCalls,
+    shownNotifications,
+    badgeActions,
     getSkipWaitingCalls: () => skipWaitingCalls,
     getClaimCalls: () => claimCalls,
     dispatchLifecycle,
     dispatchFetch,
+    dispatchPush,
   };
 }
 
@@ -3097,4 +3127,165 @@ test("REQ-110 REQ-156 REQ-157 REQ-160 TST-081: renderAlerting displays prolonged
   assert.match(panelText, /2970 W \/ 144 min/);
   assert.match(panelText, /60 s/);
   assert.equal(app.api.DEFAULT_THRESHOLD_WATTS || 3600, 3600);
+});
+
+// @satisfies REQ-102 REQ-157 REQ-158 REQ-159 REQ-160 TST-081
+test("foreground notifications fire on disarming->normal recovery and suppress duplicate ARMED on disarming->armed bounce for both curves", async () => {
+  const makeAlertStatus = (rapidState, prolongedState, powerWatts) => {
+    const doc = statusWith(null);
+    doc.application.alerting = {
+      state: rapidState,
+      power_watts: powerWatts,
+      threshold_watts: 3600,
+      check_seconds: 15,
+      hysteresis_seconds: 60,
+      hysteresis_elapsed_seconds: 0,
+      hysteresis_remaining_seconds: 0,
+      armed_since: null,
+      armed_duration_seconds: 0,
+      prolonged: {
+        state: prolongedState,
+        threshold_watts: 3267,
+        minutes: 144,
+        duration_seconds: 8640,
+        hysteresis_seconds: 60,
+        hysteresis_elapsed_seconds: 0,
+        hysteresis_remaining_seconds: 0,
+        counting_since: null,
+        elapsed_seconds: 0,
+        remaining_seconds: 0,
+        armed_since: null,
+        armed_duration_seconds: 0,
+        last_transition_at: null,
+      },
+      last_check_at: "2027-01-02 10:00:00 UTC",
+      pushover: { configured: false, priority: 1, last_event: null, last_sent_at: null, last_error: null },
+      physical_alarm: { configured: false, device: "", coil: 0, active: false, last_error: null },
+      web_push: { enabled: true, subscription_count: 0, last_outcome: null, last_sent_at: null, last_error: null },
+    };
+    return doc;
+  };
+
+  const emitted = [];
+  function FakeNotification(title, opts) {
+    emitted.push({ title, opts });
+  }
+  FakeNotification.permission = "granted";
+
+  const sequence = [
+    // Rapid-trip hysteresis lifecycle: normal -> arming -> armed -> disarming -> armed (bounce) -> disarming -> normal
+    makeAlertStatus("normal", "normal", 1000),
+    makeAlertStatus("arming", "normal", 3700),
+    makeAlertStatus("armed", "normal", 3700),
+    makeAlertStatus("disarming", "normal", 2500),
+    makeAlertStatus("armed", "normal", 3800),
+    makeAlertStatus("disarming", "normal", 2000),
+    makeAlertStatus("normal", "normal", 1500),
+    // Rapid-trip zero-hysteresis lifecycle and cancelled arming: normal -> arming -> normal, normal -> armed -> normal
+    makeAlertStatus("arming", "normal", 3700),
+    makeAlertStatus("normal", "normal", 1500),
+    makeAlertStatus("armed", "normal", 3700),
+    makeAlertStatus("normal", "normal", 1500),
+    // Prolonged-tolerance hysteresis lifecycle:
+    // normal -> arming -> counting -> disarming_counting -> counting (bounce) -> disarming_counting -> normal
+    makeAlertStatus("normal", "arming", 3300),
+    makeAlertStatus("normal", "counting", 3300),
+    makeAlertStatus("normal", "disarming_counting", 2500),
+    makeAlertStatus("normal", "counting", 3350),
+    makeAlertStatus("normal", "disarming_counting", 2500),
+    makeAlertStatus("normal", "normal", 2000),
+    // Prolonged-tolerance expiry + bounce + recovery:
+    // normal -> counting -> armed -> disarming -> armed (bounce) -> disarming -> normal
+    makeAlertStatus("normal", "counting", 3300),
+    makeAlertStatus("normal", "armed", 3300),
+    makeAlertStatus("normal", "disarming", 2500),
+    makeAlertStatus("normal", "armed", 3350),
+    makeAlertStatus("normal", "disarming", 2000),
+    makeAlertStatus("normal", "normal", 1500),
+    // Prolonged expiry straight from disarming_counting -> armed
+    makeAlertStatus("normal", "counting", 3300),
+    makeAlertStatus("normal", "disarming_counting", 2500),
+    makeAlertStatus("normal", "armed", 3350),
+  ];
+
+  const totalSteps = sequence.length;
+  const app = loadApplication([...sequence], { notification: FakeNotification });
+  await settled();
+  const pollTick = app.intervals[0].callback;
+  for (let i = 1; i < totalSteps; i += 1) {
+    pollTick();
+    await settled();
+  }
+
+  assert.deepEqual(
+    emitted.map((n) => n.title),
+    [
+      "Rapid-Trip Alarm ARMED",
+      "Rapid-Trip Alarm Recovered",
+      "Rapid-Trip Alarm ARMED",
+      "Rapid-Trip Alarm Recovered",
+      "Prolonged Tolerance Started",
+      "Prolonged Tolerance Recovered",
+      "Prolonged Tolerance Started",
+      "Prolonged Tolerance Alarm ARMED",
+      "Prolonged Tolerance Recovered",
+      "Prolonged Tolerance Started",
+      "Prolonged Tolerance Alarm ARMED",
+    ],
+  );
+});
+
+// @satisfies REQ-118 REQ-123 REQ-159 TST-069 TST-081
+test("sw.js push handler enables requireInteraction for both armed and prolonged_expired and honors aggregate badge_count", async () => {
+  const sw = loadServiceWorker();
+
+  await sw.dispatchPush({
+    title: "Rapid-Trip Alarm ARMED",
+    body: "Rapid-trip curve exceeded",
+    tag: "eastronsdm-alert",
+    event: "armed",
+    badge_count: 1,
+  });
+  await sw.dispatchPush({
+    title: "Prolonged Tolerance Alarm ARMED",
+    body: "Prolonged-tolerance curve expired",
+    tag: "eastronsdm-prolonged",
+    event: "prolonged_expired",
+    badge_count: 1,
+  });
+  await sw.dispatchPush({
+    title: "Prolonged Tolerance Started",
+    body: "Countdown started",
+    tag: "eastronsdm-prolonged",
+    event: "prolonged_started",
+    badge_count: null,
+  });
+  await sw.dispatchPush({
+    title: "Rapid-Trip Alarm Recovered",
+    body: "Rapid-trip curve recovered while prolonged alarm stays active",
+    tag: "eastronsdm-alert",
+    event: "disarmed",
+    badge_count: 1,
+  });
+  await sw.dispatchPush({
+    title: "Prolonged Tolerance Alarm Recovered",
+    body: "All curves recovered",
+    tag: "eastronsdm-prolonged",
+    event: "prolonged_disarmed",
+    badge_count: 0,
+  });
+
+  assert.equal(sw.shownNotifications.length, 5);
+  assert.equal(sw.shownNotifications[0].options.requireInteraction, true, "rapid armed requires interaction");
+  assert.equal(sw.shownNotifications[1].options.requireInteraction, true, "prolonged_expired requires interaction");
+  assert.equal(sw.shownNotifications[2].options.requireInteraction, false, "prolonged_started does not require interaction");
+  assert.equal(sw.shownNotifications[3].options.requireInteraction, false, "disarmed does not require interaction");
+  assert.equal(sw.shownNotifications[4].options.requireInteraction, false, "prolonged_disarmed does not require interaction");
+
+  assert.deepEqual(sw.badgeActions, [
+    { action: "set", count: 1 },
+    { action: "set", count: 1 },
+    { action: "set", count: 1 },
+    { action: "clear" },
+  ]);
 });

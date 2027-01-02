@@ -53,8 +53,9 @@ use eastronsdmmonitor::service::pushover::{
 };
 use eastronsdmmonitor::service::rest_api::RestHandler;
 use eastronsdmmonitor::service::web_push::{
-    format_alert_payload, format_prolonged_payload, WebPushHttpRequest, WebPushManager,
-    WebPushPayload, WebPushSendOutcome, WebPushSender,
+    format_alert_payload, format_alert_payload_with_alarm_state, format_prolonged_payload,
+    format_prolonged_payload_with_alarm_state, WebPushHttpRequest, WebPushManager, WebPushPayload,
+    WebPushSendOutcome, WebPushSender,
 };
 use eastronsdmmonitor::service::supervisor::{
     EffectiveConfig, ServiceBoard, ServiceState, SlotId, Supervisor,
@@ -1689,6 +1690,84 @@ fn test_prolonged_tolerance_fsm_messages_and_update_deferral() {
     assert_eq!(expired_wp.badge_count, Some(1));
     assert!(expired_wp.body.contains("Physical alarm activated"));
 
+    // Level 0 aggregate dual-curve badge_count coherence (REQ-118, REQ-123, REQ-159).
+    let rapid_disarm_while_prolonged_active = format_alert_payload_with_alarm_state(
+        AlertTransition::Disarmed {
+            power_watts: 3400.0,
+            at_epoch: 6000,
+            duration_seconds: 120,
+        },
+        3600,
+        true,
+    )
+    .unwrap();
+    assert_eq!(rapid_disarm_while_prolonged_active.badge_count, Some(1));
+
+    let rapid_disarm_all_clear = format_alert_payload_with_alarm_state(
+        AlertTransition::Disarmed {
+            power_watts: 1500.0,
+            at_epoch: 6100,
+            duration_seconds: 220,
+        },
+        3600,
+        false,
+    )
+    .unwrap();
+    assert_eq!(rapid_disarm_all_clear.badge_count, Some(0));
+
+    let prolonged_disarm_while_rapid_active = format_prolonged_payload_with_alarm_state(
+        ProlongedTransition::Disarmed {
+            power_watts: 3100.0,
+            at_epoch: 6200,
+            armed_duration_seconds: 300,
+            total_duration_seconds: 9000,
+        },
+        3267,
+        144,
+        true,
+    )
+    .unwrap();
+    assert_eq!(prolonged_disarm_while_rapid_active.badge_count, Some(1));
+
+    let prolonged_disarm_all_clear = format_prolonged_payload_with_alarm_state(
+        ProlongedTransition::Disarmed {
+            power_watts: 1500.0,
+            at_epoch: 6300,
+            armed_duration_seconds: 400,
+            total_duration_seconds: 9100,
+        },
+        3267,
+        144,
+        false,
+    )
+    .unwrap();
+    assert_eq!(prolonged_disarm_all_clear.badge_count, Some(0));
+
+    let prolonged_recovered_while_rapid_active = format_prolonged_payload_with_alarm_state(
+        ProlongedTransition::RecoveredFromCounting {
+            power_watts: 2000.0,
+            at_epoch: 6400,
+            duration_seconds: 300,
+        },
+        3267,
+        144,
+        true,
+    )
+    .unwrap();
+    assert_eq!(prolonged_recovered_while_rapid_active.badge_count, Some(1));
+
+    let prolonged_started_while_rapid_active = format_prolonged_payload_with_alarm_state(
+        ProlongedTransition::Started {
+            power_watts: 3700.0,
+            at_epoch: 6500,
+        },
+        3267,
+        144,
+        true,
+    )
+    .unwrap();
+    assert_eq!(prolonged_started_while_rapid_active.badge_count, Some(1));
+
     // ServiceBoard auto-update deferral covers prolonged counting too (REQ-141).
     let board = ServiceBoard::new(100);
     assert!(!board.is_update_deferred());
@@ -1698,4 +1777,397 @@ fn test_prolonged_tolerance_fsm_messages_and_update_deferral() {
     assert!(!board.is_update_deferred());
     board.set_alert_phase(AlertPhase::Arming);
     assert!(board.is_update_deferred());
+}
+
+/// @brief Decrypt an RFC 8291 `aes128gcm` Web Push request body using the subscriber's private key.
+/// @param body Raw encrypted HTTP body bytes.
+/// @param ua_private Subscriber ephemeral ECDH P-256 private key (consumed).
+/// @param ua_public_bytes Uncompressed 65-byte subscriber P-256 public key.
+/// @param auth_secret 16-byte subscriber auth secret.
+/// @return Decoded JSON payload.
+fn decrypt_web_push_json(
+    body: &[u8],
+    ua_private: EphemeralPrivateKey,
+    ua_public_bytes: &[u8],
+    auth_secret: &[u8; 16],
+) -> Value {
+    let salt = &body[0..16];
+    let as_public = &body[21..86];
+    let mut ciphertext = body[86..].to_vec();
+    let ecdh_secret = agreement::agree_ephemeral(
+        ua_private,
+        &UnparsedPublicKey::new(&agreement::ECDH_P256, as_public),
+        |shared| shared.to_vec(),
+    )
+    .expect("ECDH agreement");
+    let prk_key = hkdf::Salt::new(hkdf::HKDF_SHA256, auth_secret).extract(&ecdh_secret);
+    let mut key_info = Vec::new();
+    key_info.extend_from_slice(b"WebPush: info\0");
+    key_info.extend_from_slice(ua_public_bytes);
+    key_info.extend_from_slice(as_public);
+    let mut ikm = [0_u8; 32];
+    prk_key
+        .expand(&[&key_info], TestHkdfLen(32))
+        .expect("expand ikm")
+        .fill(&mut ikm)
+        .expect("fill ikm");
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, salt).extract(&ikm);
+    let mut cek = [0_u8; 16];
+    prk.expand(&[b"Content-Encoding: aes128gcm\0"], TestHkdfLen(16))
+        .expect("expand cek")
+        .fill(&mut cek)
+        .expect("fill cek");
+    let mut nonce_bytes = [0_u8; 12];
+    prk.expand(&[b"Content-Encoding: nonce\0"], TestHkdfLen(12))
+        .expect("expand nonce")
+        .fill(&mut nonce_bytes)
+        .expect("fill nonce");
+    let key = LessSafeKey::new(UnboundKey::new(&aead::AES_128_GCM, &cek).expect("unbound key"));
+    let decrypted = key
+        .open_in_place(
+            Nonce::assume_unique_for_key(nonce_bytes),
+            Aad::empty(),
+            &mut ciphertext,
+        )
+        .expect("RFC 8291 decryption");
+    assert_eq!(*decrypted.last().expect("delimiter"), 0x02);
+    serde_json::from_slice(&decrypted[..decrypted.len() - 1]).expect("valid payload JSON")
+}
+
+/// @brief Sequenced mock `PushoverSender` returning scripted per-call outcomes in order.
+#[derive(Debug)]
+struct SequencedPushoverSender {
+    /// @brief Captured notifications in delivery order.
+    sent: Mutex<Vec<PushoverMessage>>,
+    /// @brief Remaining scripted outcomes popped from the front.
+    outcomes: Mutex<std::collections::VecDeque<Result<(), String>>>,
+}
+
+impl SequencedPushoverSender {
+    /// @brief Build a sender from scripted outcomes.
+    /// @param outcomes Ordered outcomes returned by consecutive `send` calls.
+    /// @return New sequenced mock sender.
+    fn new(outcomes: Vec<Result<(), String>>) -> Self {
+        Self {
+            sent: Mutex::new(Vec::new()),
+            outcomes: Mutex::new(outcomes.into()),
+        }
+    }
+
+    /// @brief Snapshot captured Pushover messages.
+    /// @return Cloned message list.
+    fn messages(&self) -> Vec<PushoverMessage> {
+        self.sent.lock().expect("sent lock").clone()
+    }
+}
+
+impl PushoverSender for SequencedPushoverSender {
+    /// @brief Record the message and return the next scripted outcome.
+    /// @param payload Notification payload.
+    /// @return Next scripted outcome (defaulting to `Ok(())`).
+    fn send(&self, payload: &PushoverMessage) -> Result<(), String> {
+        self.sent.lock().expect("sent lock").push(payload.clone());
+        self.outcomes
+            .lock()
+            .expect("outcomes lock")
+            .pop_front()
+            .unwrap_or(Ok(()))
+    }
+}
+
+/// @brief Sequenced mock `WebPushSender` returning scripted per-call outcomes in order.
+#[derive(Debug)]
+struct SequencedWebPushSender {
+    /// @brief Captured HTTP requests in delivery order.
+    requests: Mutex<Vec<WebPushHttpRequest>>,
+    /// @brief Remaining scripted outcomes popped from the front.
+    outcomes: Mutex<std::collections::VecDeque<WebPushSendOutcome>>,
+}
+
+impl SequencedWebPushSender {
+    /// @brief Build a sender from scripted outcomes.
+    /// @param outcomes Ordered outcomes returned by consecutive `send` calls.
+    /// @return New sequenced mock sender.
+    fn new(outcomes: Vec<WebPushSendOutcome>) -> Self {
+        Self {
+            requests: Mutex::new(Vec::new()),
+            outcomes: Mutex::new(outcomes.into()),
+        }
+    }
+
+    /// @brief Snapshot captured Web Push requests.
+    /// @return Cloned request list.
+    fn requests(&self) -> Vec<WebPushHttpRequest> {
+        self.requests.lock().expect("requests lock").clone()
+    }
+}
+
+impl WebPushSender for SequencedWebPushSender {
+    /// @brief Record the request and return the next scripted outcome.
+    /// @param request Encrypted HTTP push request.
+    /// @return Next scripted outcome (defaulting to `Accepted`).
+    fn send(&self, request: &WebPushHttpRequest) -> WebPushSendOutcome {
+        self.requests.lock().expect("requests lock").push(request.clone());
+        self.outcomes
+            .lock()
+            .expect("outcomes lock")
+            .pop_front()
+            .unwrap_or(WebPushSendOutcome::Accepted)
+    }
+}
+
+/// @brief REQ-118, REQ-123, REQ-159 (TST-068, TST-081): Web Push `badge_count` must reflect
+///        aggregate active alarm state across rapid-trip and prolonged-tolerance curves,
+///        never emitting `badge_count: 0` while the other curve remains in `armed` or `disarming`.
+/// @satisfies REQ-118 REQ-123 REQ-159 TST-068 TST-081
+#[test]
+fn test_web_push_badge_count_preserves_active_alarm_across_curves() {
+    let sandbox = TempDir::new("badge-aggregate");
+    let rng = SystemRandom::new();
+    // Register 4 distinct subscribers so each transition message can be decrypted once with ring.
+    let mut subs = Vec::new();
+    let wp_sender = Arc::new(MockWebPushSender::new(None));
+    let wp_manager = Arc::new(WebPushManager::new(
+        Some(sandbox.path().join("webpush.json")),
+        wp_sender.clone(),
+        false,
+    ));
+    for idx in 0..4 {
+        let ua_private = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+        let ua_public = ua_private.compute_public_key().unwrap();
+        let ua_public_bytes = ua_public.as_ref().to_vec();
+        let ua_public_b64 = URL_SAFE_NO_PAD.encode(&ua_public_bytes);
+        let mut auth = [0_u8; 16];
+        rng.fill(&mut auth).unwrap();
+        let auth_b64 = URL_SAFE_NO_PAD.encode(auth);
+        let endpoint = format!("https://web.push.apple.com/QBadgeAggregateSub{idx}");
+        wp_manager
+            .subscribe(&endpoint, &ua_public_b64, &auth_b64, "ios/mobile", None)
+            .unwrap();
+        subs.push((endpoint, ua_private, ua_public_bytes, auth));
+    }
+
+    let mut schema = config::default_config();
+    schema["alerting"]["check-seconds"] = json!("1");
+    schema["alerting"]["threshold-watts"] = json!("3600");
+    schema["alerting"]["hysteresis-seconds"] = json!("2");
+    schema["alerting"]["prolonged-threshold-watts"] = json!("3000");
+    schema["alerting"]["prolonged-minutes"] = json!("144");
+    schema["alerting"]["prolonged-hysteresis-seconds"] = json!("0");
+
+    let board = Arc::new(ServiceBoard::with_web_push(0, Arc::clone(&wp_manager)));
+    board.set_total_active_power(Some(3700.0));
+    let logger = Arc::new(SyslogLogger::open("eastronsdmmonitor-badge-agg-test"));
+    let configuration = Arc::new(RwLock::new(EffectiveConfig {
+        schema,
+        source_path: PathBuf::new(),
+        loaded_at_epoch: 0,
+    }));
+    let metrics = Arc::new(Mutex::new(SystemSampler::new()));
+    let mut supervisor = Supervisor::new(
+        Arc::clone(&board),
+        logger,
+        configuration,
+        metrics,
+        [None, None, Some(Arc::new(Alerting::new())), None],
+    );
+    supervisor.start_all();
+
+    // Wait for prolonged Started (4 reqs) + rapid Armed (4 reqs) = 8 requests total.
+    wait_until(Duration::from_secs(8), || {
+        board.alert_phase() == AlertPhase::Armed && wp_sender.requests().len() >= 8
+    });
+
+    // Drop power to 2000 W: prolonged recovers immediately (hysteresis 0) while rapid stays in
+    // Disarming (alarm active!) for 2 s, then rapid disarms cleanly (both curves normal).
+    board.set_total_active_power(Some(2000.0));
+    wait_until(Duration::from_secs(8), || {
+        board.alert_phase() == AlertPhase::Normal
+            && board.prolonged_phase() == ProlongedPhase::Normal
+            && wp_sender.requests().len() >= 16
+    });
+
+    let outcome = supervisor.stop_all(Duration::from_secs(5));
+    assert_eq!(outcome.joined, 1);
+
+    let requests = wp_sender.requests();
+    assert_eq!(requests.len(), 16, "4 transitions x 4 subscribers");
+
+    // Decrypt one copy of each of the 4 transitions using distinct subscriber keys.
+    let mut payloads = Vec::new();
+    for (transition_idx, (endpoint, ua_private, ua_public_bytes, auth)) in
+        subs.into_iter().enumerate()
+    {
+        let chunk = &requests[transition_idx * 4..(transition_idx + 1) * 4];
+        let req = chunk
+            .iter()
+            .find(|r| r.endpoint == endpoint)
+            .expect("matching subscriber request");
+        payloads.push(decrypt_web_push_json(&req.body, ua_private, &ua_public_bytes, &auth));
+    }
+
+    assert_eq!(payloads[0]["event"], "prolonged_started");
+    assert!(payloads[0]["badge_count"].is_null());
+
+    assert_eq!(payloads[1]["event"], "armed");
+    assert_eq!(payloads[1]["badge_count"], 1);
+
+    assert_eq!(payloads[2]["event"], "prolonged_recovered");
+    assert_eq!(
+        payloads[2]["badge_count"], 1,
+        "prolonged recovery while rapid-trip is still disarming must keep badge_count=1"
+    );
+
+    assert_eq!(payloads[3]["event"], "disarmed");
+    assert_eq!(
+        payloads[3]["badge_count"], 0,
+        "final rapid-trip disarm when both curves are normal clears badge_count to 0"
+    );
+}
+
+/// @brief REQ-109, REQ-118 (TST-064, TST-081): same-tick simultaneous rapid-trip and prolonged
+///        dispatches must preserve a first-dispatch failure in `application.alerting.pushover`
+///        and `application.alerting.web_push` telemetry instead of masking it on second success,
+///        and clear cleanly on a subsequent all-success tick.
+/// @satisfies REQ-109 REQ-118 TST-064 TST-081
+#[test]
+fn test_same_tick_simultaneous_notifications_preserve_first_failure_in_telemetry() {
+    let sandbox = TempDir::new("same-tick-telemetry");
+    let rng = SystemRandom::new();
+    let ua_private = EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng).unwrap();
+    let ua_public_b64 = URL_SAFE_NO_PAD.encode(ua_private.compute_public_key().unwrap().as_ref());
+    let mut auth = [0_u8; 16];
+    rng.fill(&mut auth).unwrap();
+    let auth_b64 = URL_SAFE_NO_PAD.encode(auth);
+
+    let pushover = Arc::new(SequencedPushoverSender::new(vec![
+        Err("simulated rapid HTTP 503".to_owned()),
+        Ok(()),
+        Ok(()),
+        Ok(()),
+    ]));
+    let wp_sender = Arc::new(SequencedWebPushSender::new(vec![
+        WebPushSendOutcome::Failed("simulated wp HTTP 503".to_owned()),
+        WebPushSendOutcome::Accepted,
+        WebPushSendOutcome::Accepted,
+        WebPushSendOutcome::Accepted,
+    ]));
+    let wp_manager = Arc::new(WebPushManager::new(
+        Some(sandbox.path().join("webpush.json")),
+        wp_sender.clone(),
+        false,
+    ));
+    wp_manager
+        .subscribe(
+            "https://web.push.apple.com/QSameTickSub",
+            &ua_public_b64,
+            &auth_b64,
+            "ios/mobile",
+            None,
+        )
+        .unwrap();
+
+    let mut schema = config::default_config();
+    schema["alerting"]["check-seconds"] = json!("1");
+    schema["alerting"]["threshold-watts"] = json!("3600");
+    schema["alerting"]["hysteresis-seconds"] = json!("0");
+    schema["alerting"]["prolonged-threshold-watts"] = json!("3000");
+    schema["alerting"]["prolonged-minutes"] = json!("144");
+    schema["alerting"]["prolonged-hysteresis-seconds"] = json!("0");
+    schema["alerting"]["pushover-token"] = json!("tok");
+    schema["alerting"]["pushover-user"] = json!("usr");
+
+    let board = Arc::new(ServiceBoard::with_web_push(0, Arc::clone(&wp_manager)));
+    board.set_total_active_power(Some(3700.0));
+    let logger = Arc::new(SyslogLogger::open("eastronsdmmonitor-same-tick-test"));
+    let configuration = Arc::new(RwLock::new(EffectiveConfig {
+        schema,
+        source_path: PathBuf::new(),
+        loaded_at_epoch: 0,
+    }));
+    let metrics = Arc::new(Mutex::new(SystemSampler::new()));
+    let rest = RestHandler::new(
+        Arc::clone(&board),
+        Arc::clone(&configuration),
+        Arc::clone(&metrics),
+        Arc::clone(&logger),
+        4242,
+    );
+    let get_alerting_status = || -> Value {
+        let resp = rest.handle(&Request {
+            method: "GET".to_owned(),
+            target: "/api/status".to_owned(),
+            headers: vec![("Host".to_owned(), "monitor.example.com".to_owned())],
+            body: Vec::new(),
+        });
+        assert_eq!(resp.status, 200);
+        let doc: Value = serde_json::from_slice(&resp.body).expect("status JSON");
+        doc["application"]["alerting"].clone()
+    };
+    let mut supervisor = Supervisor::new(
+        Arc::clone(&board),
+        logger,
+        configuration,
+        metrics,
+        [
+            None,
+            None,
+            Some(Arc::new(Alerting::with_sender(
+                Arc::clone(&pushover) as Arc<dyn PushoverSender>
+            ))),
+            None,
+        ],
+    );
+    supervisor.start_all();
+
+    // Tick 1: rapid Armed (fails) + prolonged Started (succeeds) in the same tick.
+    wait_until(Duration::from_secs(6), || {
+        let snap = get_alerting_status();
+        pushover.messages().len() >= 2
+            && wp_sender.requests().len() >= 2
+            && snap["state"] == "armed"
+            && snap["prolonged"]["state"] == "counting"
+    });
+    let snap1 = get_alerting_status();
+    let po_err = snap1["pushover"]["last_error"]
+        .as_str()
+        .expect("first Pushover error must not be masked by second same-tick success");
+    assert!(
+        po_err.contains("simulated rapid HTTP 503"),
+        "expected rapid Pushover error preserved, got: {po_err}"
+    );
+    let wp_err = snap1["web_push"]["last_error"]
+        .as_str()
+        .expect("first Web Push error must not be masked by second same-tick success");
+    assert!(
+        wp_err.contains("simulated wp HTTP 503"),
+        "expected rapid Web Push error preserved, got: {wp_err}"
+    );
+    assert_eq!(
+        snap1["web_push"]["last_outcome"],
+        "partial (1 ok, 1 failed)",
+        "same-tick Web Push outcome reflects partial delivery"
+    );
+
+    // Tick 2: drop power below both thresholds -> both dispatches succeed and clear last_error.
+    board.set_total_active_power(Some(1000.0));
+    wait_until(Duration::from_secs(6), || {
+        let snap = get_alerting_status();
+        pushover.messages().len() >= 4
+            && wp_sender.requests().len() >= 4
+            && snap["state"] == "normal"
+            && snap["prolonged"]["state"] == "normal"
+    });
+    let snap2 = get_alerting_status();
+    assert!(
+        snap2["pushover"]["last_error"].is_null(),
+        "subsequent all-success tick clears Pushover last_error"
+    );
+    assert!(
+        snap2["web_push"]["last_error"].is_null(),
+        "subsequent all-success tick clears Web Push last_error"
+    );
+
+    let outcome = supervisor.stop_all(Duration::from_secs(5));
+    assert_eq!(outcome.joined, 1);
 }

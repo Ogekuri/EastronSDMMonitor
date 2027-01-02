@@ -32,6 +32,7 @@ use super::bus::ModbusBus;
 use super::pushover::{HttpPushoverSender, PushoverMessage, PushoverSender};
 use super::supervisor::{Service, ServiceContext, ServiceError, SlotId, StopToken};
 use super::syslog::{DebugSection, SyslogLogger};
+use super::web_push::WebPushDispatchReport;
 use crate::eastronsdmmonitor::{config, version_check};
 
 /// @brief Scheduler sleep tick observing the stop token at least ten times per second (DES-114).
@@ -868,6 +869,63 @@ struct AlertTelemetry {
     last_alarm_error: Option<String>,
 }
 
+/// @brief Per-tick Pushover delivery telemetry accumulator (REQ-109).
+/// @details Tracks all Pushover dispatches within a single alerting evaluation tick so a
+///          later same-tick success never clears an error recorded by an earlier dispatch.
+#[derive(Debug, Default)]
+struct PushoverTickTracker {
+    /// @brief Number of Pushover delivery attempts performed during this tick.
+    attempts: usize,
+    /// @brief Latest Pushover event label attempted during this tick.
+    last_event: Option<&'static str>,
+    /// @brief Latest UTC epoch seconds recorded during this tick.
+    last_epoch: Option<i64>,
+    /// @brief `(event_label, error)` pairs for failed deliveries during this tick.
+    errors: Vec<(&'static str, String)>,
+}
+
+impl PushoverTickTracker {
+    /// @brief Record the result of one Pushover delivery attempt in the current tick.
+    /// @param event Canonical event label (`"armed"`, `"disarmed"`, `"prolonged_*"`).
+    /// @param epoch UTC epoch seconds of the attempt.
+    /// @param outcome Delivery result (`Ok(())` or `Err(error)`).
+    fn record(&mut self, event: &'static str, epoch: i64, outcome: Result<(), String>) {
+        self.attempts += 1;
+        self.last_event = Some(event);
+        self.last_epoch = Some(epoch);
+        if let Err(error) = outcome {
+            self.errors.push((event, error));
+        }
+    }
+
+    /// @brief Commit accumulated same-tick outcomes into persistent `AlertTelemetry` (REQ-109).
+    /// @details Leaves `telemetry` unchanged when no Pushover send was attempted in this tick.
+    ///          Clears `last_pushover_error` only when every attempt in the tick succeeded;
+    ///          preserves or aggregates errors otherwise. Complexity: O(errors.len()).
+    /// @param telemetry Mutable persistent alerting telemetry.
+    /// @satisfies REQ-109
+    fn apply(&self, telemetry: &mut AlertTelemetry) {
+        if self.attempts == 0 {
+            return;
+        }
+        telemetry.last_pushover_epoch = self.last_epoch;
+        telemetry.last_pushover_event = self.last_event;
+        telemetry.last_pushover_error = if self.errors.is_empty() {
+            None
+        } else if self.attempts == 1 && self.errors.len() == 1 {
+            Some(self.errors[0].1.clone())
+        } else {
+            let joined = self
+                .errors
+                .iter()
+                .map(|(event, error)| format!("{event}: {error}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            Some(joined)
+        };
+    }
+}
+
 /// @brief Format a Pushover notification for a rapid-trip alarm transition (REQ-104, REQ-160).
 /// @details Produces clear English titles and bodies explicitly referencing the
 ///          rapid-trip curve, UTC timestamp, active power, threshold, and armed duration.
@@ -1177,16 +1235,16 @@ impl Alerting {
         Self { sender }
     }
 
-    /// @brief Deliver a Pushover notification if configured and record telemetry (REQ-104, REQ-105).
+    /// @brief Deliver a Pushover notification if configured and record same-tick telemetry (REQ-104, REQ-105, REQ-109).
     /// @param settings Active alerting settings.
     /// @param transition Confirmed alarm transition.
-    /// @param telemetry Mutable telemetry updated with outcome.
+    /// @param tick_tracker Mutable per-tick Pushover telemetry accumulator.
     /// @param logger Logger receiving notices, warnings, and `DebugSection::Pushover` traces.
     fn dispatch_pushover(
         &self,
         settings: &AlertSettings,
         transition: AlertTransition,
-        telemetry: &mut AlertTelemetry,
+        tick_tracker: &mut PushoverTickTracker,
         logger: &SyslogLogger,
     ) {
         if !settings.pushover_configured() {
@@ -1216,18 +1274,17 @@ impl Alerting {
                 message.priority
             )
         });
-        telemetry.last_pushover_epoch = Some(version_check::now_epoch());
-        telemetry.last_pushover_event = Some(event);
+        let attempt_epoch = version_check::now_epoch();
         match self.sender.send(&message) {
             Ok(()) => {
-                telemetry.last_pushover_error = None;
+                tick_tracker.record(event, attempt_epoch, Ok(()));
                 logger.notice(&format!("Pushover {event} notification delivered"));
                 logger.debug(DebugSection::Pushover, || {
                     format!("Pushover {event} notification accepted")
                 });
             }
             Err(error) => {
-                telemetry.last_pushover_error = Some(error.clone());
+                tick_tracker.record(event, attempt_epoch, Err(error.clone()));
                 logger.warning(&format!(
                     "Pushover {event} notification failed: {error}"
                 ));
@@ -1238,16 +1295,16 @@ impl Alerting {
         }
     }
 
-    /// @brief Deliver a prolonged-tolerance Pushover notification if configured and record telemetry (REQ-104, REQ-158, REQ-159).
+    /// @brief Deliver a prolonged-tolerance Pushover notification if configured and record same-tick telemetry (REQ-104, REQ-109, REQ-158, REQ-159).
     /// @param settings Active alerting settings.
     /// @param transition Confirmed prolonged-tolerance transition.
-    /// @param telemetry Mutable telemetry updated with outcome.
+    /// @param tick_tracker Mutable per-tick Pushover telemetry accumulator.
     /// @param logger Logger receiving notices, warnings, and `DebugSection::Pushover` traces.
     fn dispatch_prolonged_pushover(
         &self,
         settings: &AlertSettings,
         transition: ProlongedTransition,
-        telemetry: &mut AlertTelemetry,
+        tick_tracker: &mut PushoverTickTracker,
         logger: &SyslogLogger,
     ) {
         if !settings.pushover_configured() {
@@ -1280,15 +1337,14 @@ impl Alerting {
                 message.priority
             )
         });
-        telemetry.last_pushover_epoch = Some(version_check::now_epoch());
-        telemetry.last_pushover_event = Some(event);
+        let attempt_epoch = version_check::now_epoch();
         match self.sender.send(&message) {
             Ok(()) => {
-                telemetry.last_pushover_error = None;
+                tick_tracker.record(event, attempt_epoch, Ok(()));
                 logger.notice(&format!("Pushover {event} notification delivered"));
             }
             Err(error) => {
-                telemetry.last_pushover_error = Some(error.clone());
+                tick_tracker.record(event, attempt_epoch, Err(error.clone()));
                 logger.warning(&format!(
                     "Pushover {event} notification failed: {error}"
                 ));
@@ -1506,18 +1562,24 @@ impl Service for Alerting {
                     &context.logger,
                 );
 
+                let mut pushover_tick = PushoverTickTracker::default();
+                let mut web_push_tick: Vec<(&'static str, WebPushDispatchReport)> = Vec::new();
+
                 match transition {
                     AlertTransition::Armed { power_watts, .. } => {
                         context.logger.notice(&format!(
                             "rapid-trip power alarm ARMED: combined active power {power_watts:.1} W >= {} W",
                             settings.threshold_watts
                         ));
-                        self.dispatch_pushover(&settings, transition, &mut telemetry, &context.logger);
-                        let _ = context.board.web_push.send_alert(
+                        self.dispatch_pushover(&settings, transition, &mut pushover_tick, &context.logger);
+                        if let Some(report) = context.board.web_push.send_alert(
                             transition,
                             settings.threshold_watts,
+                            desired_relay_active,
                             &context.logger,
-                        );
+                        ) {
+                            web_push_tick.push(("armed", report));
+                        }
                     }
                     AlertTransition::Disarmed {
                         power_watts,
@@ -1528,12 +1590,15 @@ impl Service for Alerting {
                             "rapid-trip power alarm DISARMED: combined active power {power_watts:.1} W < {} W (after {duration_seconds} s)",
                             settings.threshold_watts
                         ));
-                        self.dispatch_pushover(&settings, transition, &mut telemetry, &context.logger);
-                        let _ = context.board.web_push.send_alert(
+                        self.dispatch_pushover(&settings, transition, &mut pushover_tick, &context.logger);
+                        if let Some(report) = context.board.web_push.send_alert(
                             transition,
                             settings.threshold_watts,
+                            desired_relay_active,
                             &context.logger,
-                        );
+                        ) {
+                            web_push_tick.push(("disarmed", report));
+                        }
                     }
                     AlertTransition::None => {}
                 }
@@ -1548,15 +1613,18 @@ impl Service for Alerting {
                         self.dispatch_prolonged_pushover(
                             &settings,
                             prolonged_transition,
-                            &mut telemetry,
+                            &mut pushover_tick,
                             &context.logger,
                         );
-                        let _ = context.board.web_push.send_prolonged_alert(
+                        if let Some(report) = context.board.web_push.send_prolonged_alert(
                             prolonged_transition,
                             settings.prolonged_threshold_watts,
                             settings.prolonged_minutes,
+                            desired_relay_active,
                             &context.logger,
-                        );
+                        ) {
+                            web_push_tick.push(("prolonged_started", report));
+                        }
                     }
                     ProlongedTransition::Expired {
                         power_watts,
@@ -1571,15 +1639,18 @@ impl Service for Alerting {
                         self.dispatch_prolonged_pushover(
                             &settings,
                             prolonged_transition,
-                            &mut telemetry,
+                            &mut pushover_tick,
                             &context.logger,
                         );
-                        let _ = context.board.web_push.send_prolonged_alert(
+                        if let Some(report) = context.board.web_push.send_prolonged_alert(
                             prolonged_transition,
                             settings.prolonged_threshold_watts,
                             settings.prolonged_minutes,
+                            desired_relay_active,
                             &context.logger,
-                        );
+                        ) {
+                            web_push_tick.push(("prolonged_expired", report));
+                        }
                     }
                     ProlongedTransition::RecoveredFromCounting {
                         power_watts,
@@ -1593,15 +1664,18 @@ impl Service for Alerting {
                         self.dispatch_prolonged_pushover(
                             &settings,
                             prolonged_transition,
-                            &mut telemetry,
+                            &mut pushover_tick,
                             &context.logger,
                         );
-                        let _ = context.board.web_push.send_prolonged_alert(
+                        if let Some(report) = context.board.web_push.send_prolonged_alert(
                             prolonged_transition,
                             settings.prolonged_threshold_watts,
                             settings.prolonged_minutes,
+                            desired_relay_active,
                             &context.logger,
-                        );
+                        ) {
+                            web_push_tick.push(("prolonged_recovered", report));
+                        }
                     }
                     ProlongedTransition::Disarmed {
                         power_watts,
@@ -1616,17 +1690,29 @@ impl Service for Alerting {
                         self.dispatch_prolonged_pushover(
                             &settings,
                             prolonged_transition,
-                            &mut telemetry,
+                            &mut pushover_tick,
                             &context.logger,
                         );
-                        let _ = context.board.web_push.send_prolonged_alert(
+                        if let Some(report) = context.board.web_push.send_prolonged_alert(
                             prolonged_transition,
                             settings.prolonged_threshold_watts,
                             settings.prolonged_minutes,
+                            desired_relay_active,
                             &context.logger,
-                        );
+                        ) {
+                            web_push_tick.push(("prolonged_disarmed", report));
+                        }
                     }
                     ProlongedTransition::None => {}
+                }
+
+                pushover_tick.apply(&mut telemetry);
+                if web_push_tick.len() > 1 {
+                    let batch_refs: Vec<(&str, &WebPushDispatchReport)> = web_push_tick
+                        .iter()
+                        .map(|(event, report)| (*event, report))
+                        .collect();
+                    context.board.web_push.reconcile_batch_telemetry(&batch_refs);
                 }
 
                 publish(&context, &settings, &fsm, &prolonged_fsm, &telemetry, now_epoch);

@@ -527,21 +527,24 @@ impl WebPushManager {
         Ok((removed, state.subscriptions.len()))
     }
 
-    /// @brief Dispatch a Web Push notification for a confirmed alert transition (REQ-118).
+    /// @brief Dispatch a Web Push notification for a confirmed alert transition (REQ-118, REQ-123).
     /// @details Fires independently of Pushover configuration; no-op for `AlertTransition::None`.
+    ///          Uses `alarm_active` to compute an aggregate `badge_count` across both alerting curves.
     ///          Complexity: O(subscriptions).
     /// @param transition Confirmed `Armed` or `Disarmed` transition.
     /// @param threshold_watts Configured power threshold in Watts.
+    /// @param alarm_active Whether either alerting curve currently has an active alarm (`Armed`/`Disarming`).
     /// @param logger Logger receiving notices/warnings (never logging endpoints or keys, REQ-119).
     /// @return Dispatch report, or `None` when `transition` is `AlertTransition::None`.
-    /// @satisfies REQ-118 REQ-119
+    /// @satisfies REQ-118 REQ-119 REQ-123
     pub fn send_alert(
         &self,
         transition: AlertTransition,
         threshold_watts: u16,
+        alarm_active: bool,
         logger: &SyslogLogger,
     ) -> Option<WebPushDispatchReport> {
-        let payload = format_alert_payload(transition, threshold_watts)?;
+        let payload = format_alert_payload_with_alarm_state(transition, threshold_watts, alarm_active)?;
         let report = self.dispatch_payload(&payload, "high");
         logger.debug(DebugSection::Alerting, || {
             format!(
@@ -567,24 +570,32 @@ impl WebPushManager {
         Some(report)
     }
 
-    /// @brief Dispatch a Web Push notification for a confirmed prolonged-tolerance transition (REQ-118, REQ-158, REQ-159).
+    /// @brief Dispatch a Web Push notification for a confirmed prolonged-tolerance transition (REQ-118, REQ-123, REQ-158, REQ-159).
     /// @details Fires independently of Pushover configuration; no-op for `ProlongedTransition::None`.
-    ///          Uses `high` urgency only on expiry alarm activation and `normal` urgency on start/recovery.
+    ///          Uses `high` urgency only on expiry alarm activation and `normal` urgency on start/recovery,
+    ///          and computes `badge_count` from aggregate `alarm_active` across both alerting curves.
     ///          Complexity: O(subscriptions).
     /// @param transition Confirmed prolonged-tolerance transition.
     /// @param threshold_watts Configured prolonged-tolerance threshold in Watts.
     /// @param prolonged_minutes Configured prolonged-tolerance countdown in minutes.
+    /// @param alarm_active Whether either alerting curve currently has an active alarm (`Armed`/`Disarming`).
     /// @param logger Logger receiving notices/warnings (never logging endpoints or keys, REQ-119).
     /// @return Dispatch report, or `None` when `transition` is `ProlongedTransition::None`.
-    /// @satisfies REQ-118 REQ-119 REQ-158 REQ-159
+    /// @satisfies REQ-118 REQ-119 REQ-123 REQ-158 REQ-159
     pub fn send_prolonged_alert(
         &self,
         transition: ProlongedTransition,
         threshold_watts: u16,
         prolonged_minutes: u16,
+        alarm_active: bool,
         logger: &SyslogLogger,
     ) -> Option<WebPushDispatchReport> {
-        let payload = format_prolonged_payload(transition, threshold_watts, prolonged_minutes)?;
+        let payload = format_prolonged_payload_with_alarm_state(
+            transition,
+            threshold_watts,
+            prolonged_minutes,
+            alarm_active,
+        )?;
         let urgency = if matches!(transition, ProlongedTransition::Expired { .. }) {
             "high"
         } else {
@@ -818,6 +829,52 @@ impl WebPushManager {
         }
     }
 
+    /// @brief Reconcile redacted Web Push telemetry across multiple same-tick dispatches (REQ-109, REQ-118, REQ-119).
+    /// @details Prevents a later same-tick success from silently clearing a failure recorded by an
+    ///          earlier dispatch in the same alerting evaluation tick. Aggregates delivery counts
+    ///          and preserves sanitized per-event error descriptions without exposing endpoints or keys.
+    ///          Complexity: O(reports.len()).
+    /// @param reports Slice of `(event_label, dispatch_report)` pairs executed within one tick.
+    /// @satisfies REQ-109 REQ-118 REQ-119
+    pub fn reconcile_batch_telemetry(&self, reports: &[(&str, &WebPushDispatchReport)]) {
+        if reports.len() < 2 {
+            return;
+        }
+        let mut total_sent = 0_usize;
+        let mut total_pruned = 0_usize;
+        let mut total_failed = 0_usize;
+        let mut errors = Vec::new();
+        for &(event, report) in reports {
+            total_sent += report.sent;
+            total_pruned += report.pruned;
+            total_failed += report.failed;
+            if report.failed > 0 {
+                if let Some(ref error) = report.last_error {
+                    errors.push(format!("{event}: {error}"));
+                }
+            }
+        }
+        if total_sent == 0 && total_pruned == 0 && total_failed == 0 {
+            return;
+        }
+        if let Ok(mut state) = self.state.lock() {
+            state.last_outcome = Some(if total_sent > 0 && total_failed == 0 {
+                format!("delivered ({total_sent})")
+            } else if total_sent > 0 {
+                format!("partial ({total_sent} ok, {total_failed} failed)")
+            } else if total_pruned > 0 && total_failed == 0 {
+                format!("pruned ({total_pruned} expired)")
+            } else {
+                format!("failed ({total_failed})")
+            });
+            state.last_error = if errors.is_empty() {
+                None
+            } else {
+                Some(errors.join("; "))
+            };
+        }
+    }
+
     /// @brief Build the strictly redacted `application.alerting.web_push` JSON status object (REQ-109, REQ-119).
     /// @details Exposes only `enabled`, `subscription_count`, `last_outcome`, `last_sent_at`,
     ///          and `last_error`; NEVER emits VAPID private keys, subscription endpoints,
@@ -855,6 +912,27 @@ pub fn format_alert_payload(
     transition: AlertTransition,
     threshold_watts: u16,
 ) -> Option<WebPushPayload> {
+    format_alert_payload_with_alarm_state(
+        transition,
+        threshold_watts,
+        matches!(transition, AlertTransition::Armed { .. }),
+    )
+}
+
+/// @brief Format a rapid-trip Web Push payload with aggregate dual-curve `badge_count` (REQ-118, REQ-123, REQ-160).
+/// @details Preserves `badge_count: Some(1)` on `Disarmed` whenever `alarm_active` is `true`
+///          (i.e. the prolonged-tolerance curve still has an active alarm). Complexity: O(1).
+/// @param transition Confirmed `Armed` or `Disarmed` rapid-trip transition.
+/// @param threshold_watts Configured rapid-trip threshold in Watts.
+/// @param alarm_active Whether either alerting curve currently has an active alarm (`Armed`/`Disarming`).
+/// @return Payload ready for encryption, or `None` for `AlertTransition::None`.
+/// @satisfies REQ-118 REQ-123 REQ-160
+#[must_use]
+pub fn format_alert_payload_with_alarm_state(
+    transition: AlertTransition,
+    threshold_watts: u16,
+    alarm_active: bool,
+) -> Option<WebPushPayload> {
     match transition {
         AlertTransition::None => None,
         AlertTransition::Armed {
@@ -882,7 +960,7 @@ pub fn format_alert_payload(
             ),
             tag: "eastronsdm-alert".to_owned(),
             event: "disarmed".to_owned(),
-            badge_count: Some(0),
+            badge_count: Some(u32::from(alarm_active)),
             timestamp_epoch: at_epoch,
         }),
     }
@@ -900,6 +978,30 @@ pub fn format_prolonged_payload(
     threshold_watts: u16,
     prolonged_minutes: u16,
 ) -> Option<WebPushPayload> {
+    format_prolonged_payload_with_alarm_state(
+        transition,
+        threshold_watts,
+        prolonged_minutes,
+        matches!(transition, ProlongedTransition::Expired { .. }),
+    )
+}
+
+/// @brief Format a prolonged-tolerance Web Push payload with aggregate dual-curve `badge_count` (REQ-118, REQ-123, REQ-158 to REQ-160).
+/// @details Preserves `badge_count: Some(1)` whenever `alarm_active` is `true` so recovery or start
+///          events on the prolonged curve never clear an active rapid-trip alarm badge. Complexity: O(1).
+/// @param transition Confirmed prolonged-tolerance transition.
+/// @param threshold_watts Configured prolonged-tolerance threshold in Watts.
+/// @param prolonged_minutes Configured prolonged-tolerance countdown in minutes.
+/// @param alarm_active Whether either alerting curve currently has an active alarm (`Armed`/`Disarming`).
+/// @return Payload ready for encryption, or `None` for `ProlongedTransition::None`.
+/// @satisfies REQ-118 REQ-123 REQ-158 REQ-159 REQ-160
+#[must_use]
+pub fn format_prolonged_payload_with_alarm_state(
+    transition: ProlongedTransition,
+    threshold_watts: u16,
+    prolonged_minutes: u16,
+    alarm_active: bool,
+) -> Option<WebPushPayload> {
     match transition {
         ProlongedTransition::None => None,
         ProlongedTransition::Started {
@@ -913,7 +1015,7 @@ pub fn format_prolonged_payload(
             ),
             tag: "eastronsdm-prolonged".to_owned(),
             event: "prolonged_started".to_owned(),
-            badge_count: None,
+            badge_count: if alarm_active { Some(1) } else { None },
             timestamp_epoch: at_epoch,
         }),
         ProlongedTransition::Expired {
@@ -942,7 +1044,7 @@ pub fn format_prolonged_payload(
             ),
             tag: "eastronsdm-prolonged".to_owned(),
             event: "prolonged_recovered".to_owned(),
-            badge_count: Some(0),
+            badge_count: Some(u32::from(alarm_active)),
             timestamp_epoch: at_epoch,
         }),
         ProlongedTransition::Disarmed {
@@ -957,7 +1059,7 @@ pub fn format_prolonged_payload(
             ),
             tag: "eastronsdm-prolonged".to_owned(),
             event: "prolonged_disarmed".to_owned(),
-            badge_count: Some(0),
+            badge_count: Some(u32::from(alarm_active)),
             timestamp_epoch: at_epoch,
         }),
     }

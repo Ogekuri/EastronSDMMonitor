@@ -593,10 +593,10 @@ fn test_read_metric_validates_replies_over_loopback() {
 ///        light/dark theming with conditional fallback, the persisted header theme slider
 ///        with its pre-paint inline script, and the Send Test Alert broadcast to every
 ///        subscriber and to the Pushover account with both channel outcomes rendered.
-/// @details expected_output = `node --test --test-reporter=tap` exits `0` with twenty-nine
+/// @details expected_output = `node --test --test-reporter=tap` exits `0` with thirty-three
 ///          passing subtests and no failing line; expected_exception = none. Installed-only
 ///          condition: Node absent prints `SKIP:` and returns.
-/// @satisfies REQ-077 REQ-096 REQ-097 REQ-110 REQ-115 REQ-117 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 REQ-152 REQ-154 REQ-155 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075 TST-078 TST-079 TST-080
+/// @satisfies REQ-077 REQ-096 REQ-097 REQ-102 REQ-110 REQ-115 REQ-117 REQ-118 REQ-120 REQ-121 REQ-122 REQ-123 REQ-124 REQ-125 REQ-126 REQ-127 REQ-128 REQ-129 REQ-132 REQ-133 REQ-144 REQ-145 REQ-146 REQ-147 REQ-148 REQ-149 REQ-150 REQ-151 REQ-152 REQ-154 REQ-155 REQ-157 REQ-158 REQ-159 REQ-160 TST-060 TST-069 TST-070 TST-071 TST-072 TST-073 TST-075 TST-078 TST-079 TST-080 TST-081
 #[test]
 fn test_status_application_node_suite_renders_cached_meters() {
     let node = match optional_tool("node") {
@@ -621,7 +621,7 @@ fn test_status_application_node_suite_renders_cached_meters() {
         output.status.success(),
         "node --test failed:\n{stdout}\n{stderr}"
     );
-    assert!(stdout.contains("# pass 31\n"), "{stdout}");
+    assert!(stdout.contains("# pass 33\n"), "{stdout}");
     assert!(stdout.contains("# fail 0\n"), "{stdout}");
     assert!(!stdout.contains("not ok"), "{stdout}");
 }
