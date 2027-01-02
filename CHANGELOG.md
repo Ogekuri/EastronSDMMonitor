@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.6.1](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.6.0..v0.6.1) - 2027-01-02
+### 🐛  Bug Fixes
+- fix alert notifications, push badges, and telemetry [useReq] *(alerting)*
+
 ## [0.6.0](https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.5.0..v0.6.0) - 2027-01-01
 ### 🐛  Bug Fixes
 - remove hardcoded safety-margin claims from notification bodies [useReq] *(alerting)*
@@ -134,9 +138,11 @@
 - \[0.4.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.4.0
 - \[0.5.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.5.0
 - \[0.6.0\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.6.0
+- \[0.6.1\]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.6.1
 
 [0.2.0]: https://github.com/Ogekuri/EastronSDMMonitor/releases/tag/v0.2.0
 [0.3.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.2.0..v0.3.0
 [0.4.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.3.0..v0.4.0
 [0.5.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.4.0..v0.5.0
 [0.6.0]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.5.0..v0.6.0
+[0.6.1]: https://github.com/Ogekuri/EastronSDMMonitor/compare/v0.6.0..v0.6.1
